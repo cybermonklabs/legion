@@ -1,8 +1,5 @@
 package main
 
-// The messages a session receives through its own consumer while its heartbeats take the
-// unchanged path.
-
 import (
 	"net/http"
 	"testing"
@@ -17,22 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestMessagesReachASessionAcrossUnchangedHeartbeats relays a session's messages through its own
-// consumer while its heartbeats take the unchanged path, each by registerBody's two oracles.
-//
-// In the first row messages are stored before, between and after two unchanged heartbeats, on a
-// topic the session follows and on its own agent subject: each reaches the session once, in stored
-// order, the one after the last heartbeat included, with no full registration after the first.
-//
-// The second row pauses the session's relay while the session cannot answer, as
-// TestARegistrationResumesARelayPausedWhileTheSessionCouldNotAnswer builds it, on a relay clock
-// only the test moves: the session answers e0, falls silent and leaves e1 unanswered until the
-// receipt wait ends, and the relay pauses with its first backoff armed. The row stops there, the
-// backoff unmoved, before any probe or restart: the session comes back on a new connection and
-// sends an unchanged heartbeat, which ends the pause (sessionRelays.registered), and e1 reaches the
-// session while the backoff's timer has still not fired, since nothing moved the clock it is armed
-// on. The relay sends e1 again as its probe, on the consumer it has, and the session's answer to
-// it takes the restart at the ack floor, which can send e1 once more before the marker.
 func TestMessagesReachASessionAcrossUnchangedHeartbeats(t *testing.T) {
 	t.Parallel()
 	t.Run("messages before, between and after unchanged heartbeats", func(t *testing.T) {
@@ -68,18 +49,11 @@ func deliveryRowAcross(t *testing.T) {
 	}
 }
 
-// deliveryRowPaused is the second row. The heartbeat's unchanged pass releases the session's lock
-// before its answer tells the relay of it (registrationAnswer), and there, in the hook after the
-// release (listenerDeps.afterRegistrationUnlock), it publishes a mark on the session-consumer
-// connection. The relay's probe reads the consumer only once woken, under the session's lock
-// (sessionRelays.probeNATS), on the same connection, so that connection's message order puts the
-// heartbeat's consumer reads before the mark and the relay's after it.
 func deliveryRowPaused(t *testing.T) {
 	unlockMark := "heartbeatdelivery.unlocked." + id.New()
 	fake := clocktest.New(time.Unix(0, 0))
 	c := newCauseCaseOn(t, testnats.URL(t), causeRigConfig{relayClock: fake}, "$JS.API.>", unlockMark)
 	var unlocked causeHook
-	// Set before any request reads it; the row arms it through the hook.
 	c.a.deps.afterRegistrationUnlock = unlocked.call
 	s := newCauseSession(t, "delivery_paused", "notifications.team.delivery")
 	agent := contracts.LegacyAgentSubject(s.id)
@@ -142,9 +116,6 @@ func deliveryRowPaused(t *testing.T) {
 	if !fake.Now().Equal(paused) || !fake.Now().Before(backoff) {
 		t.Fatalf("the relay clock stands at %s, want it unmoved at %s, before the backoff due at %s", fake.Now(), paused, backoff)
 	}
-	// The probe's ack is a plain publish the server may not have applied when the restart reads
-	// the consumer, and the receipt can start the restart before the done lands at all; e1 then
-	// still awaits its ack, so that restart sends it once more, never after the marker.
 	marker, _ := c.a.storeEvent(t, agent)
 	next := returned.receive(t, 1)[0]
 	if next.item.EventID == e1.EventID {

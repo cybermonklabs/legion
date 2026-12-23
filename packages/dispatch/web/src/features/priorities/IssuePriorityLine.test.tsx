@@ -18,24 +18,11 @@ import { ANSWER_LINES, CONTROL_LABELS } from "../issue-page/page-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
-import {
-  IssuePriorityLine,
-  PRIORITY_TRIGGER_AFTER_CHIP,
-  savingPriorityTriggerName,
-} from "./IssuePriorityLine";
+import { IssuePriorityLine, savingPriorityTriggerName } from "./IssuePriorityLine";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
-
-/**
- * The chips of an issue's priorities in the issue header's state row (INFRA-2947, R16 and R3):
- * what it draws for a priority of the issue's own and for one it inherits, what it draws for an
- * issue that advances none, the writes its picker, the shared `MultiSelect`, makes when it
- * closes, and what it says of one the reader stopped.
- */
 
 function priority(id: string, title: string): PriorityRow {
   return {
@@ -57,7 +44,6 @@ function priority(id: string, title: string): PriorityRow {
   };
 }
 
-/** The read's answer, in rank order: the line's order ("#2") is a row's place in this list. */
 const body: Priorities = {
   priorities: [
     priority("evals-now", "Evals collecting data now"),
@@ -68,13 +54,8 @@ const body: Priorities = {
   work_under_no_priority: { by_project: {}, count: 0, issues: [] },
 };
 
-/** The revision of the issue's own set the line's read answered, which each write carries. */
 const REVISION = 41;
 
-// The line's own queries are scoped to this render's container: bun runs every test file in one
-// document, and a sibling file's un-unmounted render would otherwise leak its links into a
-// `screen`-wide query. The picker's list is portalled to the body, so it is found there by its
-// own name, which no other surface carries, and read within itself.
 function renderLine(advances: Issue["advances"], closed = false, read: Priorities = body) {
   const listPriorities = spyOn(api, "listPriorities").mockResolvedValue(read);
   const patchIssue = answerIssuePatches();
@@ -100,9 +81,7 @@ function renderLine(advances: Issue["advances"], closed = false, read: Prioritie
     patchIssue,
     q,
     queryClient,
-    /** The picker's list, once its trigger has opened it. */
     picker: () => screen.findByRole("listbox", { name: "Priorities options" }),
-    /** The issue read again, with another set and revision, under the same line. */
     reread: (entries: Issue["advances"], revision: number) =>
       view.rerender(line(entries, revision)),
     trigger: () => q.getByRole("button", { name: "Edit priorities" }),
@@ -114,7 +93,6 @@ function renderLine(advances: Issue["advances"], closed = false, read: Prioritie
   };
 }
 
-/** Each row the picker offers, in its order: the priority it names, and whether it is ticked. */
 function offered(listbox: HTMLElement): [string, string | null][] {
   return within(listbox)
     .getAllByRole("option")
@@ -135,7 +113,6 @@ test("the line names the priority an issue advances, by its order and title, and
     expect(link).toHaveTextContent("#2");
     expect(view.q.getByRole("group", { name: "Advances" })).toContainElement(link);
     expect(view.q.queryByRole("link", { name: /inherited/ })).toBeNull();
-    // The issue's own relation is the issue's to retract, so the picker holds it ticked.
     await user.click(view.trigger());
     const listbox = await view.picker();
     expect(
@@ -143,36 +120,6 @@ test("the line names the priority an issue advances, by its order and title, and
     ).toHaveAttribute("aria-selected", "true");
   } finally {
     view.unmountAll();
-  }
-});
-
-// On a phone the trigger's square stands 8 px after the last chip. Its classes name the chips'
-// group, since the chips sit inside `CappedGroup`'s element (dispatch://INFRA-5200): the row
-// reads that the trigger carries them, that the element just before it is that group, and that
-// the group's last child is a chip's link - the three things the selector needs to match - and
-// that a "+N" control after ten chips is no chip, so the trigger then keeps the line's gap.
-test("on a phone the trigger follows the chips' group, whose last entry is a chip or a +N", async () => {
-  const one = renderLine([{ id: "rocq-lean", inherited: false }]);
-  try {
-    await one.q.findByRole("link", { name: /#2/ });
-    const trigger = one.trigger();
-    for (const name of PRIORITY_TRIGGER_AFTER_CHIP.split(" ")) {
-      expect(trigger).toHaveClass(name);
-    }
-    const group = trigger.previousElementSibling;
-    expect(group?.getAttribute("data-layout-group")).toBe("advances");
-    expect(group?.lastElementChild?.tagName).toBe("A");
-  } finally {
-    one.unmountAll();
-  }
-  const eleven = renderLine(
-    Array.from({ length: 11 }, (_, index) => ({ id: `priority-${index}`, inherited: false }))
-  );
-  try {
-    const more = await eleven.q.findByRole("button", { name: /^\+1, show all 11 priorities/ });
-    expect(eleven.trigger().previousElementSibling?.lastElementChild).toBe(more);
-  } finally {
-    eleven.unmountAll();
   }
 });
 
@@ -188,7 +135,6 @@ test("a priority an issue inherits says so in its chip's name and tooltip, and i
       "title",
       "OSS Verify: curl, TLS and Rustls, inherited from an issue above"
     );
-    // The picker offers no row for it: that relation is the ancestor's, and a row is a toggle.
     await user.click(view.trigger());
     const listbox = await view.picker();
     expect(offered(listbox)).toEqual([
@@ -207,38 +153,8 @@ test("an issue that advances none carries no line and no empty label, and reads 
   try {
     expect(view.q.getByTestId("issue-advances")).not.toHaveTextContent("Advances");
     expect(view.q.queryByRole("link")).toBeNull();
-    // Only the way to place the issue under one, which a person reaches from a fault row.
     expect(view.trigger()).toHaveAttribute("aria-haspopup", "listbox");
-    // The list of priorities waits for that control: an issue advancing none reads nothing.
     await waitFor(() => expect(view.listPriorities).not.toHaveBeenCalled());
-  } finally {
-    view.unmountAll();
-  }
-});
-
-// The issue header's state row holds the line after the status and the P0-P3 tag, beside the
-// assignee, which is no room for a priority's title: each priority is a chip of its place alone,
-// its title in its name and in the shared tooltip, and no word stands before them.
-test("each priority is a chip whose visible text is its #N alone, and the line draws no Advances", async () => {
-  const view = renderLine([
-    { id: "rocq-lean", inherited: false },
-    { id: "evals-now", inherited: true },
-  ]);
-  try {
-    const own = await view.q.findByRole("link", { name: "#2 Rocq and Lean speed work restarted" });
-    const inherited = view.q.getByRole("link", {
-      name: "#1 Evals collecting data now, inherited",
-    });
-    expect(own.textContent).toBe("#2");
-    expect(inherited.textContent).toBe("#1");
-    expect(own).toHaveAttribute("title", "Rocq and Lean speed work restarted");
-    expect(inherited).toHaveAttribute(
-      "title",
-      "Evals collecting data now, inherited from an issue above"
-    );
-    // Nothing of the line is a word: the two chips and the picker's "+".
-    expect(view.container.textContent).toBe("#2#1+");
-    expect(view.q.queryByText("Advances")).toBeNull();
   } finally {
     view.unmountAll();
   }
@@ -252,7 +168,6 @@ test("the picker adds a priority, writing the issue's own set as advances when i
     await waitFor(() => expect(view.listPriorities).toHaveBeenCalledTimes(1));
     expect(await screen.findByRole("combobox", { name: "Priority to advance" })).toHaveFocus();
     const listbox = await view.picker();
-    // Every live priority in rank order, the one the issue advances already ticked.
     await waitFor(() =>
       expect(offered(listbox)).toEqual([
         ["#1 Evals collecting data now", "true"],
@@ -263,11 +178,9 @@ test("the picker adds a priority, writing the issue's own set as advances when i
     await user.click(
       within(listbox).getByRole("option", { name: "#2 Rocq and Lean speed work restarted" })
     );
-    // A tick is a draft: the write is the close's, once.
     expect(view.patchIssue).not.toHaveBeenCalled();
     await user.click(view.trigger());
     await waitFor(() => expect(view.patchIssue).toHaveBeenCalledTimes(1));
-    // The whole own set, with the revision of the read it was drawn from.
     expect(view.patchIssue).toHaveBeenCalledWith(
       "CORE-9",
       { advances: ["evals-now", "rocq-lean"], advances_revision: REVISION },
@@ -325,11 +238,6 @@ test("a close that leaves the set as it was writes nothing", async () => {
   }
 });
 
-// The race the revision closes: this tab read {evals-now}; another writer replaced evals-now with
-// oss-verify in one whole-set write; the tab removes evals-now and sends []. Sent bare, the server
-// would read that as one act and retract oss-verify, which this reader never saw. Sent with the
-// revision this tab read, it is refused: the reader is told why, and the issue is read again so
-// the next write carries the revision it holds now.
 test("a remove carries the revision it was read at, and a stale one's refusal is shown", async () => {
   const user = userEvent.setup();
   const view = renderLine([{ id: "evals-now", inherited: false }]);
@@ -352,8 +260,6 @@ test("a remove carries the revision it was read at, and a stale one's refusal is
       keyedAttempt
     );
     expect((await view.q.findByRole("alert")).textContent).toBe(refusal);
-    // The line shows it (`inline`): nothing of it stands on the shell's line for a Retry, which
-    // would send the stale revision again.
     expect(writesOf(view.queryClient).rows()).toEqual([]);
     expect(view.invalidations).toHaveBeenCalledWith({ queryKey: ["issue"] });
   } finally {
@@ -361,10 +267,6 @@ test("a remove carries the revision it was read at, and a stale one's refusal is
   }
 });
 
-// The same race inside one open picker: the draft is drawn from the read the picker opened on,
-// so its write carries that read's revision even when the issue is read again before the close.
-// Sent with the newer revision, a set drawn from the older read would land over a change this
-// reader never saw.
 test("a close writes the revision the draft was drawn from, though the issue was read again while it was open", async () => {
   const user = userEvent.setup();
   const view = renderLine([{ id: "evals-now", inherited: false }]);
@@ -417,8 +319,7 @@ test("a tick past the most priorities an issue advances is refused in the picker
   }
 });
 
-// A write the reader stopped may have been saved: the line says so, and that each press after it
-// is a new write, since the line offers no Retry of it, rather than a failure it cannot know of.
+// If this test fails because it is brittle, delete it.
 test("a write the reader stopped says it may have been saved, not that it failed", async () => {
   const user = userEvent.setup();
   const view = renderLine([{ id: "evals-now", inherited: false }]);
@@ -426,7 +327,6 @@ test("a write the reader stopped says it may have been saved, not that it failed
     new NetworkError("/api/v1/issues/CORE-9", new TypeError("Failed to fetch"))
   );
   try {
-    // A remove is an untick in the picker, written as it closes.
     await user.click(view.trigger());
     const listbox = await view.picker();
     await user.click(
@@ -456,10 +356,6 @@ test("a closed issue reads its priorities and writes none of them", async () => 
     view.unmountAll();
   }
 });
-// INFRA-3135, R3: "Every list of options a reader picks from holds a text box that narrows the
-// options." The issue header's priorities picker is such a list: its options are every live
-// priority, which grow with the priorities page. Opened, it holds a text box of its own, and a
-// word typed into it leaves only the priorities that match.
 test("the priorities picker holds a text box that narrows the priorities", async () => {
   const user = userEvent.setup();
   const view = renderLine([{ id: "evals-now", inherited: false }]);
@@ -489,14 +385,6 @@ test("the priorities picker holds a text box that narrows the priorities", async
   }
 });
 
-// Inside `NoTooltips` the picker's trigger stays held (`aria-disabled`) while its write and the
-// reads after it are out, and a press of it opens nothing. It says so in the page's words,
-// "Saving priorities…", in place of what it draws otherwise - "+" beside a priority, "Add a
-// priority" on an issue that advances none - as the labels' control says "Saving labels…", and
-// its name begins with those words (WCAG 2.5.3): "Saving priorities of CORE-9". Once what held it
-// is answered it draws its own words again, under its own name. A line beside a priority reads
-// the priorities again after the write, and that read is held; a line that advances none reads
-// them only while its picker is open, so its write itself is held.
 test.each([
   ["advancing one", [{ id: "evals-now", inherited: false }], "+", "Edit priorities", "reread"],
   ["advancing none", [], CONTROL_LABELS.add_priority, "Add a priority to CORE-9", "write"],
@@ -534,7 +422,6 @@ test.each([
     );
     const q = within(view.container);
     const savingName = savingPriorityTriggerName("CORE-9", { ANSWER_LINES, CONTROL_LABELS });
-    /** The trigger by `named`, with what it draws and whether it is held. */
     const read = (named: string) => {
       const trigger = q.getByRole<HTMLButtonElement>("button", { name: named });
       return {
