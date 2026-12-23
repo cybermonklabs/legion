@@ -50,6 +50,12 @@ func (p *noSourceRunProbe) Apply(ctx context.Context, subject, key string, event
 	return p.result, p.runnerErr
 }
 
+// ApplyJudged lets the pre-write judgment run without counting it as the recorded completion.
+func (p *noSourceRunProbe) ApplyJudged(ctx context.Context, subject, key string, event composed.WorkflowEvent,
+	keeps func([]composed.WorkflowEffect) bool) (corerun.Result[composed.WorkflowEffect], error) {
+	return p.runner.ApplyJudged(ctx, subject, key, event, keeps)
+}
+
 // A tester's failure of task default, whose own pull request is merged at the failed head (on main),
 // sent by a claim that holds the tester's task unread and unconfirmed (api claimServes' fallback).
 // The record holds no step_starts row of the tester, or, in the control, the tester's entry-0 run.

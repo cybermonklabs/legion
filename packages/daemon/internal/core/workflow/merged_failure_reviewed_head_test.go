@@ -20,7 +20,7 @@ func TestAStepsMergedFailureKeepsItsReviewedHead(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			start := trReviewStep(false)
+			start := trReviewStep()
 			start.Tasks[0].PassedHeadOnMain = c.onMain
 			got, _ := Step(start, NewReport(200, report))
 			row := rowAt(got.Rows, "r", 2, trCritic)
