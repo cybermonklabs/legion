@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import * as path from "node:path";
@@ -19,7 +19,14 @@ import {
 } from "../test/card-delivery-fixture";
 
 const { cleanup, cleanupRow, skip, startSession } = createCardDeliveryFixture();
-afterEach(cleanupRow);
+afterAll(cleanupRow);
+
+let standardSession: CardSession | undefined;
+async function nextStandardSession(): Promise<CardSession> {
+  if (standardSession === undefined) standardSession = await startSession();
+  else await standardSession.newSession();
+  return standardSession;
+}
 
 const WAKE_TEXT = /Envoy messages? above arrived with no turn to read (it|them)/;
 
@@ -112,7 +119,7 @@ test.skipIf(skip)(
 test.skipIf(skip)(
   "a person's Send sent after five cards reaches the model at the next step, ahead of all five",
   async () => {
-    const session = await startSession();
+    const session = await nextStandardSession();
     await session.command({ type: "prompt", message: "Start case a." });
     const held = await session.nextTurn("the first model request");
 
@@ -147,12 +154,12 @@ async function interruptedCardsStartATurn(
   abort: "abort" | "abort_and_restore_queue",
   hold: Hold
 ): Promise<void> {
-  const session = await startSession();
+  const session = await nextStandardSession();
   await session.command({ type: "prompt", message: `Start case b, ${abort} during a ${hold}.` });
   const first = await session.nextTurn("the first model request");
   if (hold === "tool call") {
-    const started = path.join(session.root, "tool-started");
-    const release = path.join(session.root, "tool-release");
+    const started = path.join(session.root, `tool-started-${session.sid}`);
+    const release = path.join(session.root, `tool-release-${session.sid}`);
     cleanup.push(() => writeFile(release, ""));
     first.reply([
       call("bash", {
@@ -303,7 +310,7 @@ test.skipIf(skip)(
 test.skipIf(skip)(
   "a late BTW is written as an inert card, and its hand-over state reaches the file",
   async () => {
-    const session = await startSession();
+    const session = await nextStandardSession();
     await session.settled();
     const btw = await session.lateBtw("i1");
 
@@ -319,7 +326,7 @@ test.skipIf(skip)(
 test.skipIf(skip)(
   "cards that reach an idle session together are all read by the second step, each once, in order",
   async () => {
-    const session = await startSession();
+    const session = await nextStandardSession();
     const first = await session.card("f0");
     const woken = await session.nextTurn("the turn the first idle card's wake started");
     expect(conversation(woken.request)).toContain(first);

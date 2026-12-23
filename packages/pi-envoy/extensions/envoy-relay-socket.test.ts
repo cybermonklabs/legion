@@ -1,7 +1,8 @@
-import { expect, test } from "bun:test";
+import { afterAll, afterEach, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  type RelaySocketStandIn,
   standInDeliverSubject,
   startRelaySocketStandIn,
 } from "@legion/envoy-client/test/relay-socket-stand-in";
@@ -14,9 +15,33 @@ import { runRelaySession } from "../test/relay-session-report";
 const tempDir = temporaryDirectories("pi-envoy-relay-socket");
 const SESSION = "ses_relay_socket";
 
+let server: RelaySocketStandIn | undefined;
+function relayServer(): RelaySocketStandIn {
+  server ??= startRelaySocketStandIn();
+  return server;
+}
+
+afterEach(async () => {
+  const active = server;
+  if (active === undefined) return;
+  active.drop(SESSION);
+  await until("the relay socket to close", () => active.sockets(SESSION) === 0);
+  active.refuseOwnSubject = false;
+  active.tradesAsked = 0;
+  active.minted.length = 0;
+  active.upgrades.length = 0;
+  active.subs.length = 0;
+  active.refusedSubs.length = 0;
+  active.receipts.length = 0;
+  active.refusedPublishes.length = 0;
+  active.handled.length = 0;
+  active.malformed.length = 0;
+});
+afterAll(() => server?.stop());
+
 // If this test fails because it is brittle, delete it.
 test("a relay socket session takes its relay subject on the socket and no agent stream", async () => {
-  const server = startRelaySocketStandIn();
+  const server = relayServer();
   try {
     const home = tempDir();
     const tokenFile = join(home, "token");
@@ -56,12 +81,12 @@ test("a relay socket session takes its relay subject on the socket and no agent 
     const left = readdirSync(home, { recursive: true });
     expect(left.length).toBeLessThan(20);
   } finally {
-    server.stop();
+    server.drop(SESSION);
   }
 });
 
 test("a relay subject the listener refuses is told naming why", async () => {
-  const server = startRelaySocketStandIn();
+  const server = relayServer();
   server.refuseOwnSubject = true;
   try {
     const home = tempDir();
@@ -95,13 +120,13 @@ test("a relay subject the listener refuses is told naming why", async () => {
     }
     expect(told[0]).toContain(refusal);
   } finally {
-    server.stop();
+    server.drop(SESSION);
   }
 });
 
 // If this test fails because it is brittle, delete it.
 test("a reopen of the relay socket takes the relay subject again and registers a new epoch", async () => {
-  const server = startRelaySocketStandIn();
+  const server = relayServer();
   try {
     const home = tempDir();
     const tokenFile = join(home, "token");
@@ -148,6 +173,6 @@ test("a reopen of the relay socket takes the relay subject again and registers a
     ]);
     expect(server.refusedPublishes).toEqual([]);
   } finally {
-    server.stop();
+    server.drop(SESSION);
   }
 });

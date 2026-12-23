@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { DISPATCH_FIRST_MARKER } from "@legion/envoy-client/dispatch-first";
 import { renderSessionAnswers } from "@legion/envoy-client/session-answers";
 import type { Request } from "@legion/pi-shared/test/omp-harness";
@@ -15,8 +15,8 @@ import {
   textOf,
 } from "../test/session-answers-omp-fixture";
 
-const { binary, dispose, runSession, skipped } = createSessionAnswersFixture();
-afterEach(dispose);
+const { binary, dispose, runSession, skipped } = createSessionAnswersFixture("host");
+afterAll(dispose);
 
 function sentMessagesOf(request: Request): unknown[] {
   const { body } = request;

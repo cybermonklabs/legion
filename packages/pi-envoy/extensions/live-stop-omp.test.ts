@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -51,7 +51,7 @@ const stopped: AgentStreamInterruptAnswer = {
   withdrawn: [],
 };
 
-afterEach(async () => {
+afterAll(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 });
 
@@ -106,7 +106,33 @@ interface OmpHostOptions {
   readonly env: Record<string, string>;
 }
 
-async function startSession({ extensions = [] }: { readonly extensions?: readonly string[] } = {}) {
+let standardSession: LiveSession | undefined;
+
+interface LiveSession {
+  readonly events: object[];
+  readonly sid: string;
+  readonly root: string;
+  readonly requests: readonly Request[];
+  readonly frames: readonly AgentStreamTurnFrame[];
+  state(): Promise<z.infer<typeof RpcState>>;
+  waitForIdle(): Promise<z.infer<typeof RpcState>>;
+  send(body: string): Promise<string>;
+  observe<T>(what: string, probe: () => T | undefined | Promise<T | undefined>): Promise<T>;
+  nextModel(what: string): Promise<ModelTurn>;
+  runningAfter(index: number): Promise<string>;
+  interrupt(turnId: string, limitMs?: number): Promise<AgentStreamInterruptAnswer>;
+  fresh(): Promise<void>;
+}
+
+async function startSession({
+  extensions = [],
+}: {
+  readonly extensions?: readonly string[];
+} = {}): Promise<LiveSession> {
+  if (extensions.length === 0 && standardSession !== undefined) {
+    await standardSession.fresh();
+    return standardSession;
+  }
   const waiting = new Map<string, (frame: Record<string, unknown>) => void>();
   const events: object[] = [];
   const session = await openSession(extensions, {
@@ -132,31 +158,49 @@ async function startSession({ extensions = [] }: { readonly extensions?: readonl
     },
   });
   const rpc = session.host;
-  const state = async () => {
+  const command = async (type: string) => {
     const id = randomUUID();
     const answer = Promise.withResolvers<Record<string, unknown>>();
     waiting.set(id, answer.resolve);
     try {
-      rpc.send({ id, type: "get_state" });
-      const response = await settled("get_state", Promise.race([answer.promise, rpc.closed]));
-      if (response.success !== true)
-        throw new Error(`get_state failed: ${JSON.stringify(response)}`);
-      return RpcState.parse(response.data);
+      rpc.send({ id, type });
+      const response = await settled(type, Promise.race([answer.promise, rpc.closed]));
+      if (response.success !== true) throw new Error(`${type} failed: ${JSON.stringify(response)}`);
+      return response.data;
     } finally {
       waiting.delete(id);
     }
   };
-  return {
+  const state = async () => RpcState.parse(await command("get_state"));
+  const waitForIdle = () =>
+    session.observe("the host to settle", async () => {
+      const current = await state();
+      return current.isSettled ? current : undefined;
+    });
+  const live: LiveSession = {
     ...session,
+    get sid() {
+      return session.sid;
+    },
     events,
     state,
-    async waitForIdle() {
-      return await session.observe("the host to settle", async () => {
-        const current = await state();
-        return current.isSettled ? current : undefined;
-      });
+    waitForIdle,
+    async fresh() {
+      session.releaseModels();
+      await waitForIdle();
+      const before = session.sid;
+      const requestsBefore = session.requests.length;
+      expect(await command("new_session")).toMatchObject({ cancelled: false });
+      const { sessionId: next } = z
+        .object({ sessionId: z.string() })
+        .parse(await command("get_state"));
+      expect(next).not.toBe(before);
+      await session.rebind(next, requestsBefore);
+      events.length = 0;
     },
   };
+  if (extensions.length === 0) standardSession = live;
+  return live;
 }
 
 async function openSession<H>(extensions: readonly string[], launch: HostLaunch<H>) {
@@ -253,7 +297,7 @@ async function openSession<H>(extensions: readonly string[], launch: HostLaunch<
       return probe();
     });
   }
-  const sid = await observe("the session's registration", () => {
+  let sid = await observe("the session's registration", () => {
     const id = requests.find((request) => request.path === "/v1/interests/subscribe")?.body
       .session_id;
     return typeof id === "string" && id !== "" ? id : undefined;
@@ -262,35 +306,40 @@ async function openSession<H>(extensions: readonly string[], launch: HostLaunch<
   cleanup.push(() => connection.close());
   await deleteRelayCapturingStreams(connection);
   const codec = StringCodec();
-  const control = agentStreamControlSubject(sid);
-  const subject = legacyAgentSubject(sid);
+  let control = agentStreamControlSubject(sid);
+  let subject = legacyAgentSubject(sid);
   const frames: AgentStreamTurnFrame[] = [];
   let invalidFrame: unknown;
-  const subscription = connection.subscribe(agentStreamFramesSubject(sid), {
-    callback(error, message) {
-      if (error !== null) {
-        invalidFrame = error;
-        return;
-      }
-      const frame: unknown = JSON.parse(codec.decode(message.data));
-      if (
-        typeof frame !== "object" ||
-        frame === null ||
-        !("kind" in frame) ||
-        frame.kind !== "turn"
-      ) {
-        return;
-      }
-      if (isAgentStreamTurnFrame(frame)) frames.push(frame);
-      else invalidFrame = frame;
-    },
-  });
-  await connection.flush();
-  await connection.request(
-    control,
-    codec.encode(JSON.stringify({ type: "replay", v: AGENT_STREAM_PROTOCOL })),
-    { timeout: Math.floor(timeLeft()) }
-  );
+  const watch = () =>
+    connection.subscribe(agentStreamFramesSubject(sid), {
+      callback(error, message) {
+        if (error !== null) {
+          invalidFrame = error;
+          return;
+        }
+        const frame: unknown = JSON.parse(codec.decode(message.data));
+        if (
+          typeof frame !== "object" ||
+          frame === null ||
+          !("kind" in frame) ||
+          frame.kind !== "turn"
+        ) {
+          return;
+        }
+        if (isAgentStreamTurnFrame(frame)) frames.push(frame);
+        else invalidFrame = frame;
+      },
+    });
+  let subscription = watch();
+  const replay = async () => {
+    await connection.flush();
+    await connection.request(
+      control,
+      codec.encode(JSON.stringify({ type: "replay", v: AGENT_STREAM_PROTOCOL })),
+      { timeout: Math.floor(timeLeft()) }
+    );
+  };
+  await replay();
   const ping = setInterval(() => {
     connection.publish(
       control,
@@ -325,7 +374,40 @@ async function openSession<H>(extensions: readonly string[], launch: HostLaunch<
     root,
     sentAt,
     sessions,
-    sid,
+    get sid() {
+      return sid;
+    },
+    releaseModels() {
+      for (const release of releaseModel.splice(0)) release();
+    },
+    async rebind(next: string, requestsBefore: number) {
+      subscription.unsubscribe();
+      await observe(
+        "the new session's registration",
+        () =>
+          requests.some(
+            (request) =>
+              request.path === "/v1/interests/subscribe" && request.body.session_id === next
+          ) || undefined
+      );
+      sid = next;
+      control = agentStreamControlSubject(sid);
+      subject = legacyAgentSubject(sid);
+      requests.splice(0, requestsBefore);
+      frames.length = 0;
+      modelTurns.length = 0;
+      invalidFrame = undefined;
+      modelRequests = 0;
+      modelIndex = 0;
+      seq = 0;
+      accepted.clear();
+      sentAt.clear();
+      stored.clear();
+      written.length = 0;
+      answerModel = () => "case";
+      subscription = watch();
+      await replay();
+    },
     answerModels(answer: (request: Request) => ModelAnswer) {
       answerModel = answer;
     },

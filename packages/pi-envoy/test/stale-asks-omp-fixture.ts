@@ -14,13 +14,13 @@ import {
   type Request,
   type Rpc,
   resumeId,
-  serveStandin,
   spawnRpc,
   transcriptRecordsIn,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { settled } from "@legion/test-fixtures/wait";
+import { createRowStandin, type StartRowStandin } from "./row-standin";
 
 const omp = process.env.LEGION_TEST_OMP;
 export const onActions = process.env.GITHUB_ACTIONS === "true";
@@ -102,22 +102,29 @@ export function createStaleAskFixture() {
   afterEach(async () => {
     for (const step of cleanup.splice(0).reverse()) await step();
   });
+  const serve = createRowStandin();
   return {
     cleanup,
-    staleSession: (ompBinary: string, options?: Parameters<typeof staleSession>[2]) =>
-      staleSession(cleanup, ompBinary, options),
-    standIn: (workspace: string, options: Parameters<typeof standIn>[2]) =>
-      standIn(cleanup, workspace, options),
+    staleSession: (ompBinary: string, options?: StaleOptions) =>
+      staleSession(cleanup, serve, ompBinary, options),
+    standIn: (workspace: string, options: StaleOptions) =>
+      standIn(cleanup, serve, workspace, options),
   };
+}
+
+interface StaleOptions {
+  readonly arm?: boolean;
+  readonly reply?: (step: number, turn: number) => readonly Block[] | undefined;
+  readonly extension?: string;
+  readonly twoCopies?: boolean;
+  readonly env?: Readonly<Record<string, string>>;
 }
 
 function standIn(
   cleanup: Cleanup,
+  serve: StartRowStandin,
   workspace: string,
-  options: {
-    readonly arm?: boolean;
-    readonly reply?: (step: number, turn: number) => readonly Block[] | undefined;
-  }
+  options: StaleOptions
 ) {
   const reads: Read[] = [];
   const turns: Turn[] = [];
@@ -133,7 +140,7 @@ function standIn(
   let letGo = Promise.withResolvers<void>();
   cleanup.push(async () => letGo.resolve());
   let answered = 0;
-  const { requests, base } = serveStandin(cleanup, async (url, body, request) => {
+  const { requests, base } = serve(async (url, body, request) => {
     const index = requests.length - 1;
     if (url.pathname === "/anthropic/v1/messages") {
       answered += 1;
@@ -249,17 +256,12 @@ export function conversationOf(request: Request): string {
 
 async function staleSession(
   cleanup: Cleanup,
+  serve: StartRowStandin,
   ompBinary: string,
-  options: {
-    readonly arm?: boolean;
-    readonly reply?: (step: number, turn: number) => readonly Block[] | undefined;
-    readonly extension?: string;
-    readonly twoCopies?: boolean;
-    readonly env?: Readonly<Record<string, string>>;
-  } = {}
+  options: StaleOptions = {}
 ) {
   const { home, workspace, sessions, root } = await ompRoot(ompBinary, "stale-asks-omp-", cleanup);
-  const stand = standIn(cleanup, workspace, options);
+  const stand = standIn(cleanup, serve, workspace, options);
   await writeStandinProfile(home, stand.base);
   const extensionDir = path.join(import.meta.dir, "..", "extensions");
   const envoy = path.join(extensionDir, "envoy.ts");

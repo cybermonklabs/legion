@@ -7,12 +7,12 @@ import {
   newestMessage,
   ompRoot,
   type Request,
-  serveStandin,
   spawnRpc,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { settled } from "@legion/test-fixtures/wait";
+import { createRowStandin } from "../test/row-standin";
 
 const omp = process.env.LEGION_TEST_OMP;
 const onActions = process.env.GITHUB_ACTIONS === "true";
@@ -29,6 +29,8 @@ afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 });
 
+const serve = createRowStandin();
+
 async function runSession(binary: string, disabled?: "environment" | "file"): Promise<Request[]> {
   const { home, workspace, sessions, root } = await ompRoot(binary, "ask-nudge-omp-", cleanup);
   const expectedTurns = disabled === undefined ? 2 : 1;
@@ -40,7 +42,7 @@ async function runSession(binary: string, disabled?: "environment" | "file"): Pr
   const observeStop = () => {
     if (terminalEnds >= expectedTurns && timerBarriers >= expectedTurns) stopped.resolve();
   };
-  const { requests, base } = serveStandin(cleanup, (url, body) => {
+  const { requests, base } = serve((url, body) => {
     if (url.pathname === "/anthropic/v1/messages") {
       const reply = newestMessage(body).includes(SELF_CHECK) ? "WAITING" : "The task is complete.";
       return new Response(

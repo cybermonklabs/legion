@@ -6760,6 +6760,17 @@ describe("envoy OMP extension", () => {
     expect(routes).toEqual(["/v1/messages/send", "/v1/messages/publish"]);
   });
 
+  type SlackRow = {
+    readonly answer: unknown;
+    readonly posts: { authorization: string | null; body: unknown }[];
+  };
+  let slackRow: SlackRow | undefined;
+  let slackServer: Bun.Server<undefined> | undefined;
+  let slackCase = 0;
+  afterAll(async () => {
+    await slackServer?.stop(true);
+  });
+
   async function slackPostRig(answer: unknown) {
     const dir = mkdtempSync(join(tmpdir(), "pi-envoy-slack-"));
     const client = join(dir, "agent-secrets");
@@ -6768,25 +6779,28 @@ describe("envoy OMP extension", () => {
       '#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done\nshift\nLEGION_SLACK_BOT_TOKEN=xoxb-granted exec "$@"\n'
     );
     chmodSync(client, 0o755);
-    const posts: { authorization: string | null; body: unknown }[] = [];
-    const slack = Bun.serve({
+    const row: SlackRow = { answer, posts: [] };
+    slackRow = row;
+    slackServer ??= Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
       async fetch(request) {
-        posts.push({
+        const active = slackRow;
+        if (active === undefined) return new Response(null, { status: 503 });
+        active.posts.push({
           authorization: request.headers.get("authorization"),
           body: await request.json(),
         });
-        return Response.json(answer);
+        return Response.json(active.answer);
       },
     });
     process.env.PATH = `${dir}${delimiter}${process.env.PATH ?? ""}`;
-    process.env.SLACK_POST_API_URL = `http://127.0.0.1:${slack.port}/api`;
+    process.env.SLACK_POST_API_URL = `http://127.0.0.1:${slackServer.port}/api`;
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, {})
     );
     const { default: envoyExtension }: EnvoyModule = await import(
-      `./envoy.ts?slack-post-${slack.port}`
+      `./envoy.ts?slack-post-${++slackCase}`
     );
     const fixture = createPi();
     await envoyExtension(fixture.pi);
@@ -6795,9 +6809,9 @@ describe("envoy OMP extension", () => {
     if (tool === undefined) throw new Error("slack_post was not registered");
     return {
       tool,
-      posts,
+      posts: row.posts,
       stop() {
-        slack.stop(true);
+        slackRow = undefined;
         delete process.env.SLACK_POST_API_URL;
         rmSync(dir, { recursive: true, force: true });
       },

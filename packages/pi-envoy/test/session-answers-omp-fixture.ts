@@ -22,13 +22,28 @@ import {
 } from "@legion/pi-shared/test/omp-harness";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { settled } from "@legion/test-fixtures/wait";
+import { createRowStandin, type StartRowStandin } from "./row-standin";
 
 const extensionDir = path.join(import.meta.dir, "../extensions");
 export const envoyExtension = path.join(extensionDir, "envoy.ts");
 
 const DISPATCH_TOKEN = fixtureSecret("dsp");
 
-export function createSessionAnswersFixture() {
+interface AnswersRoot {
+  readonly home: string;
+  readonly workspace: string;
+  readonly sessions: string;
+  readonly root: string;
+}
+
+interface SharedAnswersHost {
+  readonly deliverer: boolean;
+  paths?: AnswersRoot;
+  rpc?: Rpc;
+  onFrame?: (frame: object) => void;
+}
+
+export function createSessionAnswersFixture(reuse?: "standin" | "host" | "host-with-deliverer") {
   const omp = process.env.LEGION_TEST_OMP;
   const onActions = process.env.GITHUB_ACTIONS === "true";
   const skipped = omp === undefined && !onActions;
@@ -40,7 +55,19 @@ export function createSessionAnswersFixture() {
   const dispose = async (): Promise<void> => {
     for (const step of cleanup.splice(0).reverse()) await step();
   };
-  return { binary, dispose, runSession: runSession.bind(undefined, cleanup), skipped };
+  const serve: StartRowStandin = reuse
+    ? createRowStandin()
+    : (answer) => serveStandin(cleanup, answer);
+  const shared: SharedAnswersHost | undefined =
+    reuse === "host" || reuse === "host-with-deliverer"
+      ? { deliverer: reuse === "host-with-deliverer" }
+      : undefined;
+  return {
+    binary,
+    dispose,
+    runSession: runSession.bind(undefined, cleanup, serve, shared),
+    skipped,
+  };
 }
 
 export type Route = OneRoute | { readonly kind: "each"; readonly routes: readonly OneRoute[] };
@@ -274,6 +301,8 @@ export async function logged(home: string, phrase: string): Promise<string[]> {
 
 async function runSession(
   cleanup: Cleanup,
+  serve: StartRowStandin,
+  shared: SharedAnswersHost | undefined,
   binary: string,
   steps: readonly Step[],
   options: {
@@ -296,12 +325,12 @@ async function runSession(
   readonly summary: string;
   readonly waits: readonly AnswersWait[];
 }> {
-  const { home, workspace, sessions, root } = await ompRoot(
-    binary,
-    "session-answers-omp-",
-    cleanup
-  );
+  const paths = shared?.paths ?? (await ompRoot(binary, "session-answers-omp-", cleanup));
+  if (shared !== undefined) shared.paths = paths;
+  const { home, workspace, sessions, root } = paths;
   const waitRecord = path.join(root, "answers-waits.jsonl");
+  const priorWaits =
+    shared?.rpc === undefined ? "" : await readFile(waitRecord, "utf8").catch(() => "");
   const summary = "SUMMARY-OF-THE-EARLIER-TURNS";
   let route: Route = { kind: "list", items: [] };
   const setRoute = (next: Route) => {
@@ -312,7 +341,7 @@ async function runSession(
   const seen: Seen[] = [];
   let answered = 0;
   let sideTurnServed = Promise.withResolvers<void>();
-  const { base } = serveStandin(cleanup, async (url, body) => {
+  const { base } = serve(async (url, body) => {
     const request: Seen = { path: url.pathname, body, index: seen.length };
     seen.push(request);
     if (url.pathname === "/anthropic/v1/messages") {
@@ -376,40 +405,43 @@ async function runSession(
     });
   });
   cleanup.push(async () => release.resolve());
-  await writeStandinProfile(home, base, [
-    "compaction:",
-    "  keepRecentTokens: 1",
-    `  methodOrder: ${options.methodOrder ?? "[soft]"}`,
-    ...(options.config ?? []),
-  ]);
-  if (options.model !== undefined) {
-    await appendFile(
-      path.join(home, ".omp", "agent", "models.yml"),
-      options.model.map((line) => `        ${line}\n`).join("")
-    );
-  }
-  const extensions = [...(options.entries ?? [envoyExtension])];
-  if (options.twoCopies === true) {
-    const copy = path.join(extensionDir, `.envoy-copy-${process.pid}-${Date.now()}.ts`);
-    await link(envoyExtension, copy);
-    cleanup.push(() => rm(copy, { force: true }));
-    extensions.push(copy);
-  }
-  if (steps.some((step) => "deliver" in step)) {
-    const deliverer = path.join(root, "deliverer.ts");
-    await writeFile(deliverer, DELIVERER);
-    extensions.push(deliverer);
-  }
+  const prepareExtensions = async (): Promise<string[]> => {
+    await writeStandinProfile(home, base, [
+      "compaction:",
+      "  keepRecentTokens: 1",
+      `  methodOrder: ${options.methodOrder ?? "[soft]"}`,
+      ...(options.config ?? []),
+    ]);
+    if (options.model !== undefined) {
+      await appendFile(
+        path.join(home, ".omp", "agent", "models.yml"),
+        options.model.map((line) => `        ${line}\n`).join("")
+      );
+    }
+    const extensions = [...(options.entries ?? [envoyExtension])];
+    if (options.twoCopies === true) {
+      const copy = path.join(extensionDir, `.envoy-copy-${process.pid}-${Date.now()}.ts`);
+      await link(envoyExtension, copy);
+      cleanup.push(() => rm(copy, { force: true }));
+      extensions.push(copy);
+    }
+    if (shared?.deliverer || steps.some((step) => "deliver" in step)) {
+      const deliverer = path.join(root, "deliverer.ts");
+      await writeFile(deliverer, DELIVERER);
+      extensions.push(deliverer);
+    }
+    if (steps.some((step) => "take" in step)) {
+      const taker = path.join(root, "taker.ts");
+      await writeFile(taker, TAKER);
+      extensions.push(taker);
+    }
+    return extensions;
+  };
 
-  if (steps.some((step) => "take" in step)) {
-    const taker = path.join(root, "taker.ts");
-    await writeFile(taker, TAKER);
-    extensions.push(taker);
-  }
+  let extensions: string[] | undefined;
+  const launch = async (args: readonly string[]): Promise<Rpc> => {
+    extensions ??= await prepareExtensions();
 
-  let settle: ((frame: object) => boolean) | undefined;
-  let stepSettled = Promise.withResolvers<void>();
-  const start = async (args: readonly string[]): Promise<Rpc> => {
     const catalog = Promise.withResolvers<object>();
     const catalogID = "answers-model-catalog";
     const rpc = spawnRpc(
@@ -437,10 +469,8 @@ async function runSession(
             catalog.resolve(frame);
             return;
           }
-          if (settle?.(frame)) {
-            settle = undefined;
-            stepSettled.resolve();
-          }
+          if (shared === undefined) onFrame(frame);
+          else shared.onFrame?.(frame);
         },
       },
       cleanup
@@ -455,7 +485,36 @@ async function runSession(
     }
     return rpc;
   };
-  let rpc = await start([]);
+  let settle: ((frame: object) => boolean) | undefined;
+  let stepSettled = Promise.withResolvers<void>();
+  const onFrame = (frame: object) => {
+    if (settle?.(frame)) {
+      settle = undefined;
+      stepSettled.resolve();
+    }
+  };
+  const prior = shared?.rpc;
+  if (shared !== undefined) shared.onFrame = onFrame;
+  let rpc = prior ?? (await launch([]));
+  if (shared !== undefined) shared.rpc = rpc;
+  if (prior !== undefined) {
+    const opened = Promise.withResolvers<object>();
+    const switchID = "answers-new-session";
+    settle = (frame) => {
+      if (!("type" in frame && frame.type === "response" && "id" in frame && frame.id === switchID))
+        return false;
+      opened.resolve(frame);
+      return true;
+    };
+    rpc.send({ id: switchID, type: "new_session" });
+    const response = await settled(
+      "omp to open a new answers session",
+      Promise.race([opened.promise, rpc.closed])
+    );
+    expect(response).toMatchObject({ success: true, data: { cancelled: false } });
+    seen.length = 0;
+    answered = 0;
+  }
   const sentAfter: number[] = [];
   for (const step of steps) {
     if ("route" in step) {
@@ -464,7 +523,8 @@ async function runSession(
     }
     if ("restart" in step) {
       await rpc.end();
-      rpc = await start(["--resume", await resumeId(sessions)]);
+      rpc = await launch(["--resume", await resumeId(sessions)]);
+      if (shared !== undefined) shared.rpc = rpc;
       continue;
     }
     if ("btw" in step) {
@@ -520,7 +580,8 @@ async function runSession(
   if (options.until !== undefined) {
     await settled("the case's own condition", Promise.race([options.until, rpc.closed]));
   }
-  await rpc.end();
+  if (shared === undefined) await rpc.end();
+  else release.resolve();
 
   const recorded = await readFile(waitRecord, "utf8").catch(() => "");
   return {
@@ -534,6 +595,7 @@ async function runSession(
     sentAfter,
     summary,
     waits: recorded
+      .slice(priorWaits.length)
       .split("\n")
       .filter((line) => line !== "")
       .map((line) => JSON.parse(line) as AnswersWait),

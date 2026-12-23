@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { bindServiceRequester, SERVICE_REQUESTER_VAR, serviceRequester } from "./service-requester";
 
@@ -14,9 +13,9 @@ describe.if(process.platform === "linux")("on Linux", () => {
   test("the value names this process: this boot's id, its pid and its start ticks", () => {
     const named = readAsTheHelper(serviceRequester());
     const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
-    const ticks = execFileSync("sh", ["-c", `cut -d' ' -f22 /proc/$PPID/stat`], {
-      encoding: "utf8",
-    }).trim();
+    const stat = readFileSync(`/proc/${process.pid}/stat`, "utf8");
+    const ticks = /^\d+ \(.*\) \S+(?: \S+){18} (\d+) /.exec(stat)?.[1];
+    if (ticks === undefined) throw new Error("the kernel did not report a process start time");
     expect(named).toEqual({ boot, pid: process.pid, ticks });
   });
 

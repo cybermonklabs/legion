@@ -7,7 +7,6 @@ import {
   ompNatsGuard,
   ompRoot,
   type Request,
-  serveStandin,
   spawnRpc,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
@@ -16,6 +15,7 @@ import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until as waitUntil } from "@legion/test-fixtures/wait";
+import { createRowStandin } from "../test/row-standin";
 
 const ompNats = ompNatsGuard();
 const namedTmux = process.env.LEGION_TEST_TMUX;
@@ -142,11 +142,13 @@ function sessionEnvironment(listener: string, nats: string): Record<string, stri
   };
 }
 
+const serve = createRowStandin();
+
 async function standin(
   home: string,
   workspace: string
 ): Promise<{ readonly requests: Request[]; readonly base: string }> {
-  const { requests, base } = serveStandin(cleanup, (url, body) => {
+  const { requests, base } = serve((url, body) => {
     if (url.pathname.startsWith("/anthropic/")) return Response.json({ data: [] });
     if (url.pathname === "/api/v1/asks/open") return new Response("unavailable", { status: 503 });
     const id = typeof body.session_id === "string" ? body.session_id : "";
@@ -251,8 +253,15 @@ test.skipIf(skip)(
     try {
       const version = await run(["display-message", "-p", "#{version}"]);
       expect(await versionLine(tmux)).toBe(`tmux ${version}`);
-      await run(["new-window", "-d", "-t", window, "-n", WINDOW_NAME, "sleep 600"]);
       await run([
+        "new-window",
+        "-d",
+        "-t",
+        window,
+        "-n",
+        WINDOW_NAME,
+        "sleep 600",
+        ";",
         "split-window",
         "-d",
         "-t",
@@ -267,8 +276,13 @@ test.skipIf(skip)(
           environmentFile,
           log,
         }),
+        ";",
+        "split-window",
+        "-d",
+        "-t",
+        `${window}.${PANE_INDEX}`,
+        "sleep 600",
       ]);
-      await run(["split-window", "-d", "-t", `${window}.${PANE_INDEX}`, "sleep 600"]);
 
       const first = await until(
         "a registration carrying the session's place",
@@ -279,8 +293,12 @@ test.skipIf(skip)(
         await readFile(environmentFile, "utf8")
       ).split("\n");
       const serverPid = tmuxVariable.split(",").at(-2);
-      const windowId = await run(["display-message", "-p", "-t", window, "#{window_id}"]);
-      const threePanes = await run(["display-message", "-p", "-t", window, "#{window_layout}"]);
+      const [windowId, threePanes] = (
+        await run(["display-message", "-p", "-t", window, "#{window_id}\t#{window_layout}"])
+      ).split("\t");
+      if (windowId === undefined || threePanes === undefined) {
+        throw new Error("tmux did not report the window id and layout");
+      }
       expect(placeOf(first)).toEqual({
         socket,
         server_pid: serverPid,
@@ -302,8 +320,8 @@ test.skipIf(skip)(
       );
       expect(layoutPanes(layoutOf(first))).toHaveLength(3);
 
-      await run(["split-window", "-d", "-h", "-t", `${window}.2`, "sleep 600"]);
       const taken = registrations(requests).length;
+      await run(["split-window", "-d", "-h", "-t", `${window}.2`, "sleep 600"]);
       const next = await until(
         "a registration carrying the window the split left",
         () =>

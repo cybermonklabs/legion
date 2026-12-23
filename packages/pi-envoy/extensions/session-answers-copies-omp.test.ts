@@ -26,7 +26,7 @@ import {
   withoutList,
 } from "../test/session-answers-omp-fixture";
 
-const { binary, dispose, runSession, skipped } = createSessionAnswersFixture();
+const { binary, dispose, runSession, skipped } = createSessionAnswersFixture("standin");
 afterEach(dispose);
 
 test.skipIf(skipped)(

@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
@@ -56,7 +56,14 @@ import {
 } from "../test/card-delivery-fixture";
 
 const { cleanup, cleanupRow, skip, startSession } = createCardDeliveryFixture();
-afterEach(cleanupRow);
+afterAll(cleanupRow);
+
+let standardSession: CardSession | undefined;
+async function nextStandardSession(): Promise<CardSession> {
+  if (standardSession === undefined) standardSession = await startSession();
+  else await standardSession.newSession();
+  return standardSession;
+}
 
 function servedFor(turn: Turn): Served {
   if (turn.served === undefined) {
@@ -738,7 +745,7 @@ test.skipIf(skip)(
 test.skipIf(skip)(
   "a BTW is in no list while its side turn runs, and in the lists after its answer is posted",
   async () => {
-    const session = await startSession();
+    const session = await nextStandardSession();
     const sid = session.sid;
     const now = Date.now();
     const recorded = await recordedAnswers();
@@ -932,7 +939,7 @@ const HELD_ROLE = "reviewer";
 test.skipIf(skip)(
   "a person's Send to a role the session holds is in no list before the session takes its card, and in the lists after it",
   async () => {
-    const session = await startSession();
+    const session = await nextStandardSession();
     const sid = session.sid;
     const now = Date.now();
     const recorded = await recordedAnswers();
@@ -1046,7 +1053,8 @@ test.skipIf(skip)(
     const markedLists = listBlocks(markedTurn.request);
     markedTurn.reply([text("Answered case m.")]);
 
-    const unmarked = await startSession();
+    await marked.newSession();
+    const unmarked = marked;
     unmarked.answers(main);
     await unmarked.command({ type: "prompt", message: "Start case m." });
     const unmarkedTurn = await unmarked.nextTurn("the request on the response without the field");

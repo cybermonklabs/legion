@@ -8,12 +8,12 @@ import {
   messageStream,
   ompRoot,
   type Request,
-  serveStandin,
   spawnRpc,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { settled } from "@legion/test-fixtures/wait";
+import { createRowStandin } from "../test/row-standin";
 
 const omp = process.env.LEGION_TEST_OMP;
 const onActions = process.env.GITHUB_ACTIONS === "true";
@@ -25,6 +25,8 @@ const cleanup: Cleanup = [];
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 });
+
+const serve = createRowStandin();
 
 function markers(request: Request): number {
   return JSON.stringify(request.body).split(DISPATCH_FIRST_MARKER).length - 1;
@@ -38,7 +40,7 @@ async function runSession(
   const { home, workspace, sessions } = await ompRoot(binary, "dispatch-first-omp-", cleanup);
 
   let answered = 0;
-  const { requests, base } = serveStandin(cleanup, (url, body) => {
+  const { requests, base } = serve((url, body) => {
     if (url.pathname === "/anthropic/v1/messages") {
       const summary = isSummarization({ path: url.pathname, body });
       if (!summary) answered += 1;

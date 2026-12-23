@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import type { SessionAnswer } from "@legion/contracts";
 import {
   isSessionAnswersText,
@@ -22,8 +22,8 @@ import {
   UPDATE,
 } from "../test/session-answers-omp-fixture";
 
-const { binary, dispose, runSession, skipped } = createSessionAnswersFixture();
-afterEach(dispose);
+const { binary, dispose, runSession, skipped } = createSessionAnswersFixture("host");
+afterAll(dispose);
 
 const NO_ITEM = `${SESSION_ANSWERS_MARKER}\n\nNo item: every item an earlier list showed was withdrawn or is now older than 72 hours.`;
 

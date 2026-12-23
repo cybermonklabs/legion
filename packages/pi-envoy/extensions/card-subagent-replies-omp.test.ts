@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import * as path from "node:path";
 import {
@@ -9,19 +9,66 @@ import {
 } from "@legion/pi-shared/test/omp-harness";
 import { decode } from "@toon-format/toon";
 import { z } from "zod";
-import { createCardDeliveryFixture, type Turn, text } from "../test/card-delivery-fixture";
+import {
+  type CardSession,
+  createCardDeliveryFixture,
+  type Turn,
+  text,
+} from "../test/card-delivery-fixture";
 
 const { cleanupRow, skip, startSession } = createCardDeliveryFixture();
-afterEach(cleanupRow);
+afterAll(cleanupRow);
+
+let mainHost: CardSession | undefined;
+let workerHost: CardSession | undefined;
+let peerHost: CardSession | undefined;
+
+async function parentSession(workerThread: boolean, supported: boolean): Promise<CardSession> {
+  const host = workerThread ? workerHost : mainHost;
+  if (host !== undefined) {
+    await host.newSession(supported);
+    return host;
+  }
+  const started = await startSession({
+    answerNonToolCalls: true,
+    subagentDirect: supported,
+    watchAgentParking: true,
+    probeTaskThreads: true,
+    config: [
+      "task:",
+      "  agentIdleTtlMs: 100",
+      ...(workerThread
+        ? ["  workerThreads: 1", "  maxConcurrency: 16", "tools:", "  xdev: false"]
+        : []),
+    ],
+  });
+  if (workerThread) workerHost = started;
+  else mainHost = started;
+  return started;
+}
+
+async function peerSession(): Promise<CardSession> {
+  if (peerHost === undefined) peerHost = await startSession();
+  else await peerHost.newSession();
+  return peerHost;
+}
+
+function threadProbe(turn: Turn): { main: boolean; sessionId: string } {
+  const probe = toolResultsIn(turn.request).at(-1);
+  if (probe === undefined || probe.is_error) throw new Error(newestMessage(turn.request.body));
+  return z
+    .object({ main: z.boolean(), sessionId: z.string().min(1) })
+    .parse(JSON.parse(probe.text));
+}
 
 function conversation(request: Request): string {
   return JSON.stringify(request.body.messages ?? null);
 }
 
 for (const scenario of [
+  "legacy listener",
   "active",
   "parked",
-  "legacy listener",
   "[worker-thread]",
   "[worker-thread] parked",
 ] as const) {
@@ -30,26 +77,8 @@ for (const scenario of [
     const parkedWorker = scenario === "[worker-thread] parked";
     const parked = scenario === "parked" || parkedWorker;
     const workerThread = scenario === "[worker-thread]" || parkedWorker;
-    const session = await startSession({
-      answerNonToolCalls: true,
-      subagentDirect: supported,
-      watchAgentParking: parked,
-      ...(parked && !workerThread ? { config: ["task:", "  agentIdleTtlMs: 100"] } : {}),
-      ...(workerThread
-        ? {
-            probeTaskThreads: true,
-            config: [
-              "task:",
-              "  workerThreads: 1",
-              "  maxConcurrency: 16",
-              ...(parkedWorker ? ["  agentIdleTtlMs: 100"] : []),
-              "tools:",
-              "  xdev: false",
-            ],
-          }
-        : {}),
-    });
-    const peer = await startSession();
+    const session = await parentSession(workerThread, supported);
+    const peer = await peerSession();
     const assignment = "Ask the peer a question.";
     const assignments = workerThread
       ? Array.from({ length: 9 }, (_, index) => `[task-thread ${index + 1}] ${assignment}`)
@@ -107,13 +136,7 @@ for (const scenario of [
           const turn = await session.nextTurn(`${task} reports its thread`, (turn) =>
             turnFor(turn, task)
           );
-          const probe = toolResultsIn(turn.request).at(-1);
-          if (probe === undefined || probe.is_error) {
-            throw new Error(newestMessage(turn.request.body));
-          }
-          const { main, sessionId } = z
-            .object({ main: z.boolean(), sessionId: z.string().min(1) })
-            .parse(JSON.parse(probe.text));
+          const { main, sessionId } = threadProbe(turn);
           return { task, turn, main, sessionId };
         })
       );
@@ -133,6 +156,14 @@ for (const scenario of [
         (turn) =>
           childTurn(turn) && JSON.stringify(turn.request.body.tools ?? []).includes('"write"')
       );
+      if (parked) {
+        child.reply([call("fixture_task_thread", {})]);
+        child = await session.nextTurn(
+          "the worker reports its host session before parking",
+          childTurn
+        );
+        workerSessionId = threadProbe(child).sessionId;
+      }
     }
     child.reply([sessionTool("envoy_whoami", {})]);
     const identified = await session.nextTurn("the worker reads its Envoy address", childTurn);
@@ -190,15 +221,10 @@ for (const scenario of [
       .parse(decode(content));
     if (parked) {
       sent.reply([text("I sent the question and will wait for the reply.")]);
-      if (parkedWorker && workerSessionId === undefined) {
-        throw new Error("the thread probe did not identify the worker session");
+      if (workerSessionId === undefined) {
+        throw new Error("the parking probe did not identify the worker session");
       }
-      const marker = path.join(
-        session.root,
-        parkedWorker && workerSessionId !== undefined
-          ? `parked-agent-${encodeURIComponent(workerSessionId)}`
-          : "parked-agent"
-      );
+      const marker = path.join(session.root, `parked-agent-${encodeURIComponent(workerSessionId)}`);
       await session.until(`Oh My Pi to park the waiting worker (${marker})`, async () =>
         (await Bun.file(marker).exists()) ? true : undefined
       );
@@ -210,7 +236,7 @@ for (const scenario of [
     expect(inbound.in_reply_to).toBe(outbound.event_id);
     expect(inbound.topic).not.toBe(`notifications.agent.${session.sid}`);
     expect(inbound.topic).toBe(`notifications.agent.${outbound.source_session}`);
-    if (workerSessionId !== undefined) {
+    if (workerThread && workerSessionId !== undefined) {
       expect(workerSessionId).not.toBe(session.sid);
       await session.expectNoNativeRelay(workerSessionId);
       await session.expectNoNativeRelay(identity.session_id);

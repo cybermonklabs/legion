@@ -5,14 +5,28 @@ import { dispatchCommandHead } from "./shell-command";
 const bash = hostTool("bash");
 const withoutBash = skipWithout("bash");
 
-function bashRunsOneCommand(command: string): boolean {
-  const script = `dispatch() { echo RAN; }\n${command}\necho NEXT\n`;
-  const run = Bun.spawnSync([bash ?? "bash", "--noprofile", "--norc"], {
-    stdin: new TextEncoder().encode(script),
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  return run.stdout.toString() === "RAN\nNEXT\n";
+function bashDisagreements(commands: readonly string[]): string[] {
+  const run = Bun.spawnSync(
+    [
+      bash ?? "bash",
+      "--noprofile",
+      "--norc",
+      "-c",
+      `dispatch() { echo RAN; }
+for command in "$@"; do
+  printf '\\036'
+  eval "$command"$'\\necho NEXT\\n'
+done`,
+      "here-document-corpus",
+      ...commands,
+    ],
+    { stdout: "pipe", stderr: "pipe" }
+  );
+  expect(run.exitCode).toBe(0);
+  const [prefix, ...results] = run.stdout.toString().split("\x1e");
+  expect(prefix).toBe("");
+  expect(results).toHaveLength(commands.length);
+  return commands.filter((_, index) => results[index] !== "RAN\nNEXT\n");
 }
 
 const lines = (...parts: string[]): string => parts.join("\n");
@@ -215,8 +229,7 @@ describe("a dispatch command's head", () => {
     () => {
       const corpus = hereDocumentCorpus();
       const accepted = corpus.filter(isDispatchCommand);
-      const disagreements = accepted.filter((command) => !bashRunsOneCommand(command));
-      expect(disagreements).toEqual([]);
+      expect(bashDisagreements(accepted)).toEqual([]);
       expect(accepted).toContain(
         lines("dispatch message --issue LEGION-2 --body-file - <<'EOF'", "a body", "EOF")
       );

@@ -252,31 +252,18 @@ describe("running a person's command", () => {
       ["#!/bin/sh", 'for argument in "$@"; do printf "%s\\n" "$argument"; done', ""].join("\n")
     );
     chmodSync(shell, 0o755);
-    const printed = join(directory, "argv");
-    const runner = join(directory, "runner.ts");
-    await Bun.write(
-      runner,
-      [
-        `import { runShellCommand } from ${JSON.stringify(join(import.meta.dir, "typed-shell.ts"))};`,
-        'const result = await runShellCommand("printf hi", {',
-        `  cwd: ${JSON.stringify(directory)},`,
-        `  limitMs: ${deadlineLimitMs()},`,
-        "});",
-        `await Bun.write(${JSON.stringify(printed)}, result.output);`,
-        "process.exit(0);",
-      ].join("\n")
-    );
+    const restore = captureEnvironment(["SHELL"]);
+    process.env.SHELL = shell;
+    procmgr.__resetShellConfigCacheForTests();
     try {
-      const runs = Bun.spawn([process.execPath, runner], {
-        env: { ...process.env, SHELL: shell },
-        stderr: "pipe",
-        stdout: "ignore",
+      const result = await runShellCommand("printf hi", {
+        cwd: directory,
+        limitMs: deadlineLimitMs(),
       });
-      await runs.exited;
-      expect(await new Response(runs.stderr).text()).toBe("");
-      expect(runs.exitCode).toBe(0);
-      expect(readFileSync(printed, "utf8").split("\n").slice(0, 2)).toEqual(["-f", "-c"]);
+      expect(result.status).toBeUndefined();
+      expect(result.output.split("\n").slice(0, 2)).toEqual(["-f", "-c"]);
     } finally {
+      restore();
       rmSync(directory, { recursive: true, force: true });
     }
   });

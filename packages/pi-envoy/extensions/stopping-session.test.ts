@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -49,14 +49,18 @@ function registeredInstances(listener: FakeListener, from = 0): (string | undefi
     .map((call) => call.instance);
 }
 
+let listenerServer: Bun.Server<undefined> | undefined;
+let answerListener: ((request: Request) => Promise<Response>) | undefined;
+afterAll(async () => {
+  await listenerServer?.stop(true);
+});
+
 function fakeListener(options: { readonly releaseAnswers: boolean }): FakeListener {
   const calls: Call[] = [];
   const claims = new Map<string, Claim>();
   const unanswered = Promise.withResolvers<void>();
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    async fetch(request) {
+  const row = {
+    async fetch(request: Request) {
       const url = new URL(request.url);
       const body =
         request.method === "POST" ? ((await request.json()) as Record<string, unknown>) : {};
@@ -155,14 +159,23 @@ function fakeListener(options: { readonly releaseAnswers: boolean }): FakeListen
       }
       return Response.json({});
     },
+  };
+  answerListener = row.fetch;
+  listenerServer ??= Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      if (answerListener === undefined) throw new Error("no row owns this listener request");
+      return answerListener(request);
+    },
   });
   return {
-    url: `http://127.0.0.1:${server.port}`,
+    url: `http://127.0.0.1:${listenerServer.port}`,
     calls,
     claims,
     stop: () => {
       unanswered.resolve();
-      void server.stop(true);
+      answerListener = undefined;
     },
   };
 }

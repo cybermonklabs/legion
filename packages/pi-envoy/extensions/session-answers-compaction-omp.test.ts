@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { renderSessionAnswers } from "@legion/envoy-client/session-answers";
 import {
   answer,
@@ -13,8 +13,8 @@ import {
   withoutList,
 } from "../test/session-answers-omp-fixture";
 
-const { binary, dispose, runSession, skipped } = createSessionAnswersFixture();
-afterEach(dispose);
+const { binary, dispose, runSession, skipped } = createSessionAnswersFixture("host-with-deliverer");
+afterAll(dispose);
 
 function shapeOf(messages: readonly unknown[]): [unknown, string][] {
   return messages.map((message) => [

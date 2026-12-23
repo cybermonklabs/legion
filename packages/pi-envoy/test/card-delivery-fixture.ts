@@ -139,6 +139,7 @@ export interface Turn {
 
 const RpcStateSchema = z.object({
   isSettled: z.boolean(),
+  sessionId: z.string(),
   sessionFile: z.string().optional(),
   queuedMessages: z.object({ steering: z.array(z.string()) }),
 });
@@ -200,6 +201,7 @@ export interface CardSession {
   settled(): Promise<void>;
   cardEntries(): Promise<string[]>;
   journal(): Promise<JournalEntry[]>;
+  newSession(subagentDirect?: boolean): Promise<void>;
   restart(plugin?: Plugin): Promise<void>;
   until<T>(what: string, probe: () => T | undefined | Promise<T | undefined>): Promise<T>;
   releaseStartup(): void;
@@ -267,6 +269,7 @@ async function startSession(
   let lastServed: Served | undefined;
   const sends = new Map<string, { readonly body: string; readonly mode: "aside" | "steer" }>();
   const agentSends: Envelope[] = [];
+  let subagentDirect = options.subagentDirect;
   const registrationsByTopic = new Map<string, Set<string>>();
   const answerStandin: Parameters<typeof serveStandin>[1] = async (url, body, request) => {
     if (url.pathname === "/anthropic/v1/messages") {
@@ -376,7 +379,7 @@ async function startSession(
       return Response.json({
         ...interest,
         topics,
-        ...(options.subagentDirect ? { subagent_direct: true } : {}),
+        ...(subagentDirect ? { subagent_direct: true } : {}),
         ...deliveryFor(url.pathname, body, id),
       });
     }
@@ -730,7 +733,7 @@ export default function (pi) {
       const response = await settled(
         `omp's answer to ${String(command.type)}`,
         Promise.race([waiting.promise, rpc.closed])
-      );
+      ).finally(() => responses.delete(id));
       if (response.success !== true) {
         throw new Error(`omp refused ${String(command.type)}: ${JSON.stringify(response)}`);
       }
@@ -758,6 +761,31 @@ export default function (pi) {
       const file = (await session.state()).sessionFile;
       if (file === undefined) throw new Error("get_state named no session file");
       return readJournal(file, writer);
+    },
+    async newSession(direct = subagentDirect) {
+      await session.settled();
+      const prior = currentSid();
+      const seen = requests.length;
+      subagentDirect = direct;
+      sends.clear();
+      answering = undefined;
+      lastServed = undefined;
+      await session.command({ type: "new_session" });
+      const next = (await session.state()).sessionId;
+      expect(next).not.toBe(prior);
+      await until(
+        "the new session's registration with the listener",
+        () => registrationsByTopic.has(next) || undefined,
+        closed
+      );
+      sid = next;
+      requests.splice(0, seen);
+      registrationsByTopic.delete(prior);
+      turns.length = 0;
+      frames.length = 0;
+      claimed.clear();
+      agentSends.length = 0;
+      streamSeq = 0;
     },
     async restart(which = "envoy") {
       const ending = live;
