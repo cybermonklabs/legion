@@ -139,6 +139,7 @@ import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import type { LateAcceptReason, StopAnswerDue } from "@legion/pi-shared/accept-user-turn"
 import { handledAttemptKey, parseAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import { z } from "zod"
+import type { ModRecordState } from "../hooks/mod-protocol"
 import {
   ATTEMPT_STATES,
   type AttemptRecord,
@@ -237,6 +238,7 @@ const AttemptRecordSchema = z.object({
   drop: z.enum(["hook", "prompt_check"]).optional(),
   since: z.number().optional(),
   wrote: z.enum(WRITE_HISTORIES).catch("failed").optional(),
+  mod_record: z.enum(["saved", "unsaved"]).catch("unsaved").optional(),
   words_digest: z.string().optional(),
   event_id: z.string().optional(),
   rv: z.number().optional(),
@@ -352,6 +354,9 @@ export const UserTurnStateSchema = z.object({
   late_accepts: z.array(z.tuple([z.string(), z.string()])).optional(),
   /** Reservations Dispatch answered with their handoff pending (`UserTurnState.handoffOwed`). */
   handoff_pending: z.array(z.string()).optional(),
+  /** Attempts whose handoff record at Dispatch this session still owes a clear
+   *  (`RecordTurnState.oweHandoffClear`). */
+  handoff_clears: z.array(z.string()).optional(),
   /** Reservations whose native write's receipt waits for the Legion bridge's durable take of their
    *  line (`ReceiptTurnState.takePending`). */
   take_pending: z.array(z.string()).optional(),
@@ -886,9 +891,10 @@ export interface RecordTurnState extends TurnState {
    *  write refused, keeping the person's wait start: its write was refused and wrote nothing, so no
    *  host holds it. */
   unhand(key: string): Promise<void>
-  /** Saves that the mod answered the write of the handed attempt `key` with a failure after which it
-   *  may have written (`AttemptRecord.wrote` `failed`): the record stays handed. Kept in memory
-   *  where the save fails, and any later save carries it. */
+  /** Saves that a write of the handed attempt `key` may have written though its host answered
+   *  (`AttemptRecord.wrote` `failed`): the mod's failure after which it may have written, or a
+   *  refusal of a later offer after one that may have written. The record stays handed. Kept in
+   *  memory where the save fails, and any later save carries it. */
   writeFailed(key: string): Promise<void>
   /** Saves that the write of the handed attempt `key` ended with no answer of its host
    *  (`AttemptRecord.wrote` `unknown`), unless a write already answered with a failure: the record
@@ -900,6 +906,19 @@ export interface RecordTurnState extends TurnState {
    *  refusal settles. A restart before then finds that refusal (`restore`). Kept in memory where
    *  the save fails, and any later save carries it. */
   writeRefused(key: string, drop?: InboxDrop): Promise<void>
+  /** Keeps with the handed attempt `key`'s record whether the mod's write-once record of the Send
+   *  saved (`AttemptRecord.modRecord`), as the mod's answer to its write said. In memory: the save
+   *  that answer brings, of its row or its prompt mark, carries it. */
+  modRecorded(key: string, modRecord: ModRecordState): void
+  /** Notes that the handoff record of the attempt `key` at Dispatch is owed a clear: its host
+   *  refused its write having written nothing, after no write that may have written, and the clear
+   *  did not land. Kept in memory until the next save, which the refusal's own save is. */
+  oweHandoffClear(key: string): void
+  /** The attempts whose handoff record is owed a clear (`oweHandoffClear`), oldest first. */
+  owedHandoffClears(): readonly string[]
+  /** Ends the clear the attempt `key` owes (`oweHandoffClear`): Dispatch has it. Resolves once
+   *  saved. */
+  handoffCleared(key: string): Promise<void>
   /** Saves the record of the handed attempt `key` as `prompt-taken`, before its frame's
    *  acknowledgement: the mod took the Send as a prompt. A save that fails rejects and keeps the
    *  state in memory, which a redelivered frame saves again; a record already `prompt-taken` is
@@ -914,6 +933,12 @@ export interface RecordTurnState extends TurnState {
   oweCannotTell(key: string, cause: CannotTellCause): Promise<void>
   /** Saves the record of the attempt `key` as `refused`, owed, before its refusal posts. */
   oweRefusal(key: string): Promise<void>
+  /** Saves the record of the attempt `key`, whose Stop's unknown mark already posted its
+   *  cannot-tell reply, as `refused`, owed, before the reply that says the Legion bridge withdrew
+   *  it posts: a later Stop's bridge removed its line untaken. Any other record is left as it is. */
+  oweWithdrawnLate(key: string): Promise<void>
+  /** The attempts of the Dispatch message `messageId` this state holds a record of. */
+  attemptsOf(messageId: string): readonly string[]
   /** Saves that the error reply `posted` answered the attempt `key`, once it posted, from the
    *  record standing then: an owed answer of that state is posted, on its row and cause; a record
    *  the sync of its own row moved to `written` or `confirmed`, or a Stop withdrew, stays as it
@@ -1268,6 +1293,7 @@ function savedRecord(key: string, record: AttemptRecord): z.infer<typeof Attempt
     ...(record.drop === undefined ? {} : { drop: record.drop }),
     ...(record.since === undefined ? {} : { since: record.since }),
     ...(record.wrote === undefined ? {} : { wrote: record.wrote }),
+    ...(record.modRecord === undefined ? {} : { mod_record: record.modRecord }),
     ...(record.wordsDigest === undefined ? {} : { words_digest: record.wordsDigest }),
     ...(record.eventId === undefined ? {} : { event_id: record.eventId }),
     ...(record.earlierRelease === true ? {} : { rv: RECORD_RV }),
@@ -1303,6 +1329,7 @@ function recordOf(saved: z.infer<typeof AttemptRecordSchema>): AttemptRecord {
     ...(saved.wrote === undefined
       ? {}
       : { wrote: saved.wrote === "open" ? ("unknown" as const) : saved.wrote }),
+    ...(saved.mod_record === undefined ? {} : { modRecord: saved.mod_record }),
     ...(saved.words_digest === undefined ? {} : { wordsDigest: saved.words_digest }),
     ...(saved.event_id === undefined ? {} : { eventId: saved.event_id }),
     ...((saved.rv ?? 0) >= RECORD_RV ? {} : { earlierRelease: true as const }),
@@ -1650,9 +1677,12 @@ function recordTurnState(
       moved.state === "cannot-tell"
         ? moved.posted !== true
         : awaitsAnswer(moved) && moved.state !== "row-by-identity"
-    const { since: _since, wrote: _wrote, ...unbound } = moved
+    const { since: _since, wrote: _wrote, modRecord: _modRecord, ...unbound } = moved
     const timed: AttemptRecord =
-      keepsBound || (moved.since === undefined && moved.wrote === undefined) ? moved : unbound
+      keepsBound ||
+      (moved.since === undefined && moved.wrote === undefined && moved.modRecord === undefined)
+        ? moved
+        : unbound
     const { wordsDigest: _words, ...withoutWords } = timed
     const worded: AttemptRecord =
       owedUnknownMark(timed) || timed.state === "handed" || timed.wordsDigest === undefined
@@ -2011,6 +2041,7 @@ function recordTurnState(
     savedPairs(restored.late_accepts, LATE_ACCEPT_REASONS),
   )
   const handoffsOwed = new Set(restored.handoff_pending ?? [])
+  const handoffClears = new Set(restored.handoff_clears ?? [])
   let lastWrite: Promise<void> = Promise.resolve()
   let settled = lastWrite
   /** Takes away the withdrawal of `key`, a settled one past the bound, putting back the receipt
@@ -2209,6 +2240,7 @@ function recordTurnState(
           }),
       ...(afterWrite.length === 0 ? {} : { withdrawn_after_write: afterWrite }),
       ...(lateAccepted.length === 0 ? {} : { late_accepts: lateAccepted }),
+      ...(handoffClears.size === 0 ? {} : { handoff_clears: [...handoffClears] }),
       ...(owedHandoffs.length === 0 ? {} : { handoff_pending: owedHandoffs }),
       ...(takesConfirmed.length === 0 ? {} : { take_confirmed: takesConfirmed }),
       ...(rowUuids.size === 0 ? {} : { row_uuids: [...rowUuids] }),
@@ -2638,6 +2670,14 @@ function recordTurnState(
       })
     },
     handoffOwed: (key) => standing(key) && handoffsOwed.has(key),
+    oweHandoffClear(key) {
+      rememberBounded(handoffClears, key, HANDLED_ATTEMPTS_MAX)
+    },
+    owedHandoffClears: () => [...handoffClears],
+    handoffCleared(key) {
+      if (!handoffClears.delete(key)) return settled
+      return write()
+    },
     canRecover: standing,
     async retireReservation(key) {
       const previous = records.get(key)
@@ -3017,6 +3057,11 @@ function recordTurnState(
       setRecord(key, { ...record, wrote: "refused", ...(drop === undefined ? {} : { drop }) })
       return write()
     },
+    modRecorded(key, modRecord) {
+      const record = records.get(key)
+      if (record?.state !== "handed") return
+      setRecord(key, { ...record, modRecord })
+    },
     promptTaken(key) {
       const record = records.get(key)
       if (record === undefined) return settled
@@ -3044,6 +3089,14 @@ function recordTurnState(
           ? { ...withoutLinks(record), state: "refused", posted: false }
           : undefined,
       ),
+    oweWithdrawnLate: (key) =>
+      transition(key, (record) =>
+        record.state === "cannot-tell" && record.cause === "unknown" && record.posted === true
+          ? { ...withoutLinks(record), state: "refused", posted: false }
+          : undefined,
+      ),
+    attemptsOf: (messageId) =>
+      [...records.keys()].filter((key) => parseAttemptKey(key)?.messageId === messageId),
     answerPosted: (key, posted) => transition(key, (record) => postedRecord(record, posted)),
     unkeyedRowOf,
     oweGivenUpReply: (key, drop) =>

@@ -343,6 +343,22 @@ export class InboxUnrecordedSendError extends Error {
   }
 }
 
+/** The bridge took a person's Send's line under a row id of its own, and the host could not save
+ *  that row (`InboxReceiptsHost.saveRow`): Claude Code has the Send, and the bridge's settled line
+ *  of the take names that row again. */
+export class InboxRowUnsavedError extends Error {
+  override readonly name = "InboxRowUnsavedError"
+
+  constructor(id: string, cause: unknown) {
+    super(
+      `the Legion bridge took delivery ${id}, whose row could not be saved: ${messageFor(cause)}`,
+      {
+        cause,
+      },
+    )
+  }
+}
+
 /** A line written on a connection to the bridge that ended before the bridge answered it. The
  *  bridge reads each line as it comes and keeps it queued whatever becomes of the connection, so
  *  it may still hand the line to Claude Code: the relay offers the frame again, and the failure
@@ -1157,7 +1173,12 @@ export function createInboxNotifier(
         if (marked) watch(id, uuid)
         const row = person ? rehandedRow(answer["row_uuid"], uuid) : undefined
         if (row === undefined || host === undefined) settle.resolve("taken")
-        else host.saveRow([id, uuid], row).then(() => settle.resolve("taken"), settle.reject)
+        else {
+          host.saveRow([id, uuid], row).then(
+            () => settle.resolve("taken"),
+            (error: unknown) => settle.reject(new InboxRowUnsavedError(id, error)),
+          )
+        }
         return
       }
       if (answer["ok"] === false && answer["code"] === "withdrawn") {

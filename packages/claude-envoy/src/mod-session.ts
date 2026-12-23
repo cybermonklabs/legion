@@ -38,6 +38,7 @@ import {
   type ModContentBlock,
   type ModEffort,
   type ModEvent,
+  type ModRecordState,
   type ModSessionState,
   type ModUnreadMessage,
   type ModWithdrawal,
@@ -46,7 +47,7 @@ import {
 } from "../hooks/mod-protocol"
 import { rememberBounded } from "./bounded-set"
 import { claudeCommandOutput, claudeEchoedCommandLine } from "./claude-rows"
-import { type ModLink, writeClass } from "./mod-link"
+import { type ModLink, recordState, writeClass } from "./mod-link"
 import type { TmuxPaneInput } from "./session-title"
 
 const COMPOSER_TIMEOUT_MS = 3_000
@@ -258,6 +259,9 @@ export interface ModSession extends ModStopSession {
     readonly failed?: (error: unknown) => void
     /** For composer recovery, persist attribution before returning the delivery's answer. */
     readonly recordRecovered?: (uuid: string) => Promise<void>
+    /** Takes, before it resolves, whether the mod's write-once record of the frame's Envoy event
+     *  saved (`ModRecordState`), where the mod wrote the message under one. */
+    readonly recorded?: (record: ModRecordState) => void
   }): Promise<string | undefined>
   runCommand(command: string, args: string, dispatchLine?: string): Promise<string>
   fork(prompt: string): Promise<string>
@@ -569,7 +573,7 @@ export function modSession(options: ModSessionOptions): ModSession {
       )
       if (answer.deny !== undefined) throw new Error(`the session refused the card: ${answer.deny}`)
     },
-    async deliver({ text, messageId, content, eventId, failed, recordRecovered }) {
+    async deliver({ text, messageId, content, eventId, failed, recordRecovered, recorded }) {
       let answer: ModCallResults["session.message"]
       try {
         answer = await written({ kind: "person", messageId, text }, content, eventId)
@@ -629,6 +633,7 @@ export function modSession(options: ModSessionOptions): ModSession {
         failed(refusal)
         return undefined
       }
+      if (eventId !== undefined) recorded?.(recordState(answer))
       // The row of a prompt is the prompt's own, which the caller recognises by its text; the
       // row of an append is this message's, and the caller records it as that Dispatch message.
       return answer.as === "row" ? answer.uuid : undefined
