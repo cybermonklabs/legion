@@ -1,5 +1,28 @@
 {
-  "answers": [],
+  "answers": [
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "admission.flow",
+        "admission.flow.repositories",
+        "admission.flow.repositories.*",
+        "admission.flow.repositories.*.delivered",
+        "admission.flow.repositories.*.inFlight",
+        "admission.flow.repositories.*.reasons",
+        "admission.flow.repositories.*.reasons.*",
+        "admission.flow.repositories.*.repo",
+        "admission.flow.runs",
+        "admission.flow.runs.*",
+        "admission.flow.runs.*.admittedAt",
+        "admission.flow.runs.*.deliveredAt",
+        "admission.flow.runs.*.deliveryRepo",
+        "admission.flow.runs.*.endedAt",
+        "admission.flow.runs.*.id",
+        "admission.flow.runs.*.issue",
+        "admission.flow.runs.*.repo"
+      ]
+    }
+  ],
   "routes": [],
   "answerRows": [],
   "enumeratedRows": []

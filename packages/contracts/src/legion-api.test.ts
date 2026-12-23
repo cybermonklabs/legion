@@ -4548,6 +4548,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
     p0Holders: _p0Holders,
     p0Bound: _p0Bound,
     rank: _rank,
+    flow: _flow,
     ...admission
   } = z.record(z.string(), z.unknown()).parse(rest.admission);
   // A caller below entry no-round-count is served `review_round_cap`, 3, in the settings (the
