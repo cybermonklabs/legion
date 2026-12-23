@@ -755,9 +755,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	statusChanged := input.Status != nil && before.Status != status
 	parentChanged := parentProvided && !stringPointersEqual(before.Parent, afterParent)
-	var receivingCustodian *model.Actor
+	var adoption workAdoption
 	if parentChanged && parent != nil && !closing {
-		receivingCustodian, err = takeWorkCustody(ctx, tx, call.writer, before, *parent)
+		adoption, err = adoptWork(ctx, tx, call.writer, before, *parent, repoProvided)
 		if err != nil {
 			return issueWriteResult{}, err
 		}
@@ -906,6 +906,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	if repoProvided {
 		set("repo", repo)
+	} else if adoption.repo != nil {
+		set("repo", adoption.repo)
 	}
 	if dueDateProvided {
 		set("due_date", dueDate)
@@ -1024,8 +1026,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
-	if receivingCustodian != nil {
-		if err := writeIssueClaim(ctx, tx, key, receivingCustodian); err != nil {
+	if adoption.custodian != nil {
+		if err := writeIssueClaim(ctx, tx, key, adoption.custodian); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -1300,7 +1302,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 		appended = append(appended, released)
 	}
-	if receivingCustodian != nil {
+	if adoption.custodian != nil {
 		transferred, err := s.queueEvent(ledger, claimEvent("issue.claimed", key, actor, after, before.Claim, "handover", payload.Ancestors))
 		if err != nil {
 			return issueWriteResult{}, err

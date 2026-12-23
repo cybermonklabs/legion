@@ -462,8 +462,27 @@ func TestAQualifiedRequestCreditsTheOriginalClaimedTask(t *testing.T) {
 func TestAWorkingIssueChangesManagersOnlyAfterItsHolderAcknowledges(t *testing.T) {
 	t.Parallel()
 	rig, caller, parent, revision := newWorkLedgerRig(t)
+	const sourceRepo = "example/project"
+	const targetRepo = "example/receiving-team"
+	setDefaultRepository(t, rig.handler, "WORK", sourceRepo)
 	issue := createChildIssue(t, rig.handler, "WORK", parent, "Keep the original record").Key
 	target := createChildIssue(t, rig.handler, "WORK", parent, "Receiving team").Key
+	targetPatch := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+target,
+		map[string]any{"repo": targetRepo}, "alice")
+	requireWorkEngineStatus(t, targetPatch, http.StatusOK)
+	if got := decodeBody[model.Issue](t, targetPatch).ResolvedRepo; got == nil || *got != targetRepo {
+		t.Fatalf("the receiving issue does not resolve to %q: %s", targetRepo, targetPatch.Body)
+	}
+	loadSource := func() model.Issue {
+		t.Helper()
+		response := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+issue, nil, "alice")
+		requireWorkEngineStatus(t, response, http.StatusOK)
+		return decodeBody[model.Issue](t, response)
+	}
+	before := loadSource()
+	if before.Repo != nil || before.ResolvedRepo == nil || *before.ResolvedRepo != sourceRepo {
+		t.Fatalf("the source must inherit %q before handover: %+v", sourceRepo, before)
+	}
 	token := liveNamedToken(caller.jkt)
 	token.Session, token.Projects = "outgoing-owner", []string{"WORK"}
 	rig.broker.Says(token.Session, token)
@@ -477,7 +496,7 @@ func TestAWorkingIssueChangesManagersOnlyAfterItsHolderAcknowledges(t *testing.T
 	path := "/api/v2/issues/" + issue
 	set := map[string]any{"request_id": uuid.NewString(), "run_epoch": 1, "mode_epoch": 1, "authority_epoch": 1,
 		"expected_revision": revision, "expected_record_revision": 0, "verification_version": 1, "delivers": "Original work",
-		"pull_requests": []any{map[string]any{"repo": "example/project", "number": 44, "task_id": "first", "carrier_issue": issue}}}
+		"pull_requests": []any{map[string]any{"repo": sourceRepo, "number": 44, "task_id": "first", "carrier_issue": issue}}}
 	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPut, path+"/work-record/delivery-set", "outgoing-owner", set)), http.StatusOK)
 	move := func() *httptest.ResponseRecorder {
 		return rig.serve(caller.presenting(t, http.MethodPatch, path, "architect", map[string]any{"parent": target}))
@@ -489,6 +508,13 @@ func TestAWorkingIssueChangesManagersOnlyAfterItsHolderAcknowledges(t *testing.T
 	ack := rig.serve(caller.presenting(t, http.MethodPost, path+"/work-record/decisions", "outgoing-owner", decision))
 	requireWorkEngineStatus(t, ack, http.StatusOK)
 	requireWorkEngineStatus(t, move(), http.StatusOK)
+	after := loadSource()
+	if after.ResolvedRepo == nil {
+		t.Fatalf("handover cleared resolved_repo %q", sourceRepo)
+	}
+	if got := *after.ResolvedRepo; got != sourceRepo {
+		t.Fatalf("handover changed resolved_repo from %q to %q", sourceRepo, got)
+	}
 	read := func(actor string) *httptest.ResponseRecorder {
 		return rig.serve(caller.presenting(t, http.MethodGet, path+"/work-record", actor, nil))
 	}
@@ -508,30 +534,53 @@ func TestAWorkingIssueChangesManagersOnlyAfterItsHolderAcknowledges(t *testing.T
 
 func TestTakeInLeavesTheChildFreeToStartAndReport(t *testing.T) {
 	t.Parallel()
-	rig, caller, parent, revision := newWorkLedgerRig(t)
+	rig, caller, parent, revision := newWorkLedgerRigOn(t, testServerOptions{parentStatusRuleProjects: []string{"WORK"}})
+	const sourceRepo = "example/project"
+	const parentRepo = "example/receiving-team"
+	setDefaultRepository(t, rig.handler, "WORK", sourceRepo)
+	parentPatch := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+parent,
+		map[string]any{"repo": parentRepo, "labels": []string{"legion"}}, "alice")
+	requireWorkEngineStatus(t, parentPatch, http.StatusOK)
+	if got := decodeBody[model.Issue](t, parentPatch).ResolvedRepo; got == nil || *got != parentRepo {
+		t.Fatalf("the receiving issue does not resolve to %q: %s", parentRepo, parentPatch.Body)
+	}
 	created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "WORK", "title": "Unstarted work",
 	}, "alice")
 	requireWorkEngineStatus(t, created, http.StatusCreated)
-	child := decodeBody[model.Issue](t, created).Key
+	before := decodeBody[model.Issue](t, created)
+	if before.Repo != nil || before.ResolvedRepo == nil || *before.ResolvedRepo != sourceRepo {
+		t.Fatalf("the source must inherit %q before take-in: %s", sourceRepo, created.Body)
+	}
+	child := before.Key
 	if _, err := rig.database.Pool.Exec(t.Context(), `update issues set mode = 'a2',
-		status = case when key = $1 then 'backlog' else 'in_progress' end where key in ($1, $2)`, child, parent); err != nil {
+		status = case when key = $1 then 'triage' else 'in_progress' end where key in ($1, $2)`, child, parent); err != nil {
 		t.Fatal(err)
 	}
 	token := liveNamedToken(caller.jkt)
 	token.Session, token.Projects = "child-architect", []string{"WORK"}
 	rig.broker.Says(token.Session, token)
 	rig.broker.Says("daemon", liveDaemonTokenOf(caller.jkt, "WORK"))
+	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPut,
+		"/api/v2/issues/"+parent+"/role-holder-session-set", "daemon", map[string]any{
+			"holders": []issueRoleHolderSetEntry{{Role: "architect", Session: "architect"}},
+		})), http.StatusOK)
 
 	childIssuePath := "/api/v1/issues/" + child
 	moved := rig.serve(caller.presenting(t, http.MethodPatch, childIssuePath, "architect", map[string]any{"parent": parent}))
 	requireWorkEngineStatus(t, moved, http.StatusOK)
 	admissionInput := decodeBody[model.Issue](t, moved)
-	if admissionInput.Parent == nil || *admissionInput.Parent != parent || admissionInput.Status != "backlog" {
+	if admissionInput.Parent == nil || *admissionInput.Parent != parent || admissionInput.Status != "triage" {
 		t.Fatalf("take-in must attach the child without starting it: %s", moved.Body)
 	}
 	if admissionInput.Claim != nil {
 		t.Fatalf("take-in claimed the unstarted child for %q", admissionInput.Claim.Actor.ID)
+	}
+	if admissionInput.ResolvedRepo == nil {
+		t.Fatalf("take-in cleared resolved_repo %q", sourceRepo)
+	}
+	if got := *admissionInput.ResolvedRepo; got != sourceRepo {
+		t.Fatalf("take-in changed resolved_repo from %q to %q", sourceRepo, got)
 	}
 
 	childPath := "/api/v2/issues/" + child
@@ -544,6 +593,7 @@ func TestTakeInLeavesTheChildFreeToStartAndReport(t *testing.T) {
 		Roles: []engineevent.EnginePlanRole{}, Dispositions: []engineevent.EnginePlanDisposition{},
 	}}
 	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPost, parentWork+"/decisions", "architect", decision)), http.StatusOK)
+	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPatch, childIssuePath, "worker", map[string]any{"status": "todo"})), http.StatusForbidden)
 	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPatch, childIssuePath, "architect", map[string]any{"status": "todo"})), http.StatusOK)
 	admitted := rig.serve(caller.presenting(t, http.MethodPatch, childIssuePath, "daemon", map[string]any{"status": "in_progress"}))
 	requireWorkEngineStatus(t, admitted, http.StatusOK)
