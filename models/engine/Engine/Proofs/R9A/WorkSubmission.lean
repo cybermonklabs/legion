@@ -134,6 +134,7 @@ private theorem nativeWorkFrame {s t : RuleRunner.State} {p event} (move : RuleR
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; exact unchanged rfl rfl (fun _ _ impossible => by cases impossible)
   case drain => cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first
     | exact unchanged rfl rfl (fun _ _ impossible => by cases impossible)
+    | (cases ‹Option Nat› <;> exact unchanged rfl rfl (fun _ _ impossible => by cases impossible))
     | contradiction
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try (cases ‹NativeDuties.Duty› <;> exact unchanged rfl rfl (fun _ _ no => by cases no))
