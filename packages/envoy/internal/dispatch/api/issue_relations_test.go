@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -155,8 +156,8 @@ func TestIssueDependencyReadsKeepNeedsAndDeployedArtifactFields(t *testing.T) {
 	}
 	requireIssueSummaryWaits(t, "the v2 summary", summary, []string{keys[1]})
 	requireNeeds("the event", newestEventPayload[map[string]json.RawMessage](t, database, "issue.updated", keys[0]))
-	if !slices.Contains(model.GraphEdgeKinds, "blocked_by") || slices.Contains(model.GraphEdgeKinds, "needs") {
-		t.Fatalf("graph edge kinds = %v", model.GraphEdgeKinds)
+	if !slices.Contains(blockwire.GraphEdgeKinds, "blocked_by") || slices.Contains(blockwire.GraphEdgeKinds, "needs") {
+		t.Fatalf("graph edge kinds = %v", blockwire.GraphEdgeKinds)
 	}
 }
 

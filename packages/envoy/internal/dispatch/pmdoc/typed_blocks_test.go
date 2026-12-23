@@ -13,7 +13,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 )
 
 func TestTypedBlockDirectiveRoundTrips(t *testing.T) {
@@ -1064,13 +1064,13 @@ func TestTypedBlockAttributeValuesCarryTheKindTheSchemaDeclares(t *testing.T) {
 	if err != nil {
 		t.Fatalf("render check: %v", err)
 	}
-	var attributes []model.BlockAttributeValue
+	var attributes []blockwire.BlockAttributeValue
 	for _, offset := range offsets {
 		if offset.ID == "k1" {
 			attributes = offset.Attributes
 		}
 	}
-	want := []model.BlockAttributeValue{
+	want := []blockwire.BlockAttributeValue{
 		{Name: "serves", Value: "dispatch://CORE-1/spec#b-r1", Kind: "block[]"},
 		{Name: "surface", Value: "cli", Kind: "enum"},
 		{Name: "run", Value: "dispatch read --ref dispatch://CORE-1/spec#b-r1", Kind: "string"},

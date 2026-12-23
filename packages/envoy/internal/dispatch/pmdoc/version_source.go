@@ -7,7 +7,7 @@ import (
 
 	"github.com/yuin/goldmark/ast"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 )
 
 // SourceBlock is one block of a stored document version as VersionSource lists it, read from the
@@ -47,7 +47,7 @@ type SourceBlock struct {
 // holding none.
 type TypedSource struct {
 	From, To   int
-	Attributes []model.BlockAttributeValue
+	Attributes []blockwire.BlockAttributeValue
 }
 
 // VersionSource lists every block of markdown, a stored document version, in document order, a
@@ -194,12 +194,12 @@ func sourceBlocks(doc *Node, spans []typedSpan, stored func(int) int) []SourceBl
 // schema does not declare (typedDirectiveRefusal). A `minutes` value carries the count the parse
 // read onto node, span's typed node, as digits too (minutesDigits), which the JSON gives as a
 // number.
-func heldAttributes(span typedSpan, node *Node) []model.BlockAttributeValue {
+func heldAttributes(span typedSpan, node *Node) []blockwire.BlockAttributeValue {
 	typ, _ := typedBlock(span.name)
-	var held []model.BlockAttributeValue
+	var held []blockwire.BlockAttributeValue
 	for _, attribute := range typ.Attributes {
 		if value, ok := span.attrs[attribute.Name].(string); ok {
-			listed := model.BlockAttributeValue{Name: attribute.Name, Value: value, Kind: string(attribute.Kind)}
+			listed := blockwire.BlockAttributeValue{Name: attribute.Name, Value: value, Kind: string(attribute.Kind)}
 			if attribute.Kind == BlockAttributeMinutes {
 				listed.Minutes = minutesDigits(node.Attrs.Block[attribute.Name])
 			}
