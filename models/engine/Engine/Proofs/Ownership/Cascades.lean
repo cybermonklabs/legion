@@ -231,7 +231,11 @@ private theorem nativeCascade {s t : RuleRunner.State} {p e}
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> try exact unchangedIssues rfl
     case delivery => cases ‹False›
     case check => expose_names; exact unrelatedUpdate found rfl rfl
-    case finalized => expose_names; exact trainCascade recorded
+    case finalized =>
+      expose_names
+      have source := trainCascade recorded
+      unfold Cascade at source ⊢
+      exact source
   case finalization => exact trainCascade (by assumption)
   case eligibility =>
     expose_names
