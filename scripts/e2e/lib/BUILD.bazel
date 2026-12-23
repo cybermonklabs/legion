@@ -31,6 +31,17 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_served_rows_receipts",
+    size = "small",
+    srcs = ["served-rows-receipts.test.ts"],
+    bun_args = ["scripts/e2e/lib/served-rows-receipts.test.ts"],
+    data = ["served-rows-receipts.ts"],
+    directory = "",
+    install = False,
+    script = None,
+)
+
+bun_test(
     name = "bun_test_worker_tar",
     size = "small",
     srcs = ["worker-tar.test.ts"],
