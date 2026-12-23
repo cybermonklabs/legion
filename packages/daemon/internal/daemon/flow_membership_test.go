@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -137,7 +138,7 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 
 type flowLive struct {
 	liveProof
-	clock *waveClock
+	clock supervise.Clock
 }
 
 type flowEnvelope struct {
