@@ -860,13 +860,17 @@ func wtobV3TestWB65(t *testing.T) {
 		build(credSharedAgent, resolve, body, other, session, closer(person, "ses-a")), wtobWB65Answer))
 	wtobFxExpect(t, "a state write WB-65 does not name", false, wtobFxAnswers(compareWToB,
 		build(credPersonalPerson, "/api/v2/asks/{id}/state", `{"state":"declined","reason":"done"}`, other, session, closer(person, "ses-a")), wtobWB65Answer))
+	loneCR := map[string]any{"kind": "session", "id": "ses-a\r"}
+	wtobFxExpect(t, "a session W records with its lone CR, which B's act holds trimmed", true, wtobFxAnswers(compareWToB,
+		build(credPersonalPerson, resolve, body, other, loneCR, closer(person, "ses-a")), wtobWB65Answer))
 	for name, tc := range map[string]struct {
 		c    identifierWToBCase
 		want string
 	}{
-		"another person":             {build(credPersonalPerson, resolve, body, other, session, closer("bob@example.test", "ses-a")), "is not the person"},
-		"another session in the act": {build(credPersonalPerson, resolve, body, other, session, closer(person, "ses-b")), "act names session"},
-		"the session's own ask":      {build(credPersonalPerson, resolve, body, session, session, closer(person, "ses-a")), "own ask"},
+		"another person":                {build(credPersonalPerson, resolve, body, other, session, closer("bob@example.test", "ses-a")), "is not the person"},
+		"another session in the act":    {build(credPersonalPerson, resolve, body, other, session, closer(person, "ses-b")), "act names session"},
+		"an act that keeps the lone CR": {build(credPersonalPerson, resolve, body, other, loneCR, closer(person, "ses-a\r")), "act names session"},
+		"the session's own ask":         {build(credPersonalPerson, resolve, body, session, session, closer(person, "ses-a")), "own ask"},
 	} {
 		wtobV3ExpectNamed(t, name, tc.want, wtobFxAnswers(compareWToB, tc.c, wtobWB65Answer))
 	}
@@ -888,6 +892,22 @@ func wtobV3TestWB65(t *testing.T) {
 		wtobFxExpect(t, "the close's ask row and tuple", true, wtobFxEffects(compareWToB, rows(closer(person, "ses-a")), wtobWB65Answer))
 		wtobFxExpect(t, "the same rule in B-to-H", false, wtobFxEffects(compareBToH, rows(closer(person, "ses-a")), wtobWB65Answer))
 		wtobV3ExpectNamed(t, "another person in the rows", "is not the person", wtobFxEffects(compareWToB, rows(closer("bob@example.test", "ses-a")), wtobWB65Answer))
+	})
+
+	t.Run("stored-answer", func(t *testing.T) {
+		keyed := func(bActor map[string]any) identifierWToBCase {
+			c := build(credPersonalPerson, resolve, body, other, session, bActor)
+			c.Request.IdempotencyKey = "k-1"
+			row := func(text string) r4TableRow {
+				return wtobFxRow("login=ada@example.test,idempotency_key=k-1", "added", nil, map[string]any{"idempotency_key": "k-1", "response": identifierEffectPayload([]byte(text))})
+			}
+			c.W.RequestEffects = wtobFxDelta(wtobFxLWin, map[string][]r4TableRow{"request_keys": {row(askJSON(other, session))}}, nil, nil)
+			c.B.RequestEffects = wtobFxDelta(wtobFxRWin, map[string][]r4TableRow{"request_keys": {row(askJSON(other, bActor))}}, nil, nil)
+			return c
+		}
+		wtobFxExpect(t, "the close's answer stored under its fresh key", true, wtobFxEffects(compareWToB, keyed(closer(person, "ses-a")), wtobWB65Answer))
+		wtobFxExpect(t, "the same rule in B-to-H", false, wtobFxEffects(compareBToH, keyed(closer(person, "ses-a")), wtobWB65Answer))
+		wtobV3ExpectNamed(t, "another person in the stored answer", "is not the person", wtobFxEffects(compareWToB, keyed(closer("bob@example.test", "ses-a")), wtobWB65Answer))
 	})
 
 	t.Run("event", func(t *testing.T) {
@@ -958,6 +978,20 @@ func wtobV3TestWB65(t *testing.T) {
 		} {
 			wtobV3ExpectNamed(t, name, tc.want, wtobFxEffects(compareWToB, effects(tc.edit), wtobWB65Answer))
 		}
+
+		// Both sides' event reaches the asker's agent subject through the ask's follower route,
+		// which reads no notify (addFollowerRoutes, outbox/publisher.go:1496-1524 at B ccd91893), and
+		// B's reaches its issue's project-keyed subject too, the copy WB-10a takes out.
+		const keyOnly = "notifications.dispatch.issue.P7-1.ask.resolved"
+		bActor := closer(person, "ses-a")
+		beside := build(credPersonalPerson, resolve, body, other, session, session)
+		beside.W.RequestEffects = wtobFxDelta(wtobFxLWin, map[string][]r4TableRow{"events": {wtobFxRow("id=41", "added", nil, eventOf(session, false, []any{keyOnly, asker}))}, "issue_sessions": {issued(created)}},
+			map[string][]map[string]any{"nats": {note(9, keyOnly, session, "ses-a", false), note(10, asker, session, "ses-a", false)}}, map[string]int64{"nats_stream_head": 10})
+		beside.B.RequestEffects = wtobFxDelta(wtobFxRWin, map[string][]r4TableRow{"events": {wtobFxRow("id=41", "added", nil, eventOf(bActor, true, []any{keyOnly, owner, asker}))}},
+			map[string][]map[string]any{"nats": {note(9, keyOnly, bActor, nil, true), note(10, asker, bActor, nil, true), note(11, owner, bActor, nil, true)}}, map[string]int64{"nats_stream_head": 11})
+		beside.B.RequestEffects.Projects = map[string]string{"P7-1": "P7"}
+		wtobFxExpect(t, "the person's event beside WB-10a's project-keyed copy", true, wtobFxEffects(compareWToB, beside, wtobWB65Answer, wtobWB10aAnswer))
+		wtobFxExpect(t, "the same event under WB-10a alone", false, wtobFxEffects(compareWToB, beside, wtobWB10aAnswer))
 	})
 }
 
