@@ -55,7 +55,7 @@ theorem fleetReceiptComplete (r : Runner Original) (input : InputTrace) (boot : 
   · cases kind with
     | start =>
       have h := applied
-      simp only [AppliedFleetEffect, reduceCtorEq, false_and, true_and, false_or, or_false, exists_false] at h
+      simp only [AppliedFleetEffect, reduceCtorEq, false_and, true_and, or_false, exists_false] at h
       obtain ⟨a, known, rfl, sent⟩ := h
       exact (sendHasAuthorMode r input boot enabled n id a known sent).2
     | executionGrant =>
@@ -106,18 +106,19 @@ theorem fleetReceiptComplete (r : Runner Original) (input : InputTrace) (boot : 
         (Proofs.R9.queuedEffectPersists r (k+1) issue _ effect written n (by omega))
     | admissionGrant generation =>
       have h := applied
-      simp only [AppliedFleetEffect, reduceCtorEq, false_and, true_and, false_or, or_false, exists_false] at h
-      obtain ⟨_, _, res, _, current, known, inIssue, currentRow, epoch, _⟩ := h
+      simp only [AppliedFleetEffect, reduceCtorEq, false_and, false_or, or_false, exists_false] at h
+      obtain ⟨_, address, res, _, current, known, inIssue, currentRow, epoch, _⟩ := h
       obtain ⟨k, earlier, row, _, issued, written⟩ := reservationStampedAtOrigin r boot n id res known enabled
       have old : (world (r.state k)).dispatch.issues issue = some row := by simpa only [inIssue] using issued
-      have exactEpoch := (uncontrolledEpoch r configured n issue k uncontrolled row old n (by omega) (by omega) current currentRow).trans epoch
+      have currentEpoch := epoch.trans (OpaqueModeDrain.Kind.admissionGrant.inj address).symm
+      have exactEpoch := (uncontrolledEpoch r configured n issue k uncontrolled row old n (by omega) (by omega) current currentRow).trans currentEpoch
       let effect : OpaqueModeDrain.Effect := ⟨id, .admissionGrant generation, NativeDrain.issueMode row, generation⟩
       have recorded : ((r.state (k+1)).native.drain.rows issue).effects (.admissionGrant generation, id) = some effect := by
         simpa only [inIssue, exactEpoch, effect] using written
       exact capturedAtAddress r input n issue id _ (cfg n) applied effect rfl
         (Proofs.R9.queuedEffectPersists r (k+1) issue _ effect recorded n (by omega))
     | request | mergeAuthorization =>
-      simp only [AppliedFleetEffect, reduceCtorEq, false_and, true_and, false_or, or_false, exists_false] at applied
+      simp only [AppliedFleetEffect, reduceCtorEq, false_and, or_false, exists_false] at applied
   · exact appliedFleetReceiptOnControlledIssue r input boot n issue id kind (cfg n) uncontrolled applied
 
 #print axioms fleetReceiptComplete

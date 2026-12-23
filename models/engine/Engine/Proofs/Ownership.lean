@@ -14,3 +14,4 @@ import Engine.Proofs.Ownership.AuthorHistory
 import Engine.Proofs.Ownership.ReservationOrigin
 import Engine.Proofs.Ownership.AskOrigin
 import Engine.Proofs.Ownership.ModeFence
+import Engine.Proofs.Ownership.OpaqueTrain
