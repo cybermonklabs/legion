@@ -340,8 +340,12 @@ type relatedInput struct {
 	// carries comes with its tree (relatedSearch). answerRelated sets it from the request
 	// (wantsDisplayTrees), and a write's own check leaves it false and computes no tree.
 	trees bool
-	// viewer resolves what the check's caller may read under the check's allowance. Every
-	// statement holds its rows to those projects; a failed or timed-out read makes no check.
+	// viewer resolves what the check's caller may read under the check's allowance; a failed or
+	// timed-out read makes no check. The pick's counts are held to it (pickRelatedTerms). No search
+	// statement binds it: each binds the grants its own transaction reads for the caller the
+	// check's context carries (snapshotViewerOf, in relatedKeywordSearch, relatedMeaningSearch and
+	// relatedOtherProjects), so the rows each reads are held to the grants of the snapshot it reads
+	// them in.
 	viewer func(context.Context) (model.Viewer, error)
 }
 
@@ -654,7 +658,7 @@ func (s *server) runRelatedCheck(
 			pick.found(relatedMatches{}, nil)
 			stage.response = displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: suggestionSearchDepth}
 		default:
-			stage.response, stage.err = s.relatedKeywordSearch(keywordCtx, project, viewer, pick.terms, excluded, input.trees, pick.found)
+			stage.response, stage.err = s.relatedKeywordSearch(keywordCtx, project, pick.terms, excluded, input.trees, pick.found)
 		}
 		stage.took = clk.Now().Sub(stagesStarted)
 		keyword <- stage
@@ -943,7 +947,7 @@ func (s *server) relatedMeaningStage(
 	if err := slot.take(ctx); err != nil {
 		return failed(relatedReasonMeaningTimeout, err)
 	}
-	response, err := s.relatedMeaningSearch(ctx, project, viewer, pick.terms, pick.matches, vector, excluded, trees)
+	response, err := s.relatedMeaningSearch(ctx, project, pick.terms, pick.matches, vector, excluded, trees)
 	if err != nil {
 		return failed(relatedReasonMeaningFailed, err)
 	}
@@ -1040,16 +1044,28 @@ func awaitRelatedMeaning(
 // (keyed_write_guard_test.go) cannot read it where it is sent; Postgres refuses any write in this
 // transaction instead, and a transaction that is rolled back takes no commit step, so it marks no
 // Idempotency-Key. trees is relatedInput.trees.
+//
+// The match and the statement bind what the check's caller sees read first in this transaction
+// (snapshotViewerOf), as the meaning stage's statement does (relatedMeaningSearch), never the read
+// the check made before it began (relatedInput.viewer). The transaction is REPEATABLE READ so the
+// read, the match and the statement read one snapshot, and a project the caller lost between them
+// answers no row of it; under READ COMMITTED each would take a snapshot of its own. It is read
+// only, so it meets no serialization failure.
 func (s *server) relatedKeywordSearch(
-	ctx context.Context, project string, viewer model.Viewer, picked relatedTerms, excluded []string, trees bool,
+	ctx context.Context, project string, picked relatedTerms, excluded []string, trees bool,
 	found func(relatedMatches, error),
 ) (displaymodel.SearchResponse, error) {
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		found(relatedMatches{}, err)
 		return displaymodel.SearchResponse{}, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	ctx, viewer, err := snapshotViewerOf(ctx, tx)
+	if err != nil {
+		found(relatedMatches{}, err)
+		return displaymodel.SearchResponse{}, err
+	}
 	matches, err := relatedMatchKeywords(ctx, tx, project, viewer, picked)
 	found(matches, err)
 	if err != nil {
@@ -1132,9 +1148,13 @@ func relatedMatchArguments(project string, viewer model.Viewer, picked relatedTe
 // sets the bound the server holds on the statement (searchStatementBound) ahead of those
 // settings, and relatedMeaningStage, the caller, reports a statement that bound ends as the
 // meaning search not answering. The arms read the projects the vector arms' reach gives, of the
-// check's project, under the lock and graph check search's own arms take (runMeaningSearch).
+// check's project, under the lock and graph check search's own arms take (runMeaningSearch). The
+// reach and the statement bind what the check's caller sees read first in this transaction
+// (snapshotViewerOf; beginSearchScan says why), never the read the check made before it began
+// (relatedInput.viewer); the keyword arms read matches, the rows stage 1 matched, which its own
+// transaction held to the grants it read (relatedKeywordSearch).
 func (s *server) relatedMeaningSearch(
-	ctx context.Context, project string, viewer model.Viewer, picked relatedTerms, matches relatedMatches,
+	ctx context.Context, project string, picked relatedTerms, matches relatedMatches,
 	vector []float32, excluded []string, trees bool,
 ) (displaymodel.SearchResponse, error) {
 	// The fill's record is read before the check's transaction takes its connection, as search
@@ -1145,6 +1165,10 @@ func (s *server) relatedMeaningSearch(
 		return displaymodel.SearchResponse{}, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	ctx, viewer, err := snapshotViewerOf(ctx, tx)
+	if err != nil {
+		return displaymodel.SearchResponse{}, err
+	}
 	// The flag is read only where it can change the statement, as search reads it
 	// (runMeaningSearch): a check naming no project runs the unscoped one either way.
 	filled := false
@@ -1220,9 +1244,9 @@ func relatedMeaningStatementFor(project string, filled, vectorsFilled bool) rela
 // the meaning query's further three ($9 the vector, $10 searchMeaningFloor, $11 the embedder's
 // identity), none for the keyword query, then matches, the rows the chosen lexemes matched with
 // their ranks (relatedMatches), which the keyword arms read. With no term chosen there are no
-// matches, so the meaning query then ranks by meaning alone. viewer is what the check's caller may
-// read now (relatedInput.viewer), which the statement binds after the acting credential, as
-// q.viewer.
+// matches, so the meaning query then ranks by meaning alone. viewer is what the check's caller
+// sees, read on q, the check's own transaction (snapshotViewerOf), which the statement binds after
+// the acting credential, as q.viewer.
 //
 // excluded is the owners the check leaves out (relatedInput.excluded). With any, the statement
 // is the one whose kinds CTE filters them (relatedStatement.excluding) and they follow the
@@ -1252,8 +1276,9 @@ func (s *server) relatedSearch(
 	// own. The check runs off the write that triggered it, on a context of its own and with no
 	// credential of that writer's to hand, so it reads as one that proves no author
 	// (graphstore.ProvesAuthor): a node reserved for its author is suggested to nobody, which is
-	// the answer that can mislead no reader. The viewer was read from the caller's credential
-	// before the check began, so the check offers no item of a project the caller may not read.
+	// the answer that can mislead no reader. The viewer was read from the caller's credential in
+	// the transaction q reads, so the check offers no item of a project the caller may not read in
+	// the snapshot its rows come from.
 	// searchOriginLateral's two come last, as a search of the present that draws no tree binds
 	// them: the check draws no tree, so its statements select no snippet's source.
 	args = append(args, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer))

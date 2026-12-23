@@ -626,9 +626,12 @@ func (create relatedPickCreate) read(
 
 	run := input
 	run.embedding, run.viewer = embedding, fixedRelatedViewer(create.viewer)
+	// The check and its keyword legs below run past every route, so their context is given the
+	// viewer each of their transactions reads (snapshotViewerOf), held for no credential.
+	checked := withHeldViewer(ctx, create.viewer)
 	started = time.Now()
 	run.meaningBy = srv.writeMeaningDeadline(started, reading.gateRead)
-	suggestions, record := srv.runRelatedCheck(ctx, run, started)
+	suggestions, record := srv.runRelatedCheck(checked, run, started)
 	answered := time.Now()
 	reading.checkRun = answered.Sub(started)
 	if took := embedding.took(answered); took != nil {
@@ -654,7 +657,7 @@ func (create relatedPickCreate) read(
 	var results []displaymodel.SearchResult
 	if !picked.NoLexemes && len(picked.Terms) > 0 {
 		started = time.Now()
-		response, err := srv.relatedKeywordSearch(ctx, project, create.viewer, picked, input.excluded(), false, func(relatedMatches, error) {})
+		response, err := srv.relatedKeywordSearch(checked, project, picked, input.excluded(), false, func(relatedMatches, error) {})
 		reading.keyword, reading.keywordRan = time.Since(started), true
 		if err != nil {
 			t.Fatalf("the check's keyword legs for %s: %v", create.key, err)

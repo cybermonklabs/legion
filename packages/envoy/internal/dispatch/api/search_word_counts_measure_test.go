@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -254,11 +255,12 @@ func TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase(t *testing.T) {
 	handler, createLines := keptCountsServer(t, keptCountsStore(t, database, keptCountsServerName, serverClock, nil), nil)
 	load := newKeptCountsLoad(t, ctx, runner.Conn(), database.Pool, handler, project)
 
+	workerWake := hubtest.Wakes(t, workerStore, EventsChannel)[0]
 	workerCtx, stopWorker := context.WithCancel(t.Context())
 	workerDone := make(chan struct{})
 	go func() {
 		defer close(workerDone)
-		RunSearchItemsWorker(workerCtx, workerStore)
+		RunSearchItemsWorker(workerCtx, workerStore, workerWake)
 	}()
 	load.makeDocuments(t)
 	awaitKeptCountsQueueEmpty(t, ctx, database.Pool)
@@ -2082,11 +2084,12 @@ func keptCountsListedSteps(
 	t *testing.T, ctx context.Context, database *store.Store, load *keptCountsLoad, lines *keptCountsCreateLines, project string,
 ) (largest, smallest keptCountsNearCopyStep) {
 	t.Helper()
+	wake := hubtest.Wakes(t, database, EventsChannel)[0]
 	workerCtx, stopWorker := context.WithCancel(ctx)
 	worker := make(chan struct{})
 	go func() {
 		defer close(worker)
-		RunSearchItemsWorker(workerCtx, database)
+		RunSearchItemsWorker(workerCtx, database, wake)
 	}()
 	defer func() {
 		stopWorker()

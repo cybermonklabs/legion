@@ -536,7 +536,8 @@ func recallOldSearch(ctx context.Context, srv *server, project, text string) ([]
 // recallOldKeywordSearch is the old query's search with no preparation: nothing for a text with no
 // word or a query of stopwords alone, else search's own keyword search (runKeywordSearch) under
 // the normal statement bound. It ranks by BM25 over search_items, which the database measured must
-// hold filled, not by the weighted statement runFusedSearch ran.
+// hold filled, not by the weighted statement runFusedSearch ran. It runs past every route, so its
+// context is given the viewer its transaction reads (snapshotViewerOf), as its parameters name it.
 func recallOldKeywordSearch(ctx context.Context, srv *server, project, text string) ([]displaymodel.SearchResult, error) {
 	query := recallOldQuery(text)
 	if query == "" {
@@ -549,7 +550,7 @@ func recallOldKeywordSearch(ctx context.Context, srv *server, project, text stri
 	if nodes == 0 {
 		return nil, nil
 	}
-	response, err := srv.runKeywordSearch(ctx, searchParameters{text: query, project: project, limit: suggestionSearchDepth, viewer: everyProjectViewer}, searchStatementBound)
+	response, err := srv.runKeywordSearch(withHeldViewer(ctx, everyProjectViewer), searchParameters{text: query, project: project, limit: suggestionSearchDepth, viewer: everyProjectViewer}, searchStatementBound)
 	return response.Results, err
 }
 
@@ -695,12 +696,13 @@ func recallPick(ctx context.Context, srv *server, project, text, title, exclude 
 
 // recallNewSearch runs the check's stage 1 reads over the picked terms (relatedKeywordSearch): the
 // match of the terms and the keyword statement over its rows, leaving nothing out, since the rank
-// of every item is what is measured; nothing when no term was picked.
+// of every item is what is measured; nothing when no term was picked. It runs past every route, so
+// its context is given the viewer its transaction reads (snapshotViewerOf), held for no credential.
 func recallNewSearch(ctx context.Context, srv *server, project string, picked relatedTerms) ([]displaymodel.SearchResult, error) {
 	if picked.NoLexemes || len(picked.Terms) == 0 {
 		return nil, nil
 	}
-	response, err := srv.relatedKeywordSearch(ctx, project, everyProjectViewer, picked, nil, false, func(relatedMatches, error) {})
+	response, err := srv.relatedKeywordSearch(withHeldViewer(ctx, everyProjectViewer), project, picked, nil, false, func(relatedMatches, error) {})
 	return response.Results, err
 }
 

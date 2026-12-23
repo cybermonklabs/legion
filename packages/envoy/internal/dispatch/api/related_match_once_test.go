@@ -55,8 +55,11 @@ func TestARelatedCheckWhoseKeywordMatchFailsAnswersByMeaningAlone(t *testing.T) 
 	processAllPending(t, database, embedder)
 	srv := onHeldClock(directServer(deps))
 	input := relatedInput{project: "MALONE", text: text, viewer: fixedRelatedViewer(everyProjectViewer)}
+	// The check runs past every route, so its context is given the viewer each of its transactions
+	// reads (snapshotViewerOf), held for no credential: everyProjectViewer, the viewer input names.
+	checked := withHeldViewer(t.Context(), everyProjectViewer)
 
-	working, _ := srv.runRelatedCheck(t.Context(), input, srv.clock().Now())
+	working, _ := srv.runRelatedCheck(checked, input, srv.clock().Now())
 	if owners := relatedOwnerKeys(working.Related); working.Search != relatedMeaningAndKeywords ||
 		!slices.Contains(owners, keyword) || !slices.Contains(owners, meaning) {
 		t.Fatalf("with the match working the check = %+v (owners %v), want %s by its word and %s by its meaning, searched by meaning and keywords",
@@ -65,7 +68,7 @@ func TestARelatedCheckWhoseKeywordMatchFailsAnswersByMeaningAlone(t *testing.T) 
 
 	sends.failing.Store(true)
 	before := sends.sent.Load()
-	suggestions, record := srv.runRelatedCheck(t.Context(), input, srv.clock().Now())
+	suggestions, record := srv.runRelatedCheck(checked, input, srv.clock().Now())
 	if suggestions.Outcome != relatedFound || suggestions.Search != relatedMeaningAndKeywords {
 		t.Fatalf("with the match failing the check = %+v, want found from its meaning stage", suggestions)
 	}

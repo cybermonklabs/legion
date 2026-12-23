@@ -18,11 +18,12 @@ import (
 // searchPlainRoundTrips is what a plain search of the present sends to Postgres once the server
 // has read search_items ready (prepareSearchOfThePresent reads that once a process): the
 // viewer's projects, the query's reading with its numnode (searchEngine.nodes), the transaction's
-// begin, its settings with the bm25 read's plan settings (searchParameters.readScan), the bm25
-// read, the reset of the plan settings with the bound the read left (readBM25), the capped count's
-// batch and the bound the count left (countBM25), the page statement, the rollback, the marks of
-// the page's posts, their authors and the search's record.
-const searchPlainRoundTrips = 13
+// begin, its settings with the bm25 read's plan settings (searchParameters.readScan), the
+// viewer's projects read again in the transaction, whose grants its rows are held to
+// (snapshotViewerOf), the bm25 read, the reset of the plan settings with the bound the read left
+// (readBM25), the capped count's batch and the bound the count left (countBM25), the page
+// statement, the rollback, the marks of the page's posts, their authors and the search's record.
+const searchPlainRoundTrips = 14
 
 // searchMeaningRoundTrips is what the same search sends when it ranks by meaning: two more, the
 // read of how its vector arms reach its projects (meaningVectorReachOf, store.ReadMeaningVectorReach)
@@ -39,7 +40,7 @@ const searchMeaningRoundTrips = searchPlainRoundTrips + 2
 //
 // Control: with runSearch's numnode statement sent again for a search the route read (the
 // statement the reading replaced), each search made one round trip more and this test failed.
-func TestAPlainSearchOfThePresentCostsThirteenRoundTrips(t *testing.T) {
+func TestAPlainSearchOfThePresentCostsFourteenRoundTrips(t *testing.T) {
 	t.Parallel()
 	const target = "/api/v1/search?q=outbox+latency"
 	for _, c := range []struct {
@@ -137,7 +138,9 @@ func TestAnswererSearchReadsItsEngineOnce(t *testing.T) {
 	handler, _, _, served := newRegisteredTestServer(t, options)
 	issue := createInteractionIssue(t, handler, "ENGINE", "Outbox latency", "")
 	drainSearchItems(t, context.Background(), database)
-	ctx := context.WithValue(context.Background(), countedRead{}, true)
+	// Past every route, so the context holds the viewer the parameters name for the search's
+	// transaction to read (snapshotViewerOf), which sends no statement for a viewer held so.
+	ctx := context.WithValue(withHeldViewer(context.Background(), everyProjectViewer), countedRead{}, true)
 	origin := searchorigin.ForAnswerRun(httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil))
 	response, err := served.runSearch(ctx, origin, searchParameters{
 		text: "outbox latency", limit: searchDefaultLimit, keywordsOnly: true,
