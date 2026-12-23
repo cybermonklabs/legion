@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -32,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testpg"
@@ -54,11 +56,10 @@ const (
 )
 
 func TestDispatchPermissionsOnRealServers(t *testing.T) {
-	t.Parallel()
 	dispatch := buildEnvoyCommand(t, "dispatch")
 	t.Run("envoy-dispatch needs no refused permission", func(t *testing.T) {
-		t.Parallel()
 		live := startLiveDispatch(t, dispatch, core.DispatchPermissions(dispatchMachineID))
+		t.Parallel()
 
 		requireConsumerPushBound(t, live.js, bus.DispatchDeliveryDurable)
 		requireConsumerPushBound(t, live.js, bus.DispatchJobDurable)
@@ -98,7 +99,6 @@ func TestDispatchPermissionsOnRealServers(t *testing.T) {
 		}
 	})
 	t.Run("without the delivery consumer create Dispatch leaves only that intake unbound", func(t *testing.T) {
-		t.Parallel()
 		grant := core.DispatchPermissions(dispatchMachineID)
 		before := len(grant.Publish.Allow)
 		grant.Publish.Allow = slices.DeleteFunc(grant.Publish.Allow, func(subject string) bool {
@@ -106,6 +106,7 @@ func TestDispatchPermissionsOnRealServers(t *testing.T) {
 		})
 		require.Len(t, grant.Publish.Allow, before-2, "the grant must hold both delivery create permissions")
 		live := startLiveDispatch(t, dispatch, grant)
+		t.Parallel()
 
 		requireBoundBesideRefusals(t, live, bus.DispatchJobDurable, deliveryFallbackCreate)
 		requireBoundBesideRefusals(t, live, bus.DispatchLegionStateDurable, deliveryFallbackCreate)
@@ -117,6 +118,7 @@ func TestDispatchPermissionsOnRealServers(t *testing.T) {
 		}
 		require.Contains(t, live.process.Output.String(), "dispatch delivery: create NATS consumer")
 	})
+	t.Parallel()
 }
 
 type liveDispatch struct {
@@ -137,15 +139,16 @@ type liveDispatch struct {
 
 func startLiveDispatch(t *testing.T, binary string, grant core.Permissions) liveDispatch {
 	t.Helper()
+	began := time.Now()
 	seeds, server, uri := startDispatchServer(t, grant)
 	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{
 		Environment: testnats.SeedOnly(seeds.listener),
 	})
-	databaseURL := testpg.URL(t)
-	seedDispatchDeliverySettings(t, databaseURL)
+	databaseURL := dispatchDatabase(t)
 	github := newDispatchGitHub(t)
 	process, port := startDispatch(t, binary, databaseURL, uri, seeds.dispatch, github.server.URL)
 	requireHealthy(t, process, port, dispatchHealthy)
+	t.Logf("Dispatch fixture reached /healthz in %s", time.Since(began).Round(time.Millisecond))
 	conn, errs := connect(t, uri, seeds.client)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
@@ -197,13 +200,22 @@ func testClientPermissions() core.Permissions {
 	return client
 }
 
-func seedDispatchDeliverySettings(t *testing.T, databaseURL string) {
+func dispatchDatabase(t *testing.T) string {
 	t.Helper()
-	database, err := store.Open(t.Context(), databaseURL)
-	require.NoError(t, err)
-	defer database.Pool.Close()
-	require.NoError(t, database.Migrate(t.Context()))
-	_, err = delivery.PutSettings(t.Context(), database.Pool, delivery.DeliverySettings{
+	var database *store.Store
+	var databaseURL string
+	if os.Getenv(storetest.DatabaseURLEnv) != "" {
+		database = storetest.Open(t)
+		databaseURL = database.Pool.Config().ConnString()
+	} else {
+		databaseURL = testpg.URL(t)
+		var err error
+		database, err = store.Open(t.Context(), databaseURL)
+		require.NoError(t, err)
+		defer database.Pool.Close()
+		require.NoError(t, database.Migrate(t.Context()))
+	}
+	_, err := delivery.PutSettings(t.Context(), database.Pool, delivery.DeliverySettings{
 		DeployRepo:           "acme/widgets",
 		DeployWorkflowPath:   ".github/workflows/deploy.yml",
 		ProductionJobNames:   []string{"release"},
@@ -211,6 +223,7 @@ func seedDispatchDeliverySettings(t *testing.T, databaseURL string) {
 		PopulationAuthors:    []string{"octocat"},
 	}, model.Actor{Kind: "system", ID: "dispatch-permissions-test"})
 	require.NoError(t, err)
+	return databaseURL
 }
 
 func startDispatch(t *testing.T, binary, databaseURL, natsURL, seed, githubURL string) (*cmdtest.Process, int) {

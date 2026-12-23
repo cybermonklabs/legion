@@ -290,8 +290,8 @@ def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size,
         )
 
 def job_url_inherit(env_inherit, tags):
-    """External tests alone inherit the job's service URLs."""
-    return with_job_urls(env_inherit or [], JOB_URLS) if "external" in tags else env_inherit or []
+    """Only tests that cannot reuse results get the job's service URLs or PATH."""
+    return with_job_urls(env_inherit or [], JOB_URLS + ["PATH"]) if "external" in tags else env_inherit or []
 
 def _timed_service_impl(ctx):
     ctx.actions.symlink(output = ctx.outputs.executable, target_file = ctx.executable._deadline)

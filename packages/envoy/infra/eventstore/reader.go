@@ -10,25 +10,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
-// ReaderConfig is the reader's configuration file, ReaderConfigDir/ReaderConfigFile:
-// telemetry.ReaderNkeyConfig, Legion's own Redpanda Connect configuration with the reader's NATS
-// credential an nkey seed file, so the reader runs exactly what Legion's store tests run.
 func ReaderConfig() string {
 	return string(telemetry.ReaderNkeyConfig)
 }
 
-// ReaderArgs are the reader container's arguments after the image's entrypoint, redpanda-connect:
-// run ReaderConfig.
 func ReaderArgs() []string {
 	return []string{"run", ReaderConfigDir + "/" + ReaderConfigFile}
 }
 
-// EnvVar is one variable of a container's environment.
 type EnvVar struct{ Name, Value string }
 
-// The reader's variables (ReaderConfig's header and REFERENCE.md, "The reader").
-// ReaderPasswordEnv holds legion_connect's password, a secret, which a cloud gives the container
-// its own way, so ReaderEnv leaves it out.
 const (
 	ReaderNATSURLsEnv          = "LEGION_READER_NATS_URLS"
 	ReaderNkeyFileEnv          = "LEGION_READER_NATS_NKEY_FILE"
@@ -37,15 +28,6 @@ const (
 	ReaderPasswordEnv          = "LEGION_READER_CLICKHOUSE_PASSWORD"
 )
 
-// ReaderEnv is the reader's environment but ReaderPasswordEnv, in this order: the NATS servers
-// natsURLs, joined with commas; nkeyFile, the path of the file holding the reader's NATS nkey
-// seed; clickHouseAddress, the server's native interface as host:port; and BusWriterUser. It sets
-// no LEGION_READER_NATS_USER or LEGION_READER_NATS_PASSWORD, which ReaderConfig does not read, and
-// no LEGION_READER_HTTP_ADDRESS, whose default is ReaderHTTPPort on every address.
-//
-// Redpanda Connect splits the URLs on commas, so a URL holding one, or nothing, is refused, by its
-// index, and so is one holding a control character or an nkey seed. Each refusal is a
-// core.InputError naming natsUrls, and none quotes the URL.
 func ReaderEnv(natsURLs []string, nkeyFile, clickHouseAddress string) ([]EnvVar, error) {
 	if len(natsURLs) == 0 {
 		return nil, core.InputErrorf("natsUrls", "natsUrls needs at least one URL")

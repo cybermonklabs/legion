@@ -161,7 +161,7 @@ def _http_stop(error):
             pass
         else:
             code = _error_code(envelope)
-            # Capacity responses retain their HTTP reason regardless of the body.
+
             if status in (400, 403, 413, 422):
                 reason = _gateway_signal(envelope) or reason
     return GatewayStop(reason, http_status=status, error_code=code)
@@ -261,7 +261,7 @@ class ReviewGateway:
         self._identity_url = identity_url
         self._trace = trace
         self._trace_synced = False
-        # Use only the configured URLs. Do not follow redirects or use ambient proxies.
+
         self._opener = build_opener(ProxyHandler({}), NoRedirect())
 
     @classmethod

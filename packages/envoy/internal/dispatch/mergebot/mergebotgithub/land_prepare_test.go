@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 )
 
-// A merge on the context PrepareMerge answers takes the grant PrepareMerge took, of the land
-// profile its workflows choose, and asks the broker for none of its own, so the landing's request
-// comes before its success post. A merge on any other context, of another repository, or with the
-// other land profile asks for its own.
 func TestPrepareMergeTakesTheMergesGrantAhead(t *testing.T) {
 	var mu sync.Mutex
 	var bearers []string

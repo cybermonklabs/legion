@@ -22,11 +22,11 @@ _QUERY_LIMIT = 120_000
 _CLIENT_TIMEOUT = 25
 _PAGE_SIZE = 128
 _COMPLETE_ROW_LIMIT = 8 * _ROW_LIMIT
-# The bounded review must handle sessions on the scale of 100 MB, but not
-# accumulate arbitrary amounts of evidence in memory before packet construction.
+
+
 _COMPLETE_BYTE_LIMIT = 128 * 1024 * 1024
 _METADATA_LIMIT = 4096
-_FRAGMENT_BYTES = _WIRE_LIMIT // 5  # Two rows of hex still fit the local wire cap.
+_FRAGMENT_BYTES = _WIRE_LIMIT // 5
 _MESSAGE_METADATA = ('host', 'session_id', 'raw_file', 'kind', 'role', 'tool_call_id', 'tool_name')
 _MESSAGE_COLUMNS = ('host, session_id, raw_file, raw_line, seq, toString(ts, \'UTC\') AS ts, '
                     'kind, role, tool_call_id, tool_name')
@@ -156,8 +156,8 @@ def freeze(paths, seed, *, start, end, size=400):
 def _query(sql):
     if len(sql.encode('utf-8')) > _QUERY_LIMIT:
         raise _SessionError('oversize')
-    # This is deliberately not tq_stream: the session reader needs both a local
-    # read deadline and a wire-byte cap, even if tq or the server misbehaves.
+
+
     deadline = monotonic() + _CLIENT_TIMEOUT
     argv = ['tq', 'sql', sql, '--format', 'JSONEachRow']
     data = bytearray()
@@ -189,8 +189,8 @@ def _query(sql):
 
 
 def _limited(sql, limit=None):
-    # A caller either checks an extra row or provides its own checked limit.
-    # The production readonly profile permits these read limits, but not max_threads.
+
+
     if limit is None:
         limit = _ROW_LIMIT + 1
     return (f'{sql} LIMIT {limit} SETTINGS max_execution_time = 12, '
@@ -245,12 +245,12 @@ def _normalize(rows, key, lo, hi, expected):
         if not isinstance(source_role, str):
             raise _SessionError('invalid_rows')
         kind = source['kind']
-        # Harbor prefixes embedded roles with subagent names, which may contain colons.
+
         if source_role.startswith('subagent:'):
             scope, _, nested_role = source_role.rpartition(':')
             if scope != 'subagent':
                 source_role = nested_role
-        # Omp writes toolResult; other journal parsers write tool_result.
+
         if ((kind == 'assistant' and source_role != 'assistant')
                 or (kind == 'tool_result' and source_role not in ('toolResult', 'tool_result'))):
             raise _SessionError('invalid_rows')
@@ -267,7 +267,7 @@ def _normalize(rows, key, lo, hi, expected):
             if value := _tool_text(source.get(field)):
                 row[field] = value
         messages.append(row)
-        # Match the census kind predicates, not the review's broader tool role.
+
         counts[0] += kind == 'assistant'
         counts[1] += kind == 'tool_result'
     if expected is not None and tuple(counts) != expected:
@@ -348,8 +348,8 @@ def load_session(entry, *, start, end, max_bytes=200_000):
             raise _SessionError('oversize')
         rows, file = _normalize(_messages(key, start, end), key, lo, hi, expected)
         _attach_commands(rows, key, file)
-        # Bound both the original contents and the returned JSON, including any
-        # expansion due to credential redaction or escaping.
+
+
         if sum(len(row['text'].encode('utf-8')) + len(row.get('command', '').encode('utf-8'))
                for row in rows) > max_bytes:
             raise _SessionError('oversize')
@@ -426,8 +426,8 @@ def _read_message_page(where, index):
         _, text_size, metadata_size = item
         if metadata_size > _METADATA_LIMIT:
             raise _SessionError('incomplete_rows')
-        # A JSON escape can use six bytes per input byte; reserve room for
-        # column names, timestamps and coordinates separately.
+
+
         row_cost = 6 * (text_size + metadata_size) + 512
         if batch and cost + row_cost > _WIRE_LIMIT:
             page.extend(_message_payload(where, batch))
@@ -448,8 +448,8 @@ def _attach_page_commands(rows, key, file):
     except _SessionError as exc:
         if exc.args != ('oversize',):
             raise
-        # A dense page can hit the wire or SQL cap even though every exact
-        # lookup fits on its own. A command that cannot fit is not optional.
+
+
         if len(rows) == 1:
             raise _SessionError('incomplete_rows') from None
         middle = len(rows) // 2
@@ -483,8 +483,8 @@ def _complete_rows(key, start, end, lo, hi, expected):
             if line <= previous:
                 raise _SessionError('ambiguous_rows' if line == previous and line else 'invalid_rows')
             previous = line
-        # The row beyond the page must be the first row of the next page.
-        # Checking it before advancing also exposes a repeated boundary sequence.
+
+
         if lookahead is not None and index[0] != lookahead:
             raise _SessionError('incomplete_rows')
         lookahead = index[_PAGE_SIZE] if len(index) > _PAGE_SIZE else None

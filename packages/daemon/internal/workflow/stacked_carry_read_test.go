@@ -19,21 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// ACME-0's plan: z, the task that merges, on legion/ACME-0, needs b on legion/ACME-0.b. b is done
-// and z stands at its merge place, so z's join took b before anything below. Only then does
-// ACME-1, a child of ACME-0, merge #43 into legion/ACME-0.b and close: its change is on b's branch
-// after z's join, so z's branch does not hold it, and z's #45, at head-45, merging legion/ACME-0
-// into main carries nothing of it. #45's merge asks GitHub whether head-45 holds merge-43
-// (readStackedCarry), the compare answers diverged (answerCarryReads, nothing held), and no
-// production check of ACME-1 opens on #45: its architect is told once that #45's merge is not shown
-// to hold the change (tellUnshownCarry), and its wait stands on b's branch. b's #46 then merges
-// legion/ACME-0.b into main and carries the wait: the check opens on #46. The control: the same
-// child merged into z's own branch legion/ACME-0, which #45's merge carries with no read, opens its
-// check on #45.
-//
-// The faults it catches are the merge of the task that merges carrying a wait on a needed task's
-// branch whose change it does not hold, and a wait spent at that merge, which leaves #46's merge
-// nothing to carry.
 func TestAChildMergedIntoANeededBranchAfterTheJoinIsNotCarried(t *testing.T) {
 	t.Parallel()
 	const root, child, repo, task = "ACME-0", "ACME-1", "acme/widgets", "legion/ACME-0.b"
@@ -82,30 +67,6 @@ func TestAChildMergedIntoANeededBranchAfterTheJoinIsNotCarried(t *testing.T) {
 	}
 }
 
-// A stacked carry read decides a wait on a branch of another task of the issue by GitHub's compare
-// alone, whatever the plan records of that task (readStackedCarry, stackedCarryRead; LEGION
-// 2026-12-21 00:27Z), and the merge of the task that merges opens no check it is not shown to
-// carry. ACME-0's plan holds z, the task that merges, on legion/ACME-0, which needs b on
-// legion/ACME-0.b, which needs c on legion/ACME-0.c; ACME-1, a child of ACME-0, merges #43 into a
-// branch of that plan and closes, and z's #45, at head-45, merges into main. Each case:
-//   - transitive_need: #43 into c's branch after z's join, which z records no head of; head-45
-//     does not hold merge-43 (diverged): no check, the wait stands, one notice.
-//   - legacy_plan: the plan records no task attestations (record.StoredPlan.TaskAttestations), so
-//     no passed or joined head of b; #43 into b's branch before z's join, so head-45 holds
-//     merge-43 (ahead): the check opens on #45.
-//   - squash_merge: as legacy_plan, but GitHub squashed #45 into main, so its merge commit
-//     squash-45 descends from no commit of z's branch and holds merge-43 by no ancestry; head-45
-//     does (ahead), and the squash put head-45's tree on main: the check opens on #45.
-//   - failed_read: #43 into b's branch, and the read of GitHub fails at its last attempt: no
-//     check, the wait stands, one notice that names the failure.
-//   - no_merge_commit: #43's merge into b's branch is recorded with no merge commit, so there is
-//     nothing to compare: no read, no check, the wait stands, one notice.
-//   - no_merge_commit_beside_an_earlier_merge: the same, with ACME-3's #47 merged into b's branch a
-//     minute before at merge-47, which head-45 holds: #47's commit need not hold #43's change, so
-//     it is not compared in its place.
-//
-// The faults it catches are a wait on another task's branch carried unread, a check opened on a
-// merge whose head does not hold the change, and an answer that tells the architect nothing.
 func TestAStackedCarryReadDecidesAWaitOnAnotherTasksBranch(t *testing.T) {
 	t.Parallel()
 	const root, child, repo = "ACME-0", "ACME-1", "acme/widgets"
@@ -115,15 +76,12 @@ func TestAStackedCarryReadDecidesAWaitOnAnotherTasksBranch(t *testing.T) {
 		name     string
 		base     string
 		mergeSHA string
-		// squash is a merge of #45 that GitHub squashed: its merge commit descends from no
-		// commit of z's branch.
-		squash bool
-		holds  map[string][]string
-		failed string
-		read   bool
-		opens  bool
-		// earlier seeds ACME-3's #47 merged into base a minute before #43, at merge-47.
-		earlier bool
+		squash   bool
+		holds    map[string][]string
+		failed   string
+		read     bool
+		opens    bool
+		earlier  bool
 	}{
 		{name: "transitive_need", base: transitive, mergeSHA: "merge-43", read: true},
 		{name: "legacy_plan", base: needed, mergeSHA: "merge-43", holds: map[string][]string{"head-45": {"merge-43"}}, read: true, opens: true},
@@ -183,18 +141,6 @@ func TestAStackedCarryReadDecidesAWaitOnAnotherTasksBranch(t *testing.T) {
 	}
 }
 
-// Two children of ACME-0, ACME-1 and ACME-2, merge #43 and #46 into legion/ACME-0.b in the same
-// second, at merge-43 and merge-46, and close, so both checks wait on b's branch after that
-// second. z, the task that merges, joined b after #43's merge and before #46's, so z's #45, at
-// head-45, holds merge-43 and not merge-46. Each read compares the waiting change's own merge
-// (waitingMergeCommit: the merged pull request of the wait's issue on its branch into that base),
-// not the newest merge into b at the wait's time, which that second holds twice: ACME-1's read
-// compares merge-43 and answers ahead, so its check opens on #45; ACME-2's read compares merge-46
-// and answers diverged, so no check opens, its wait stands and its architect is told once. The
-// control for a single merge at a unique time is legacy_plan above.
-//
-// The fault it catches is a read that takes the newest merge into the branch for every wait on it,
-// under which ACME-2's read compares ACME-1's merge and opens ACME-2's check without its change.
 func TestEachWaitOnANeededBranchIsReadByItsOwnMerge(t *testing.T) {
 	t.Parallel()
 	const root, first, second, repo, task = "ACME-0", "ACME-1", "ACME-2", "acme/widgets", "legion/ACME-0.b"
@@ -241,35 +187,13 @@ func TestEachWaitOnANeededBranchIsReadByItsOwnMerge(t *testing.T) {
 	assertNotShown(t, pool, second, 46, task, childAt, told, productionCheck(t, pool, second))
 }
 
-// A change that reached a needed branch through another branch has no merge of its own pull
-// request there, so its read takes the newest merge into that branch at or before the wait's time
-// (waitingMergeCommit), and where that time holds two merges with distinct merge commits, or one
-// with none, Legion cannot tell which commit holds the change. ACME-1, a child of ACME-0, merges #43
-// into legion/ACME-2, the branch of its sibling ACME-2, at 10:00 and closes, so its check waits on
-// legion/ACME-2. ACME-2's #47 merges legion/ACME-2 into legion/ACME-0.b at 10:01 at merge-47, which
-// moves ACME-1's wait to legion/ACME-0.b after 10:01 (stackedMergePath). z, the task that merges and
-// needs b, merges its #45 into main at 10:02; head-45 holds merge-47 and merge-48. Each case:
-//   - tie_at_the_newest_time: ACME-3's #48 also merges into legion/ACME-0.b at 10:01, at merge-48.
-//     No read is queued, no check opens, the wait stands, and ACME-1's architect is told once
-//     that the record holds more than one merge into legion/ACME-0.b at 10:01.
-//   - newest_merge_without_a_commit: #47's merge is recorded with no merge commit, and #48 merged
-//     into legion/ACME-0.b at 10:00:30, at merge-48. merge-48 is older than the change's arrival,
-//     so it is not compared in #47's place: no read, no check, and the architect is told that the
-//     merge at 10:01 has no merge commit.
-//   - control_one_merge_at_that_time: no #48: the read compares merge-47 with head-45, and the
-//     answer ahead opens the check on #45.
-//
-// The fault it catches is a read of a merge other than the one that brought the change, which can
-// compare a merge that does not hold the change and open the check on GitHub's answer for another
-// change.
 func TestATiedMergeIntoANeededBranchIsNotRead(t *testing.T) {
 	t.Parallel()
 	const root, child, repo, task = "ACME-0", "ACME-1", "acme/widgets", "legion/ACME-0.b"
 	childAt := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
 	hopAt := childAt.Add(time.Minute)
 	for _, tc := range []struct {
-		name string
-		// hopSHA is #47's merge commit; third, where set, is when #48 merges, at merge-48.
+		name   string
 		hopSHA string
 		third  time.Time
 		why    string
@@ -332,21 +256,6 @@ func TestATiedMergeIntoANeededBranchIsNotRead(t *testing.T) {
 	}
 }
 
-// A read compares the child's own merge at the wait's time only where every such merge the record
-// holds names one merge commit (waitingMergeCommit), and tells the architect once though two rows
-// hold the wait. ACME-1 has two pull requests from legion/ACME-1 merged into legion/ACME-0.b at
-// 10:00, #41 and #43 (merge-43), and closes, so both rows hold its wait on legion/ACME-0.b after
-// 10:00 (record.Store.SetStackedCheckWait); z, the task that merges, merges its #45 into main, and
-// head-45 holds merge-41 and merge-43. Each case runs live, where ACME-1 stays done, and kept,
-// where it holds a person's todo while #45 merges and a person's triage keeps it closed:
-//   - distinct_commits: #41's merge commit is merge-41. No read is queued, no check opens, the wait
-//     stands, and the architect is told once that the record holds no one merge commit.
-//   - one_without_a_commit: #41's merge has no recorded commit. The same.
-//   - control_one_commit: #41's merge commit is merge-43 too. One read of merge-43 opens the check
-//     on #45.
-//
-// The faults it catches are a read of whichever own merge comes first, which can compare a commit
-// that does not hold the change, and a wait read once for each row that holds it (appendWaits).
 func TestAnOwnMergeAtTheWaitsTimeIsReadOnlyByOneCommit(t *testing.T) {
 	t.Parallel()
 	const root, child, repo, task = "ACME-0", "ACME-1", "acme/widgets", "legion/ACME-0.b"
@@ -423,24 +332,6 @@ func TestAnOwnMergeAtTheWaitsTimeIsReadOnlyByOneCommit(t *testing.T) {
 	}
 }
 
-// A child that closes after the merge of the task that merges still gets its stacked carry read
-// (carryIfAlreadyMerged). ACME-0's plan: z, the task that merges, on legion/ACME-0, needs b on
-// legion/ACME-0.b. ACME-1, a child of ACME-0, merges #43 into legion/ACME-0.b at merge-43, and
-// z's #45, at head-45, merges legion/ACME-0 into main two minutes later. Each case:
-//   - closes_after_the_merge_held: ACME-1 closes after #45's merge, when openStackedChecks has
-//     already read the waits on b's branch and found none of ACME-1's. Its close writes the wait
-//     and queues one read of merge-43 against head-45; head-45 holds merge-43 (ahead), so the
-//     check opens on #45.
-//   - closes_after_the_merge_not_held: the same, and head-45 does not hold merge-43 (diverged):
-//     no check, the wait stands, one notice.
-//   - control_closes_before_the_merge: ACME-1 closes first, the order the other tests use: the same
-//     one read at #45's merge, and the check opens on #45.
-//   - control_wait_newer_than_the_merge: ACME-1 merges #43 into b's branch a minute after #45's
-//     merge and closes: its wait is newer than that merge, which cannot carry it, so no read is
-//     queued and the wait stands on b's branch.
-//
-// The fault it catches is a close after the merge of the task that merges that queues no read of
-// that merge, so no check opens on #45 though head-45 holds merge-43.
 func TestAChildClosedAfterTheMergeOfTheTaskThatMergesIsStillRead(t *testing.T) {
 	t.Parallel()
 	const root, child, repo, task = "ACME-0", "ACME-1", "acme/widgets", "legion/ACME-0.b"
@@ -450,11 +341,10 @@ func TestAChildClosedAfterTheMergeOfTheTaskThatMergesIsStillRead(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		closeFirst bool
-		// late merges #43 a minute after #45's merge.
-		late  bool
-		holds map[string][]string
-		read  bool
-		opens bool
+		late       bool
+		holds      map[string][]string
+		read       bool
+		opens      bool
 	}{
 		{name: "closes_after_the_merge_held", holds: held, read: true, opens: true},
 		{name: "closes_after_the_merge_not_held", read: true},
@@ -483,7 +373,6 @@ func TestAChildClosedAfterTheMergeOfTheTaskThatMergesIsStillRead(t *testing.T) {
 				apply("child-done", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 2, Type: "issue.closed",
 					Status: record.DoneStatus, Title: "child", Parent: root, Rank: "B", ActorSession: "session-" + root})
 				closed := storedIssue(t, pool, child)
-				// The admission stub does not record the Dispatch observation.
 				closed.Status, closed.DispatchStatus, closed.LastDispatchSeq = record.DoneStatus, record.DoneStatus, 2
 				seedIssue(t, pool, closed)
 			}
@@ -523,19 +412,6 @@ func TestAChildClosedAfterTheMergeOfTheTaskThatMergesIsStillRead(t *testing.T) {
 	}
 }
 
-// A hop that moves a wait onto a needed branch after the merge of the task that merges was applied
-// still gets its stacked carry read (carryWait, carryIfAlreadyMerged). ACME-1, a child of ACME-0,
-// merges #43 into legion/ACME-2, the branch of its sibling ACME-2, at 10:00 and closes, so its
-// check waits on legion/ACME-2. ACME-2's #50, whose head is legion/ACME-2, merges into
-// legion/ACME-0.b at 10:01 at merge-50, which moves the wait onto b's branch after 10:01. z's #45,
-// at head-45, which holds merge-50, merges legion/ACME-0 into main at 10:02. Each case:
-//   - merge_of_the_task_that_merges_applied_first: GitHub delivers #45's event before #50's, so
-//     #45's merge found no wait on b; the hop then moves the wait there and queues one read of
-//     merge-50 against head-45, and the answer ahead opens the check on #45.
-//   - control_in_merge_order: #50's event first: #45's merge queues the same one read.
-//
-// The fault it catches is a hop applied after the merge that may carry the wait that queues no read
-// of that merge, so no check opens on #45 though head-45 holds merge-50.
 func TestAHopOntoANeededBranchAfterTheMergeIsStillRead(t *testing.T) {
 	t.Parallel()
 	const root, child, middle, repo, task = "ACME-0", "ACME-1", "ACME-2", "acme/widgets", "legion/ACME-0.b"
@@ -583,17 +459,6 @@ func TestAHopOntoANeededBranchAfterTheMergeIsStillRead(t *testing.T) {
 	}
 }
 
-// A wait whose branch merges into another issue's branch and comes back onto it is read at a keep,
-// as live carry reads it, by the merge that brought it back. ACME-1 merges #43 into legion/ACME-0.b
-// and closes; #44 merges legion/ACME-0.b into legion/ACME-2 at 10:01, ACME-2's #50 merges
-// legion/ACME-2 back into legion/ACME-0.b at 10:02 at merge-50, and z's #45 merges legion/ACME-0
-// into main. The wait stands on legion/ACME-0.b after 10:02, and one read compares merge-50 with
-// head-45, which holds it, and opens the check on #45. The cases cross #43's merge commit, merge-43
-// or none recorded, with the route: live, where ACME-1 stays done, or during_todo_then_keep, where
-// it holds a person's todo across the three merges and a person's triage keeps it closed. The
-// faults it catches are a keep whose walk comes back to the wait's branch and keeps the wait's old
-// time with no read (carryWait), and a read of the child's own merge, older than the wait, in place
-// of #50's; either way no check opens on #45.
 func TestAKeepReadsAWaitThatReturnedToItsNeededBranch(t *testing.T) {
 	t.Parallel()
 	const root, child, middle, repo = "ACME-0", "ACME-1", "ACME-2", "acme/widgets"
@@ -658,28 +523,6 @@ func TestAKeepReadsAWaitThatReturnedToItsNeededBranch(t *testing.T) {
 	}
 }
 
-// A join made of the branch a wait is on leaves the wait and its time as they were (carryWait,
-// stackedMergePath): the change has been on that branch since the merge that brought it there.
-// ACME-0's plan: z, the task that merges, on legion/ACME-0, needs b on legion/ACME-0.b, which needs
-// a and c, so b's own #44 is based on its join branch legion/ACME-0.b.join, the join made of b's
-// own head. ACME-1, a child of ACME-0, merges #43 into legion/ACME-0.b at 10:00 at merge-43, and
-// z's #45, at head-45, which holds merge-43, merges legion/ACME-0 into main at 10:02. #44 merges
-// into legion/ACME-0.b.join at 10:03. Each case:
-//   - own_head_join_while_the_read_is_pending: ACME-1 closes first; #45's merge queues the read,
-//     then #44's merge comes before its answer: the wait stays on b after 10:00, so the read still
-//     finds it, and the answer ahead opens the check on #45.
-//   - close_after_both: ACME-1 closes after both merges. Its close follows #43 onto b and #44 into
-//     the join made of b's head, so the wait is on b after #43's merge at 10:00, the time the
-//     change reached b, not #44's; #45 merged after that, so the close queues the read and the
-//     answer opens the check on #45.
-//   - control_no_head_join: no #44 merge, ACME-1 closed first: the read's answer opens the check.
-//
-// The case where #44's event comes before #45's is own_head_join_applied_before_the_merge of
-// TestTheMergeOfTheTaskThatMergesCarriesAWaitOnANeededTasksBranch.
-//
-// The fault it catches is an own-head join that moves the wait's time to its own merge, so a pending
-// read finds its wait moved and opens no check, or a close reads the wait as later than #45's merge
-// and queues no read.
 func TestAJoinMadeOfTheWaitedBranchLeavesTheWaitAsItWas(t *testing.T) {
 	t.Parallel()
 	const root, child, repo, task = "ACME-0", "ACME-1", "acme/widgets", "legion/ACME-0.b"
@@ -688,9 +531,7 @@ func TestAJoinMadeOfTheWaitedBranchLeavesTheWaitAsItWas(t *testing.T) {
 	headJoined := intake.PullRequestMerged{Repo: repo, Number: 44, HeadSHA: "head-44", MergeSHA: "merge-44", Base: task + claim.JoinBranchSuffix,
 		MergedAt: childAt.Add(3 * time.Minute)}
 	for _, tc := range []struct {
-		name string
-		// order is the facts applied after #43's merge: close (ACME-1's close), root (#45's
-		// merge) and join (#44's merge).
+		name  string
 		order []string
 	}{
 		{"own_head_join_while_the_read_is_pending", []string{"close", "root", "join"}},
@@ -719,7 +560,6 @@ func TestAJoinMadeOfTheWaitedBranchLeavesTheWaitAsItWas(t *testing.T) {
 					apply("child-done", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 2, Type: "issue.closed",
 						Status: record.DoneStatus, Title: "child", Parent: root, Rank: "B", ActorSession: "session-" + root})
 					stored := storedIssue(t, pool, child)
-					// The admission stub does not record the Dispatch observation.
 					stored.Status, stored.DispatchStatus, stored.LastDispatchSeq = record.DoneStatus, record.DoneStatus, 2
 					seedIssue(t, pool, stored)
 					closed = true
@@ -743,18 +583,6 @@ func TestAJoinMadeOfTheWaitedBranchLeavesTheWaitAsItWas(t *testing.T) {
 	}
 }
 
-// A carrying merge is not replayed when its child returns to done, so losing the queued read
-// must not leave the child's production check unopened. Cases, after z's #45 merges legion/ACME-0
-// into main and queues ACME-1's read:
-//   - backlog_then_done: the backlog drops the read, and the done asks it again.
-//   - todo_then_triage: the read runs under the todo and decides nothing; the triage that keeps
-//     ACME-1 closed asks it again.
-//   - todo_then_triage_before_its_read: the read still waits at the triage, which asks the same
-//     read, so one read is answered, not two.
-//   - todo_then_triage_after_parent_repo_correction: the read still waits at the triage, and a
-//     correction of ACME-0's repository leaves the triage no merge to read again by. The waiting
-//     read stands and is answered once, and its answer leaves the wait standing with a notice,
-//     since the record no longer holds #45 as ACME-0's.
 func TestEachReturnToDoneAsksTheStackedCarryReadAgain(t *testing.T) {
 	t.Parallel()
 	const root, child, repo, task = "ACME-0", "ACME-1", "acme/widgets", "legion/ACME-0.b"
@@ -781,7 +609,6 @@ func TestEachReturnToDoneAsksTheStackedCarryReadAgain(t *testing.T) {
 				apply("person-"+status, intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: seq, Type: "issue.updated",
 					Status: status, Title: "child", Parent: root, Rank: "B", PersonActor: "person-1"})
 			}
-			// The admission stub leaves the observation to the test after a leave.
 			observe := func(status string) {
 				t.Helper()
 				moved := storedIssue(t, pool, child)
@@ -857,14 +684,6 @@ func TestEachReturnToDoneAsksTheStackedCarryReadAgain(t *testing.T) {
 	}
 }
 
-// A return to done by a keep carries a wait whose own base merged while the issue was not done, as
-// a close at done does: ACME-1 merges #43 into legion/ACME-0 and closes, holds a person's todo, and
-// ACME-0's #42 merges legion/ACME-0 into main under that todo. A person's triage keeps ACME-1
-// closed, and its check opens on #42. In another_pull_request_on_its_branch, #47 opens from
-// ACME-1's branch into main under the todo and ranks before the stacked #43 as ACME-1's pull
-// request, so the keep must carry from the wait itself, not from the run's merge. In
-// a_merged_row_with_no_base, the record also holds ACME-0's #46 merged from legion/ACME-0 with no
-// base, between #43's merge and #42's, which no live merge carries from, so neither does the keep.
 func TestAKeptChildIsCarriedByTheMergeOfItsBaseUnderItsTodo(t *testing.T) {
 	t.Parallel()
 	const root, child, repo, base = "ACME-0", "ACME-1", "acme/widgets", "legion/ACME-0"
@@ -919,19 +738,6 @@ func TestAKeptChildIsCarriedByTheMergeOfItsBaseUnderItsTodo(t *testing.T) {
 	}
 }
 
-// A keep carries a wait through a hop its base made while the child was not done. ACME-1 merges
-// #43 into legion/ACME-0 and closes, and holds a person's todo; under it ACME-0's #42 merges
-// legion/ACME-0 into legion/ACME-2, the branch of the sibling ACME-2, whose #50 then merges
-// legion/ACME-2 into main. A person's triage keeps ACME-1 closed, and its check opens on #50. In
-// hop_after_another_pull_request_on_its_branch, #47 opens from ACME-1's branch into main under the
-// todo and ranks before the stacked #43. In a_merged_row_with_no_base_on_the_hop, the record also
-// holds ACME-2's #51 merged from legion/ACME-2 with no base, between #42's merge and #50's, which no
-// live merge carries from, so neither does the keep's walk. In
-// a_merged_row_with_no_base_first_on_the_hop, that row is ACME-2's #49, recorded as its own merge,
-// so it ranks as its pull request on legion/ACME-2, and #50 merges only after the keep: the keep
-// leaves the wait on legion/ACME-2 after #42's merge, and #50 then carries it. The faults it
-// catches are a keep that finds the wait's path by the child's ranked pull request, and a walk that
-// stops at a row with no base.
 func TestAKeptChildIsCarriedThroughAHopUnderItsTodo(t *testing.T) {
 	t.Parallel()
 	const root, child, sibling, repo, base, hop = "ACME-0", "ACME-1", "ACME-2", "acme/widgets", "legion/ACME-0", "legion/ACME-2"
@@ -1016,19 +822,6 @@ func TestAKeptChildIsCarriedThroughAHopUnderItsTodo(t *testing.T) {
 	}
 }
 
-// A wait that stands on its parent's branch through the parent's own join is carried by that
-// branch's later merge into main, whenever the child returns to done, as when the child closed
-// first. ACME-1 merges #43 into legion/ACME-0, its parent's own branch; ACME-0 merges that branch
-// into its own join branch (#42, a minute later) and then into main (#45, two minutes later). Each
-// case ends with ACME-1's check open on #45:
-//   - close_first: ACME-1 closes before both merges; #45's merge carries the wait as it lands.
-//   - close_after_both: ACME-1 closes after both merges; its close finds #45 already merged.
-//   - todo_before_join_then_triage: ACME-1 closes and holds a person's todo before both merges,
-//     and a person's triage keeps it closed after them.
-//   - join_before_todo_then_triage: as above, with the todo after #42 and before #45.
-//
-// The fault it catches is a walk that stops at the parent's own join (stackedMergePath), so no
-// check opens on #45 though #45 merged the branch the change is on.
 func TestAWaitThroughItsParentsOwnJoinIsCarriedByTheLaterMergeIntoMain(t *testing.T) {
 	t.Parallel()
 	const root, child, repo, base = "ACME-0", "ACME-1", "acme/widgets", "legion/ACME-0"
@@ -1052,7 +845,6 @@ func TestAWaitThroughItsParentsOwnJoinIsCarriedByTheLaterMergeIntoMain(t *testin
 				apply("child-done", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 2, Type: "issue.closed",
 					Status: record.DoneStatus, Title: "child", Parent: root, Rank: "B", ActorSession: "session-" + root})
 				closed := storedIssue(t, pool, child)
-				// The admission stub does not record the Dispatch observation.
 				closed.Status, closed.DispatchStatus, closed.LastDispatchSeq = record.DoneStatus, record.DoneStatus, 2
 				seedIssue(t, pool, closed)
 			}
@@ -1103,15 +895,6 @@ func TestAWaitThroughItsParentsOwnJoinIsCarriedByTheLaterMergeIntoMain(t *testin
 	}
 }
 
-// A keep carries a wait, or asks its read, only by a merge in the waiting issue's repository.
-// ACME-1 merges #43 in acme/widgets and closes, and holds a person's todo. ACME-0's repository is
-// then corrected to acme/other, where its #42 merges a branch named legion/ACME-0 into main, and a
-// person's triage keeps ACME-1 closed. #42 holds nothing of ACME-1's change, so the wait stands, no
-// check opens and nobody is told. In another_repository ACME-1 waits on legion/ACME-0 itself; in
-// another_repository_needed_branch it waits on legion/ACME-0.b, a branch of a task that z, the task
-// that merges, needs, and #42 is z's merge, whose read would compare commits of another repository.
-// The control, same_repository, has no correction and opens the check on #42. The fault it catches
-// is a carry or a read by a merge the name of a branch alone matches.
 func TestAKeptChildIsCarriedOnlyByAMergeInItsRepository(t *testing.T) {
 	t.Parallel()
 	const root, child = "ACME-0", "ACME-1"
@@ -1189,21 +972,6 @@ func TestAKeptChildIsCarriedOnlyByAMergeInItsRepository(t *testing.T) {
 	}
 }
 
-// A wait on a needed task's branch that stands through that branch's merge into its own join is
-// carried by a later merge of that branch into main at a return to done after both merges, as it is
-// when the child closed first. ACME-0's plan: z, the task that merges, on legion/ACME-0, needs b on
-// legion/ACME-0.b, which needs a and c, so b's #44 is based on legion/ACME-0.b.join. ACME-1 merges
-// #43 into legion/ACME-0.b. #44 merges into legion/ACME-0.b.join a minute later, and #46, a pull
-// request of legion/ACME-0.b outside the plan, merges it into main two minutes later. z's #45 never
-// merges. Each case wants ACME-1's check open on #46:
-//   - control_close_first: ACME-1 closes first, so #46's own event carries the wait.
-//   - close_after_both: ACME-1 closes after #44 and #46.
-//   - close_after_both_in_one_second: the same, with #46 in #44's second.
-//   - todo_across_both_then_triage: ACME-1 closes, holds a person's todo across #44 and #46, and a
-//     person's triage keeps it closed.
-//
-// The fault it catches is a walk that stops at #44's own join (stackedMergePath), so no check opens
-// on #46, which carried the change into main.
 func TestAMergeOfANeededBranchAfterItsOwnJoinCarriesALaterReturnToDone(t *testing.T) {
 	t.Parallel()
 	const root, child, repo, task = "ACME-0", "ACME-1", "acme/widgets", "legion/ACME-0.b"
@@ -1240,7 +1008,6 @@ func TestAMergeOfANeededBranchAfterItsOwnJoinCarriesALaterReturnToDone(t *testin
 				apply("child-done", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 2, Type: "issue.closed",
 					Status: record.DoneStatus, Title: "child", Parent: root, Rank: "B", ActorSession: "session-" + root})
 				closed := storedIssue(t, pool, child)
-				// The admission stub does not record the Dispatch observation.
 				closed.Status, closed.DispatchStatus, closed.LastDispatchSeq = record.DoneStatus, record.DoneStatus, 2
 				seedIssue(t, pool, closed)
 			}
@@ -1279,10 +1046,6 @@ func TestAMergeOfANeededBranchAfterItsOwnJoinCarriesALaterReturnToDone(t *testin
 	}
 }
 
-// assertNotShown holds that issue's production check did not open (check is nil), that the wait of
-// its pull request number still stands on base after after, so a later merge of base can carry it,
-// and that its architect was told once more than told notices before, in a pr-merged-into-base
-// notice that names base and does not say that no check waits. It answers that notice's reason.
 func assertNotShown(t *testing.T, pool *pgxpool.Pool, issue string, number int, base string, after time.Time, told int, check *record.ProductionCheck) string {
 	t.Helper()
 	if check != nil {
@@ -1303,11 +1066,6 @@ func assertNotShown(t *testing.T, pool *pgxpool.Pool, issue string, number int, 
 	return reason
 }
 
-// A keep carries no wait left on a pull request of a repository the child has since moved from.
-// ACME-1 merges #43 into legion/ACME-0 in acme/widgets, closes and holds a person's todo; both
-// ACME-0 and ACME-1 are then corrected to acme/other, where ACME-0's #42 merges a branch of the same
-// name into main, and a person's triage keeps ACME-1 closed. #42 holds nothing of #43's change, so
-// no check opens. The fault it catches is a keep that reads the child's waits in every repository.
 func TestAKeepDoesNotCarryAWaitLeftInAnotherRepository(t *testing.T) {
 	t.Parallel()
 	const root, child, from, to, base = "ACME-0", "ACME-1", "acme/widgets", "acme/other", "legion/ACME-0"
@@ -1349,7 +1107,6 @@ func TestAKeepDoesNotCarryAWaitLeftInAnotherRepository(t *testing.T) {
 	assertWaitOfNumber(t, pool, child, 43, base, childAt)
 }
 
-// planAttests is whether the plan of key at generation 1 records task attestations.
 func planAttests(t *testing.T, pool *pgxpool.Pool, key string) bool {
 	t.Helper()
 	tx, err := pool.Begin(t.Context())
@@ -1364,16 +1121,6 @@ func planAttests(t *testing.T, pool *pgxpool.Pool, key string) bool {
 	return stored.TaskAttestations
 }
 
-// A keep reads a wait on a pull request row kept under the other name of the issue's
-// configured rename (acme-old/widgets → acme-new/widgets), as live carry does. The record writes
-// each row of an issue's own repository under the issue's spelling (issueNameOf), so only a row
-// recorded before that rule is under the other name; the test makes one by rewriting #43's
-// repository after the close. ACME-0 and ACME-1 are on acme-old/widgets. ACME-1 merges #43 into
-// legion/ACME-0 and closes; #43's row is then kept under acme-new/widgets; ACME-0's #42 merges
-// legion/ACME-0 into main, live or under ACME-1's todo that a triage keeps. Want the check open on
-// #42. A premise holds #43 under acme-new/widgets and the issue on acme-old/widgets at the keep.
-// The fault it catches is a keep that reads the child's waits under its repository's current name
-// alone.
 func TestAKeepReadsAWaitOnARowKeptUnderTheRenamedName(t *testing.T) {
 	t.Parallel()
 	const root, child, oldName, newName, base = "ACME-0", "ACME-1", "acme-old/widgets", "acme-new/widgets", "legion/ACME-0"
