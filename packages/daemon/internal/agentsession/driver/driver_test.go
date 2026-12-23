@@ -803,9 +803,7 @@ func TestNoReacquireAfterTheDriverLetsASessionGo(t *testing.T) {
 	releasing, released := make(chan struct{}), make(chan struct{})
 	allowRelease := sync.OnceFunc(func() { close(released) })
 	defer allowRelease()
-	// Use explicit notices so other database notifications cannot race the
-	// one whose sequence this test means to exercise.
-	l := &wakeTestLog{Log: r.log, wakes: make(chan sessionlog.Notice), beforeRelease: func(ctx context.Context) {
+	l := &wakeTestLog{Log: r.log, beforeRelease: func(ctx context.Context) {
 		select {
 		case <-releasing:
 		default:
@@ -818,17 +816,22 @@ func TestNoReacquireAfterTheDriverLetsASessionGo(t *testing.T) {
 	}}
 	d, _ := r.start("driver", func(c *Config) { c.Log = l })
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
-	d.notice(t.Context(), sessionlog.Notice{Session: sid, Seq: r.send(sid, "start", "go")})
+	r.send(sid, "start", "go")
 	end := r.await(sid, "the turn to end", turnEnded(1))
 	testwait.Receive(t, "the driver to start releasing the lease", releasing)
 	// A commit notification can arrive after the loop decides to release, but before it leaves.
 	d.notice(t.Context(), sessionlog.Notice{Session: sid, Seq: end.Seq})
 	allowRelease()
 	testwait.Eventually(t, "the driver to let the session go", func() bool { return d.Held() == 0 })
-	// Held reaches zero only after serve has decided whether to go again.
+	// Postgres delivers notifications in commit order. Serving a session
+	// whose input commits now drains any earlier notices of the first one.
+	other := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(other, "start", "go")
+	r.await(other, "the second session's turn to end", turnEnded(1))
+	testwait.Eventually(t, "the driver to let both sessions go", func() bool { return d.Held() == 0 })
 	d.Wait()
-	if n := l.acquires.Load(); n != 1 {
-		t.Fatalf("the driver acquired the session %d times; want one", n)
+	if n := l.acquires.Load(); n != 2 {
+		t.Fatalf("the driver acquired %d times for two sessions; want one each", n)
 	}
 }
 

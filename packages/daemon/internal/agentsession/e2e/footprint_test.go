@@ -410,16 +410,15 @@ func TestStepReportComparesHarnessTime(t *testing.T) {
 	}
 }
 
-// The paired benchmark still measures the uninterrupted turn. Bazel selects
-// the windows of that turn independently (steps_long_test.go).
-
+// Bazel runs the independent read and deep workloads; steps-pair.sh runs
+// all three workloads in order without restarting the rig between them.
 func TestStepOverheadReadsRun(t *testing.T)   { stepOverheadReads(t, together) }
 func TestStepOverheadReadsSplit(t *testing.T) { stepOverheadReads(t, apart) }
 
 func TestStepOverheadDeepRun(t *testing.T)   { stepOverheadDeep(t, together) }
 func TestStepOverheadDeepSplit(t *testing.T) { stepOverheadDeep(t, apart) }
 
-func stepOverheadLong(t *testing.T, m mode) {
+func stepOverheadPaired(t *testing.T, m mode) {
 	t.Helper()
 	r := newRig(t, m)
 	r.logStepDurability()
@@ -431,17 +430,24 @@ func stepOverheadLong(t *testing.T, m mode) {
 	if limit := 3*fresh.driverFirst + 10*time.Millisecond; fresh.driverLast > limit {
 		t.Logf("REPORT: the driver's median grew from %s in the first tenth to %s in the last; limit %s", fresh.driverFirst, fresh.driverLast, limit)
 	}
+	r.measureReadSteps(c)
+	r.measureDeepSteps(c)
 }
 
 func stepOverheadReads(t *testing.T, m mode) {
 	t.Helper()
 	r := newRig(t, m)
 	r.startAll()
-	c := r.dial()
+	r.measureReadSteps(r.dial())
+}
+
+func (r *rig) measureReadSteps(c *client) {
+	t := r.t
+	t.Helper()
 	r.file("work/e2e-file-steps.txt", "a line\n")
 	pairBarrier(t, "read")
 	reads := r.steps(c, r.session(c), "e2e-file-steps", "file-steps", 100)
-	t.Logf("%s: 100 read steps: %s", m, reads)
+	t.Logf("%s: 100 read steps: %s", r.mode, reads)
 }
 
 // c-footprint. Control: driver-reads-whole-log (controls.sh) fails both bounds.
@@ -449,7 +455,12 @@ func stepOverheadDeep(t *testing.T, m mode) {
 	t.Helper()
 	r := newRig(t, m)
 	r.startAll()
-	c := r.dial()
+	r.measureDeepSteps(r.dial())
+}
+
+func (r *rig) measureDeepSteps(c *client) {
+	t := r.t
+	t.Helper()
 	freshID := r.session(c)
 	pairBarrier(t, "fixture")
 	long, _ := r.fixture(200)
@@ -458,12 +469,12 @@ func stepOverheadDeep(t *testing.T, m mode) {
 	}
 	pairBarrier(t, "deep")
 	deep := r.steps(c, long, "e2e-short-steps", "short-steps", 50)
-	t.Logf("%s: 50 steps on 200 MiB of history: %s", m, deep)
-	pairBarrier(t, "after_deep")
+	t.Logf("%s: 50 steps on 200 MiB of history: %s", r.mode, deep)
+	testwait.Eventually(t, "the deep session's lease to be released", func() bool { return r.heldLeases() == 0 })
 	// Measure the fresh session next, on the same database and processes.
 	// Overlapping the turns would mix their read counters.
 	fresh := r.steps(c, freshID, "e2e-baseline-steps", "baseline-steps", 50)
-	t.Logf("%s: 50 steps on a new session: %s", m, fresh)
+	t.Logf("%s: 50 steps on a new session: %s", r.mode, fresh)
 	if deep.bytesPerStep > 2*fresh.bytesPerStep+64<<10 {
 		t.Errorf("a step on 200 MiB of history read %d bytes, against %d on a new session: a step must read no more as the history grows", deep.bytesPerStep, fresh.bytesPerStep)
 	}
@@ -520,10 +531,6 @@ func pairBarrier(t *testing.T, workload string) {
 			return true
 		}
 		if exists(done) {
-			// The old paired benchmark ends after the deep workload.
-			if workload == "after_deep" {
-				return true
-			}
 			// The peer could reach the barrier between the two checks.
 			if !exists(peer) {
 				t.Fatalf("the other side of the pair ended before %s", workload)

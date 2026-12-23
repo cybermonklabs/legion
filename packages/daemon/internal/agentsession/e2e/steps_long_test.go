@@ -32,7 +32,7 @@ func TestStepOverheadLong999Split(t *testing.T) { stepLongWindow(t, apart, 800, 
 func stepLongFirst(t *testing.T, m mode) {
 	t.Helper()
 	if os.Getenv("LEGION_HARNESS_E2E_PAIR_DIR") != "" {
-		stepOverheadLong(t, m)
+		stepOverheadPaired(t, m)
 		return
 	}
 	stepLongWindow(t, m, 0, 200)
@@ -51,17 +51,14 @@ func stepLongWindow(t *testing.T, m mode, start, stop int) {
 		stats = r.steps(c, r.session(c), prompt, rule, stop+1)
 	} else {
 		depth := start
-		if os.Getenv("LEGION_HARNESS_E2E_SHALLOW_STEPS") == "1" {
-			depth-- // A planted fixture defect: omit the last completed step.
-		}
 		sid, last := seedStepPrefix(t, r, prompt+": step until the scenario ends.", depth)
-		read := r.dbRead.Load()
 		r.startAll()
 		// Verify the model saw the preceding exchanges, not just a counter
 		// restored in the driver. The mock chooses the command suffix from
 		// the count of assistant messages in the actual request.
 		var first event.ModelReply
 		r.waitStepEvent(t, sid, last, event.KindModelReply, &first)
+		read := r.dbRead.Load()
 		wantArgs := fmt.Sprintf(`{"command":"true step %d"}`, start)
 		if first.Step != start+1 || len(first.Items) != 1 || first.Items[0].Arguments != wantArgs {
 			t.Fatalf("step window resumed at the wrong depth: reply step %d items %+v, want step %d calling %s", first.Step, first.Items, start+1, wantArgs)
@@ -85,7 +82,7 @@ func stepLongWindow(t *testing.T, m mode, start, stop int) {
 		t.Fatal(err)
 	}
 	t.Logf("%s: long-turn steps %d through %d: %s", m, start+1, stop, stats)
-	t.Logf("A25 STEP SAMPLES %s", trace)
+	t.Logf("STEP SAMPLES %s", trace)
 }
 
 // Check the actual model request, not the input fixture or the driver's

@@ -79,20 +79,16 @@ run_side() (
 	export LEGION_HARNESS_E2E_PAIR_SIDE=$side
 	export LEGION_HARNESS_E2E_PAIR_OTHER=$other
 	snapshot >"$out/before.log"
-	local filter="^TestStepOverhead$/^$mode\$" expected=("TestStepOverhead/$mode")
+	local name="TestStepOverhead/$mode" filter="^TestStepOverhead$/^$mode\$"
 	if "$bin/e2e.test" -test.list '^TestStepOverheadLongRun$' | grep -Fxq TestStepOverheadLongRun; then
 		local suffix=${mode^}
-		expected=("TestStepOverheadLong$suffix" "TestStepOverheadReads$suffix" "TestStepOverheadDeep$suffix")
-		filter="^(${expected[0]}|${expected[1]}|${expected[2]})\$"
+		name="TestStepOverheadLong$suffix"
+		filter="^$name\$"
 	fi
 	TMPDIR=$bin/tmp "$bin/e2e.test" -test.run "$filter" -test.v -test.timeout 3h >"$out/test.log" 2>&1 || status=$?
-	if ((status == 0)); then
-		for test in "${expected[@]}"; do
-			if ! grep -Eq "^ *--- PASS: $test " "$out/test.log"; then
-				printf 'No completed %s reading\n' "$test" >>"$out/test.log"
-				status=1
-			fi
-		done
+	if ((status == 0)) && ! grep -Eq "^ *--- PASS: $name " "$out/test.log"; then
+		printf 'No completed %s reading\n' "$name" >>"$out/test.log"
+		status=1
 	fi
 	for workload in fresh read fixture deep; do
 		if ((status == 0)) && [[ ! -f "$scratch/barrier/$side.$workload" ]]; then

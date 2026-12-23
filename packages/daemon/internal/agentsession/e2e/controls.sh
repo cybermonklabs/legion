@@ -37,6 +37,7 @@ declare -A runs=(
 	[log-permits-every-actor]='^TestActorsAcceptance$'
 	[loader-reads-and-discards-older]='^TestDriverMemory'
 	[measure-tail-by-index]='^TestMeteredSizeCountsInputCommittedDuringTheCall$'
+	[shallow-step-prefix]='^TestStepOverheadLong999Run$'
 	[treat-all-images-as-wide]='^TestAcceptedInputsStaySendable$/^(run|split)$/^Anthropic_small_images_past_twenty$'
 	[unbound-summary-transcript]='^TestAcceptedInputsStaySendable$/^(run|split)$/^summary_bounds_the_covered_transcript$'
 )
@@ -61,6 +62,7 @@ declare -A messages=(
 	[log-permits-every-actor]="the peer must not read the owner's session"
 	[loader-reads-and-discards-older]='resume read an event from before the newest checkpoint'
 	[measure-tail-by-index]='the metering-gap request went to "small", want big'
+	[shallow-step-prefix]='step window resumed at the wrong depth'
 	[treat-all-images-as-wide]='the 21st small-image request carried 20 images'
 	[unbound-summary-transcript]='prompt 2 ended context_overflow|no soft checkpoint kept the session sendable'
 )
@@ -95,9 +97,15 @@ for control in "${controls[@]}"; do
 	) >"$work/overlay.json"
 	test_dir=$here
 	test_args=(.)
+	legion=$work/legion
+	toolwrap=$work/legion-toolwrap
 	if [ "$control" = measure-tail-by-index ]; then
 		test_dir=$daemon
 		test_args=(-overlay "$work/overlay.json" ./internal/agentsession/driver)
+	elif [ "$control" = shallow-step-prefix ]; then
+		# Only the test binary changes. Use the normal fixture binaries.
+		legion=${LEGION_HARNESS_E2E_LEGION:-}
+		toolwrap=${LEGION_HARNESS_E2E_TOOLWRAP:-}
 	else
 		# The mutant's legion-toolwrap, from the same overlay, is the one the tests pass to --toolwrap.
 		if ! (cd "$daemon" && go build -overlay "$work/overlay.json" -o "$work/legion" ./cmd/legion &&
@@ -107,11 +115,11 @@ for control in "${controls[@]}"; do
 			continue
 		fi
 	fi
-	# The footprint test also calls the loader directly to see its store-boundary counters.
+	# These controls mutate code called by the test binary itself.
 	case "$control" in
-		driver-loads-whole-history|loader-reads-and-discards-older) test_args=(-overlay "$work/overlay.json" .) ;;
+		driver-loads-whole-history|loader-reads-and-discards-older|shallow-step-prefix) test_args=(-overlay "$work/overlay.json" .) ;;
 	esac
-	if (cd "$test_dir" && LEGION_HARNESS_E2E_LEGION=$work/legion LEGION_HARNESS_E2E_TOOLWRAP=$work/legion-toolwrap go test -count=1 -timeout 120m -run "$run" "${test_args[@]}") >"$work/test.log" 2>&1; then
+	if (cd "$test_dir" && LEGION_HARNESS_E2E_LEGION=$legion LEGION_HARNESS_E2E_TOOLWRAP=$toolwrap go test -count=1 -timeout 120m -run "$run" "${test_args[@]}") >"$work/test.log" 2>&1; then
 		echo "control $control: FAILED: $run passed against the mutant ($work/test.log)"
 		failed=1
 		continue
