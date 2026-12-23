@@ -39,3 +39,4 @@ import Engine.Proofs.R12b.RankVerdict
 import Engine.Proofs.R12b.PrematureRelease
 import Engine.Proofs.R12b.ReportScript
 import Engine.Proofs.R12b.DecisionIntentReachability
+import Engine.Proofs.R12b.EarlyDebt
