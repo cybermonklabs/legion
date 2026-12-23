@@ -101,7 +101,15 @@ type StaticUser struct {
 // no curve key, so the server sends its requests in the clear: the control a test of the sealing
 // starts.
 func CalloutConfig(keys CalloutKeys, static ...StaticUser) string {
-	return calloutConfig(keys, nil, static)
+	return calloutConfig(keys, nil, "", static)
+}
+
+// CalloutConfigWithSystemUser is CalloutConfig with system, an nkey user of the server's system
+// account SYS, the one account nats-server publishes its connect and disconnect events in. The
+// callout's auth_users lists it, or the server would send its connect to the service: a callout
+// that names no allowed accounts covers every account (server/auth.go).
+func CalloutConfigWithSystemUser(keys CalloutKeys, system string, static ...StaticUser) string {
+	return calloutConfig(keys, nil, system, static)
 }
 
 // CalloutAccounts is a hub's two accounts as a private render lays them out (plan C's t-c-29,
@@ -122,19 +130,20 @@ type CalloutAccounts struct {
 // auth_callout block, with every user in accounts.Clients, which the callout names in place of
 // the global account, and JetStream on in accounts.JetStream alone.
 func CalloutAccountsConfig(keys CalloutKeys, accounts CalloutAccounts, static ...StaticUser) string {
-	return calloutConfig(keys, &accounts, static)
+	return calloutConfig(keys, &accounts, "", static)
 }
 
 // CalloutAuthorization is CalloutConfig's authorization block alone, every user in the global
 // account, which a cluster member's configuration takes after its own JetStream and cluster blocks
 // (StartClusterWithCallout).
 func CalloutAuthorization(keys CalloutKeys, static ...StaticUser) string {
-	return strings.TrimPrefix(calloutConfig(keys, nil, static), "jetstream {}\n")
+	return strings.TrimPrefix(calloutConfig(keys, nil, "", static), "jetstream {}\n")
 }
 
 // calloutConfig is CalloutConfig, with every user in the global account when accounts is nil, and
-// in accounts' layout otherwise.
-func calloutConfig(keys CalloutKeys, accounts *CalloutAccounts, static []StaticUser) string {
+// in accounts' layout otherwise. A system user, which only the global layout takes, is listed as an
+// auth user and is the one user of the system account SYS.
+func calloutConfig(keys CalloutKeys, accounts *CalloutAccounts, system string, static []StaticUser) string {
 	users := []string{
 		userEntry(keys.ServicePublic, []string{"$SYS._INBOX.>"}, []string{"$SYS.REQ.USER.AUTH"}),
 	}
@@ -142,6 +151,9 @@ func calloutConfig(keys CalloutKeys, accounts *CalloutAccounts, static []StaticU
 	for _, user := range static {
 		users = append(users, userEntry(user.NKey, user.Publish, user.Subscribe))
 		authUsers = append(authUsers, fmt.Sprintf("%q", user.NKey))
+	}
+	if system != "" {
+		authUsers = append(authUsers, fmt.Sprintf("%q", system))
 	}
 	xkey := ""
 	if keys.XKeyPublic != "" {
@@ -153,7 +165,7 @@ func calloutConfig(keys CalloutKeys, accounts *CalloutAccounts, static []StaticU
 			keys.IssuerPublic, account, strings.Join(authUsers, ", "), xkey)
 	}
 	if accounts == nil {
-		return fmt.Sprintf(`jetstream {}
+		config := fmt.Sprintf(`jetstream {}
 authorization {
   timeout: %d
   users = [
@@ -162,6 +174,10 @@ authorization {
 %s
 }
 `, CalloutAuthTimeout, strings.Join(users, "\n    "), callout("$G"))
+		if system != "" {
+			config += fmt.Sprintf("accounts {\n  SYS {\n    users = [ { nkey: %q } ]\n  }\n}\nsystem_account: SYS\n", system)
+		}
+		return config
 	}
 	var exports, imports, toJetStream, fromClients []string
 	for _, service := range accounts.Services {

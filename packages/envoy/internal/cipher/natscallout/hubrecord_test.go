@@ -10,11 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/jwt/v2"
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -127,6 +129,38 @@ func (r *hubRecord) awaitResubscribed(t *testing.T) {
 		reconnects := r.conn.Stats().Reconnects
 		return reconnects, reconnects > 0 && r.conn.FlushWithContext(ctx) == nil
 	})
+}
+
+// admittedAs is the user the auth service admitted the client named name as, read from the record:
+// the first request the server sent for that client, opened with the service's curve key, then the
+// answer on that request's inbox, which the service sealed with the same key to the server's, so
+// the pair opens it. Every request and answer the record holds before those it passes over, so a
+// read after it does not see them.
+func (r *hubRecord) admittedAs(t *testing.T, name string) *jwt.UserClaims {
+	t.Helper()
+	var inbox, serverXKey string
+	for inbox == "" {
+		msg := testwait.Receive(t, "the server's authorization request for "+name, r.sent)
+		request, key, err := openRequest(r.xkey, msg)
+		require.NoError(t, err, "an authorization request the server sent")
+		if request.ClientInformation.Name == name {
+			inbox, serverXKey = msg.Reply, key
+		}
+	}
+	for {
+		msg := testwait.Receive(t, "the auth service's answer to "+name, r.answered)
+		if msg.Subject != inbox {
+			continue
+		}
+		opened, err := r.xkey.Open(msg.Data, serverXKey)
+		require.NoError(t, err, "the service's answer to %s does not open with its curve key and the server's", name)
+		response, err := jwt.DecodeAuthorizationResponseClaims(string(opened))
+		require.NoError(t, err)
+		require.Empty(t, response.Error, "the service refused %s", name)
+		user, err := jwt.DecodeUserClaims(response.Jwt)
+		require.NoError(t, err)
+		return user
+	}
 }
 
 // hubConnection is one connection of one server: a server numbers its connections from one, and a
@@ -306,4 +340,65 @@ func (v hubVerdicts) gaveUpOn(nonces []string) (gaveUp []string, other []hubNonc
 		}
 	}
 	return gaveUp, other
+}
+
+// startCalloutServerWithSystemUser is testnats.StartWithCallout with system, an nkey user of the
+// hub's system account, which the hub publishes its connect and disconnect events in
+// (testnats.CalloutConfigWithSystemUser).
+func startCalloutServerWithSystemUser(t *testing.T, keys testnats.CalloutKeys, system string, static ...testnats.StaticUser) string {
+	t.Helper()
+	_, url := testnats.StartConfig(t, testnats.CalloutConfigWithSystemUser(keys, system, static...), []string{"-js"}, false,
+		testnats.AwaitSeed(keys.ServiceSeed))
+	return url
+}
+
+// hubEvents is the connect and disconnect events the hub publishes for clients of the global
+// account, as a user of its system account reads them (watchHubEvents).
+type hubEvents struct {
+	connects, disconnects *testwait.Stream[*nats.Msg]
+}
+
+// watchHubEvents connects as the user of the hub's system account whose seed is systemSeed
+// (startCalloutServerWithSystemUser) and reads every connect and every disconnect event the hub
+// publishes for a client of the global account from then on.
+func watchHubEvents(t *testing.T, url, systemSeed string) hubEvents {
+	t.Helper()
+	system, err := testnats.ConnectSeed(t, url, systemSeed)
+	require.NoError(t, err)
+	t.Cleanup(system.Close)
+	events := hubEvents{connects: &testwait.Stream[*nats.Msg]{}, disconnects: &testwait.Stream[*nats.Msg]{}}
+	_, err = system.Subscribe(fmt.Sprintf("$SYS.ACCOUNT.%s.CONNECT", config.GlobalNATSAccount), events.connects.Add)
+	require.NoError(t, err)
+	_, err = system.Subscribe(fmt.Sprintf("$SYS.ACCOUNT.%s.DISCONNECT", config.GlobalNATSAccount), events.disconnects.Add)
+	require.NoError(t, err)
+	require.NoError(t, system.Flush())
+	return events
+}
+
+// requireClosedAtExpiry waits for the hub's connect event for the connection named name, then for
+// that connection's disconnect event, and fails unless the hub closed it for its user's expiry, at
+// notBefore or later.
+func (e hubEvents) requireClosedAtExpiry(t *testing.T, name string, notBefore time.Time) {
+	t.Helper()
+	admission := nextHubEvent(t, fmt.Sprintf("the hub's connect event for the connection named %q", name), e.connects,
+		func(event natsserver.ConnectEventMsg) bool { return event.Client.Name == name })
+	ended := nextHubEvent(t, fmt.Sprintf("the hub's disconnect event for the connection named %q", name), e.disconnects,
+		func(event natsserver.DisconnectEventMsg) bool { return event.Client.ID == admission.Client.ID })
+	require.Equal(t, natsserver.AuthenticationExpired.String(), ended.Reason,
+		"the hub closed the connection named %q for a reason other than its user's expiry", name)
+	require.False(t, ended.Time.Before(notBefore), "the hub closed the connection named %q at %s, before %s, the soonest its user expires",
+		name, ended.Time, notBefore)
+}
+
+// nextHubEvent waits for the first unread event of events that matches, decoded as an E.
+func nextHubEvent[E any](t *testing.T, what string, events *testwait.Stream[*nats.Msg], match func(E) bool) E {
+	t.Helper()
+	var event E
+	testwait.Next(t, what, events, func(msg *nats.Msg) bool {
+		var decoded E
+		require.NoError(t, json.Unmarshal(msg.Data, &decoded), "the hub's event on %s: %s", msg.Subject, msg.Data)
+		event = decoded
+		return match(decoded)
+	})
+	return event
 }

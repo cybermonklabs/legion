@@ -28,13 +28,14 @@ import (
 // growthScale is how many times larger the large input of a step of growsLinearly is than its
 // small input, and growthBound how many times the work of the read may grow over the step: work in
 // proportion to the input grows about growthScale times, and work for each pair of its units about
-// growthScale squared, 256. The rows' reads grew 14 to 33 times, past growthScale where a large
-// input outgrows the caches its small one fits in, and each named revert, and a read of $q for each
-// search, 144 to 271 times at its row's first step: growthBound is about twice the one and half the
-// other. growthRounds is the most rounds a step measures.
+// growthScale squared, 256. A large input outgrows the caches its small one fits in, so the rows'
+// reads grew past growthScale: 7.4 to 59.3 times on a native build runner and 14 to 33 times in a
+// gVisor pod. Each named revert, and a read of $q for each search, grew 137.2 to 281.4 times on
+// the runner and 144 to 271 times in the pod. growthBound is about 1.6 times the reads' highest and
+// 1.4 times below the reverts' lowest. growthRounds is the most rounds a step measures.
 const (
 	growthScale  = 16
-	growthBound  = 64
+	growthBound  = 96
 	growthRounds = 3
 )
 
@@ -163,13 +164,7 @@ func TestAMebibyteOfNamesIsDecidedWithEachNameOnce(t *testing.T) {
 			named++
 		}
 		document.WriteString(`again:user(login:"u0"){id} }`)
-		body, err := json.Marshal(map[string]string{"query": document.String()})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(body) > size {
-			t.Fatalf("the body is %d bytes; want at most %d", len(body), size)
-		}
+		body := graphQLBody(t, size, document.String(), nil)
 		r := httptest.NewRequest(http.MethodPost, "https://"+boundHost+"/graphql", bytes.NewReader(body))
 		return func() {
 			request, accounts = r, named
@@ -237,17 +232,29 @@ func TestManySearchesOfOneVariableReadItOnce(t *testing.T) {
 		document.WriteString("}")
 		const qualifier = " is:public"
 		query := "repo:acme/widgets" + strings.Repeat(qualifier, (size/2-100)/len(qualifier))
-		body, err := json.Marshal(map[string]any{"query": document.String(), "variables": map[string]string{"q": query}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(body) > size {
-			t.Fatalf("the body is %d bytes; want at most %d", len(body), size)
-		}
+		body := graphQLBody(t, size, document.String(), map[string]string{"q": query})
 		graphql := parseGitHubGraphQL(body)
 		return func() { names = graphQLNames(graphql) }
 	})
 	if want := []githubName{{account: "acme", repository: "widgets", source: sourceSearch}}; !slices.Equal(names, want) {
 		t.Fatalf("the searches named %v; want %v, once", names, want)
 	}
+}
+
+// graphQLBody is the JSON body of a GraphQL call of document with variables, if any, and fails t
+// when it is longer than size, the size of the step it is the input of.
+func graphQLBody(t *testing.T, size int, document string, variables map[string]string) []byte {
+	t.Helper()
+	fields := map[string]any{"query": document}
+	if variables != nil {
+		fields["variables"] = variables
+	}
+	body, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(body) > size {
+		t.Fatalf("the body is %d bytes; want at most %d", len(body), size)
+	}
+	return body
 }
