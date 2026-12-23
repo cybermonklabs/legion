@@ -357,7 +357,7 @@ theorem lateRetirementAfterClock (merge : OpaqueMerge.State) :
 #print axioms lateRetirementAfterClock
 
 noncomputable def beforeSlotRelease (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
-  if bad then reconciledLate merge else stopTick merge false 2
+  if bad then reconciledLate merge else stopTick merge false 3
 
 private def released (s : RuleRunner.State) : Fleet.State :=
   let f := fleet s
@@ -414,5 +414,52 @@ theorem releaseObsoleteSlot (merge : OpaqueMerge.State) (bad : Bool) :
   exact ⟨step, by cases bad <;> rfl⟩
 
 #print axioms releaseObsoleteSlot
+
+private noncomputable def serviceState (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) : RuleRunner.State :=
+  if n ≤ 15 then (appliedPrefix merge bad).state n else
+  match n with
+  | 16 => stopTick merge bad 1
+  | 17 => stopTick merge bad 2
+  | 18 => beforeSlotRelease merge bad
+  | _ => afterSlotRelease merge bad
+
+private def serviceEvent (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) : RuleRunner.Event :=
+  if n < 15 then (appliedPrefix merge bad).event n else
+  if n = 18 then .gap (.fleet releaseEvent) else
+  if n = 17 ∧ bad = true then .retireOlder 3 else .gap (.fleet .tick)
+
+private def serviceOwner (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) : Part :=
+  if n < 15 then (appliedPrefix merge bad).owner n else .daemon
+
+private theorem servicePrefixStep (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (before : n < 19) :
+    ComposedStep (policy bad) (serviceState merge bad n) {} (serviceOwner merge bad n)
+      (serviceEvent merge bad n) none (serviceState merge bad (n + 1)) {} := by
+  by_cases earlier : n < 15
+  · have source : n ≤ 15 := by omega
+    have target : n + 1 ≤ 15 := by omega
+    simpa only [serviceState, serviceOwner, serviceEvent, earlier, source, target, ite_true]
+      using (appliedPrefix merge bad).valid n earlier
+  · have normal {s : RuleRunner.State} {e : RuleRunner.Event} (clear : s.native.pendingInput = none) :
+        NativeUrgency.permits (policy bad) s e := by
+      cases bad <;> exact Or.inr (Or.inl (by simp [Rules.allowsNormal, clear]))
+    have sample : n = 15 ∨ n = 16 ∨ n = 17 ∨ n = 18 := by omega
+    rcases sample with i | i | i | i <;> subst n
+    · exact ⟨(stopClockStep merge bad 0).1, rfl, normal (keptTickFields merge bad 0).2.2.1⟩
+    · exact ⟨(stopClockStep merge bad 1).1, rfl, normal (keptTickFields merge bad 1).2.2.1⟩
+    · cases bad
+      · exact ⟨(stopClockStep merge false 2).1, rfl, normal (keptTickFields merge false 2).2.2.1⟩
+      · exact ⟨(lateRetirementAfterClock merge).2.1, rfl, normal (keptTickFields merge true 2).2.2.1⟩
+    · exact ⟨(releaseObsoleteSlot merge bad).1, rfl, normal (by cases bad <;> rfl)⟩
+
+noncomputable def stopServicePrefix (merge : OpaqueMerge.State) (bad : Bool) :
+    FairContinuation.Prefix (policy bad) 19 where
+  state := serviceState merge bad
+  sender _ := {}
+  owner := serviceOwner merge bad
+  event := serviceEvent merge bad
+  senderEvent _ := none
+  valid := servicePrefixStep merge bad
+
+#print axioms stopServicePrefix
 
 end Engine.V7.Contracts.Proofs.R12a.TrackedStop

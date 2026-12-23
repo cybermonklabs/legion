@@ -5,13 +5,14 @@ namespace Engine.V7.Contracts.Proofs.R12a
 open Engine.V6 TimedFleet
 
 inductive LaunchProfile where
-  | original | staleParent | lateReport | forcedClose
+  | original | staleParent | lateReport | forcedClose | skippedRecovery
 
 def LaunchProfile.fleet : LaunchProfile → Audit.Variant
   | .original => .original
   | .staleParent => .staleParentEffect
   | .lateReport => .acceptsUnapprovedLateReport
   | .forcedClose => .refusesReadyClose
+  | .skippedRecovery => .skipsArchitectRecovery
 
 def LaunchProfile.rules (profile : LaunchProfile) : Rules := { fleet := profile.fleet }
 

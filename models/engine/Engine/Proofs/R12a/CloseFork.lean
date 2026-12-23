@@ -532,7 +532,7 @@ private theorem nativeDrainTick (d : NativeDrain.State) (f t : TimedFleet.State)
   cases d with
   | mk control rows => exact congrArg (NativeDrain.State.mk control) keepsRows
 
-private theorem nativeTick (s : RuleRunner.NativeState) (f t : TimedFleet.State)
+theorem nativeTick (s : RuleRunner.NativeState) (f t : TimedFleet.State)
     (configured : s.limits.isSome = true) (queued : s.pendingRelease = none)
     (spent : NativeTiming.meters f s.spent t.now = s.spent) :
     s.captureFleet f .tick t = s := by

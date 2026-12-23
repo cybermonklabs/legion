@@ -2,6 +2,7 @@ import Engine.Proofs.R12a.WorkerLaunch
 import Engine.Proofs.FairContinuation.All
 import Engine.Proofs.R12a.SenderReceipt
 import Engine.Proofs.R12a.StopContinuation
+import Engine.Proofs.R12a.StopClock
 
 namespace Engine.V7.Contracts.Proofs.R12a.ReportFork
 
@@ -791,6 +792,54 @@ def reportServiceScript : Nat → Option Input
   | n => reportPrefixScript n
 
 #print axioms reportServicePrefix
+
+private theorem reportStoppedAttempts (merge : OpaqueMerge.State) (bad : Bool) (id : SessionId) :
+    (world (reportStopped merge bad)).daemon.attempts id =
+    if id = 4 then some ⟨key, .worker, .ended⟩ else if id = 3 then some ⟨key, .architect, .ended⟩ else none := by
+  have initial : (world (reportStopCommitted merge bad)).daemon.attempts id =
+      if id = 4 then some ⟨key, .worker, .ended⟩ else if id = 3 then some ⟨key, .architect, .running⟩ else none := by
+    cases bad
+    all_goals
+      change (if id = 4 then some (⟨key, .worker, .ended⟩ : Attempt) else
+        if id = 4 then some (⟨key, .worker, .running⟩ : Attempt) else
+        if id = 4 then some (⟨key, .worker, .pending⟩ : Attempt) else
+        if id = 3 then some (⟨key, .architect, .running⟩ : Attempt) else
+        if id = 3 then some (⟨key, .architect, .pending⟩ : Attempt) else none) = _
+      by_cases workerId : id = 4 <;> by_cases architectId : id = 3 <;> simp [workerId, architectId]
+  have stopView : (reportRules bad).stopFromView (reportStopBuffered merge bad) reportStopReceipt = reportStopReceipt := by
+    cases bad <;> rfl
+  change (NativeTiming.applyStop (reportStopCommitted merge bad).fleet
+    ((reportRules bad).stopFromView (reportStopBuffered merge bad) reportStopReceipt)).fleet.engine.world.daemon.attempts id = _
+  rw [stopView]
+  change ((world (reportStopCommitted merge bad)).daemon.attempts id).map (fun a =>
+    if NativeTiming.retires reportStopReceipt a then { a with phase := .ended } else a) = _
+  rw [initial]
+  by_cases workerId : id = 4 <;> by_cases architectId : id = 3 <;>
+    simp [workerId, architectId, NativeTiming.retires, reportStopReceipt, key]
+
+private noncomputable def reportTail (merge : OpaqueMerge.State) (bad : Bool) : Runner (reportRules bad) where
+  state := StopContinuation.clockSample (reportStopped merge bad)
+  sender _ := settledStop
+  owner _ := .daemon
+  event _ := .fleet .tick
+  senderEvent _ := none
+  valid n := by
+    have noWorker {id a} (present : (world (reportStopped merge bad)).daemon.attempts id = some a)
+        (worker : a.role = .worker) (running : a.phase = .running) : False := by
+      rw [reportStoppedAttempts] at present
+      split at present
+      · exact (by cases (congrArg Attempt.phase (Option.some.inj present)).trans running)
+      · split at present
+        · exact (by cases (congrArg Attempt.role (Option.some.inj present)).trans worker)
+        · cases present
+    simpa only [Nat.not_lt_zero, ite_false] using StopContinuation.unstampedClockTick (reportRules bad)
+      (reportStopped merge bad) n (by cases bad <;> rfl) (by cases bad <;> rfl) (by cases bad <;> rfl)
+      {} (by cases bad <;> rfl) rfl (by cases bad <;> rfl) (fun _ _ => noWorker) settledStop
+
+noncomputable def reportRun (merge : OpaqueMerge.State) (bad : Bool) : Runner (reportRules bad) :=
+  (reportServicePrefix merge bad).join (reportTail merge bad) rfl (by cases bad <;> rfl) rfl
+
+#print axioms reportRun
 
 #print axioms reportFaultPrefix
 
