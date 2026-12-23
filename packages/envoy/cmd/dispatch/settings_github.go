@@ -1,5 +1,11 @@
 package main
 
+const (
+	gitHubReadProfileSetting    = "DISPATCH_GITHUB_READ_BROKER_PROFILE"
+	gitHubReadRepositorySetting = "DISPATCH_GITHUB_READ_REPOSITORY"
+	gitHubReadServiceSetting    = "DISPATCH_GITHUB_READ_BROKER_SERVICE"
+)
+
 var _ = declareSettingGroup(settingGroup{
 	Order: 80,
 	Settings: []setting{
