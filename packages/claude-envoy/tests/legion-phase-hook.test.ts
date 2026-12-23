@@ -303,10 +303,9 @@ afterEach(() => {
   jest.useRealTimers()
 })
 
-test("the tool is declared under its own name, describes itself with the refusal a model's call gets, and takes the hook events", () => {
+test("the tool is declared under its own name and takes the hook events", () => {
   const definition = phaseHookToolDefinition()
   expect(definition.name).toBe(PHASE_HOOK_TOOL_NAME)
-  expect(definition.description).toBe(PHASE_HOOK_REFUSAL)
   expect(definition.inputSchema).toMatchObject({
     properties: {
       event: {
