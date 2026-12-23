@@ -8,6 +8,7 @@ go_library(
     srcs = [
         "blocker_evidence.go",
         "client.go",
+        "engine.go",
         "forward_merges.go",
         "keyed.go",
         "keyed_generated.go",
@@ -21,6 +22,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/redact",
+        "//packages/envoy/engineevent",
         "//packages/envoy/httpoutage",
         "//packages/envoy/tlsalert",
     ],
@@ -39,6 +41,7 @@ go_test(
         "client_test.go",
         "composed_previous_reader_test.go",
         "credential_tail_test.go",
+        "engine_test.go",
         "forward_merges_test.go",
         "hash_gate_test.go",
         "issue_event_test.go",
@@ -79,6 +82,7 @@ go_test(
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/ciphertest",
+        "//packages/envoy/engineevent",
     ],
 )
 

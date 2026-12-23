@@ -13,9 +13,10 @@ set -Eeuo pipefail
 . "$(dirname "$0")/lib/subreaper.sh"
 
 usage() {
-  printf '%s\n' 'usage: single-node-acceptance.sh --scenario two-merges|counter-control --source CHECKOUT [--kit DIR] [--expect EXPECTATION]' \
+  printf '%s\n' 'usage: single-node-acceptance.sh --scenario two-merges|counter-control|engine-events --source CHECKOUT [--kit DIR] [--expect EXPECTATION]' \
     '  two-merges:      --expect refused (register_plan refuses the plan) or two-merges' \
-    '  counter-control: the counter'\''s own controls; takes no --expect'
+    '  counter-control: the counter'\''s own controls; takes no --expect' \
+    '  engine-events:  prove the daemon broker read and the NATS engine grant; takes no --expect'
 }
 scenario='' source_root='' kit='' expect=''
 while [ "$#" -gt 0 ]; do
@@ -34,7 +35,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 case "$scenario:$expect" in
-  two-merges:refused | two-merges:two-merges | counter-control:) ;;
+  two-merges:refused | two-merges:two-merges | counter-control: | engine-events:) ;;
   *) usage >&2; exit 2 ;;
 esac
 [ -d "$source_root/packages/daemon" ] || { echo "--source must name a Legion checkout" >&2; exit 2; }
@@ -121,10 +122,9 @@ fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 unset DISPATCH_TOKEN
 # The operator's own session is in this shell's environment, and the daemon would pass it to every
 # pane: an agent would then take the operator's session file, settings, Envoy identity or GitHub
-# credential for its own (session_environment_names), and a NATS_AUTH=broker has each agent's plugin
-# trade a machine identity the rig's broker does not prove, and exit; the rig's NATS takes no
-# credential. The driver keeps them, since its gh is the proof human; the daemon starts without
-# them.
+# credential for its own (session_environment_names), and NATS_AUTH=broker would try a machine
+# identity this rig does not issue to panes. The driver keeps its own environment for its gh calls;
+# the daemon starts without it.
 session_unsets=()
 while IFS= read -r name; do session_unsets+=(-u "$name"); done < <(session_environment_names)
 for name in $(compgen -e); do
@@ -414,7 +414,7 @@ build_envoy_image() {
 # overview's limits. The token and the webhook secret reach compose through its environment, never
 # its arguments.
 start_envoy() {
-  local monitor
+  local monitor config_arg='' config_mount=''
   envoy_compose_file=$source_root/packages/envoy/deploy/compose/single-node.compose.yml
   [ -f "$envoy_compose_file" ] || fail "--source holds no packages/envoy/deploy/compose/single-node.compose.yml"
   build_envoy_image
@@ -423,13 +423,20 @@ start_envoy() {
   port_listener=$(free_port)
   [ "$port_nats" != "$monitor" ] && [ "$port_nats" != "$port_listener" ] && [ "$monitor" != "$port_listener" ] ||
     fail "the kernel gave the same free port twice ($port_nats, $monitor, $port_listener); run again"
+  if [ "$scenario" = engine-events ]; then
+    (cd "$source_root/packages/envoy" && go build -o "$work/single-node-engine" "$root/scripts/e2e/lib/single-node-engine.go")
+    "$work/single-node-engine" render "$work" >"$work/engine-nats.json"
+    config_arg=', --config=/etc/nats/engine-nats.json'
+    printf -v config_mount '    volumes:\n      - "%s:/etc/nats/engine-nats.json:ro"' "$work/engine-nats.json"
+  fi
   cat >"$work/envoy.compose.yml" <<EOF
 services:
   nats:
     container_name: legion-sna-nats-$run_word-$$
     cpus: 1
     mem_limit: 512m
-    command: [--name=envoy-nats, "--addr=$nats_host", "--port=$port_nats", "--http_port=$monitor", --jetstream, --store_dir=/data]
+    command: [--name=envoy-nats, "--addr=$nats_host", "--port=$port_nats", "--http_port=$monitor", --jetstream, --store_dir=/data$config_arg]
+$config_mount
     healthcheck:
       test: [CMD, wget, -q, -O, /dev/null, "http://$nats_host:$monitor/healthz?js-enabled-only=true"]
   buckets:
@@ -473,13 +480,16 @@ role_app_entry() {
     "$(printf '%s%s' "$dispatch_broker_client_preamble" "$(app_token_command "$3")" | jq -Rs .)"
 }
 
-# Both role Apps are broker secrets. The review App is another App than the implement App, since
-# GitHub refuses an App's approval of a pull request that App opened.
+# two-merges and counter-control use distinct Apps; GitHub refuses App self-approval.
 write_role_apps() {
   {
     printf 'github_apps:\n'
     role_app_entry implement "$implement_app_id" "$implement_app_secret"
-    role_app_entry review "$review_app_id" "$review_app_secret"
+    if [ "$one_app" = yes ]; then
+      printf '  one_app_for_both_roles: true\n'
+    else
+      role_app_entry review "$review_app_id" "$review_app_secret"
+    fi
   } >"$work/github-apps.yaml"
 }
 
@@ -496,11 +506,15 @@ write_legion_config() {
 start_daemon() {
   keep_port daemon_keeper port_daemon
   write_legion_config
+  local -a daemon_seed=()
+  if [ "$scenario" = engine-events ]; then
+    daemon_seed=("NATS_DAEMON_NKEY_SEED_FILE=$work/nats-daemon.seed")
+  fi
   start_kept daemon daemon_keeper LEGION_LISTEN_FD -- \
-    env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u NATS_DAEMON_NKEY_SEED -u NATS_DAEMON_NKEY_SEED_FILE \
+    env \
     -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" "${session_unsets[@]}" -u ANTHROPIC_API_KEY \
     HOME="$omp_home" OMP_PROFILE="$profile" PATH="$(legion_path "$state" "$realbin:$rig_path")" \
-    "${dispatch_broker_daemon_env[@]}" "$kit/legion" start --config "$work/legion.yaml"
+    "${daemon_seed[@]}" "${dispatch_broker_daemon_env[@]}" "$kit/legion" start --config "$work/legion.yaml"
   await_start daemon "$daemon_pid" 180 "the Go daemon to answer /healthz" \
     curl -fsS --max-time 5 "http://127.0.0.1:$port_daemon/healthz"
 }
@@ -708,9 +722,16 @@ review_app_id=${SINGLE_NODE_REVIEW_APP_ID:-}
 review_app_secret=${SINGLE_NODE_REVIEW_APP_SECRET:-}
 [[ $implement_app_id =~ ^[1-9][0-9]*$ ]] && [[ $implement_app_secret =~ ^[A-Z][A-Z0-9_]*$ ]] ||
   fail "SINGLE_NODE_IMPLEMENT_APP_ID and SINGLE_NODE_IMPLEMENT_APP_SECRET must name the implement App and its broker github-app secret"
-[[ $review_app_id =~ ^[1-9][0-9]*$ ]] && [[ $review_app_secret =~ ^[A-Z][A-Z0-9_]*$ ]] ||
-  fail "SINGLE_NODE_REVIEW_APP_ID and SINGLE_NODE_REVIEW_APP_SECRET must name the review App and its broker github-app secret"
-[ "$review_app_id" != "$implement_app_id" ] || fail "the review App must be another App than the implement App"
+one_app=no
+if [ "$scenario" = engine-events ]; then
+  review_app_id=$implement_app_id
+  review_app_secret=$implement_app_secret
+  one_app=yes
+else
+  [[ $review_app_id =~ ^[1-9][0-9]*$ ]] && [[ $review_app_secret =~ ^[A-Z][A-Z0-9_]*$ ]] ||
+    fail "SINGLE_NODE_REVIEW_APP_ID and SINGLE_NODE_REVIEW_APP_SECRET must name the review App and its broker github-app secret"
+  [ "$review_app_id" != "$implement_app_id" ] || fail "the review App must be another App than the implement App"
+fi
 # No process the run starts inherits an App credential: the two broker secrets and their read
 # profiles, a review App key command or key, and every *PRIVATE_KEY* variable (lib/github-apps.sh).
 app_credential_unsets "$implement_app_secret" "$review_app_secret"
@@ -896,9 +917,29 @@ run_counter_control() {
   runner capture --label end >/dev/null || note "the capture is incomplete; see $run_dir/snapshots/end/index.json"
 }
 
+run_engine_events() {
+  local fixture="$work/engine-events.md" grants="$evidence/engine-grants.log" rows="$evidence/engine-events.jsonl"
+  printf '# Engine events\n\nScratch issue for a daemon read of a real status change.\n' >"$fixture"
+  new_run engine-events "$fixture"
+  "$work/single-node-engine" observe "nats://$nats_host:$port_nats" "$work" "$project" "$issue" >"$grants" 2>&1 &
+  local probe=$!
+  await_start engine-grants "$probe" 20 "daemon and monitor engine subscriptions" \
+    grep -qxF 'engine subscriptions ready' "$grants"
+  dispatch_human PATCH "issues/$issue" '{"status":"todo"}' >/dev/null
+  wait "$probe" || fail "the engine grant check failed; see engine-grants.log"
+  env "${dispatch_broker_daemon_env[@]}" "$kit/legion" engine events --config "$work/legion.yaml" \
+    --project "$project" --after 0 >"$rows"
+  jq -se --arg issue "$issue" 'any(.[]; .issue_key == $issue and .type == "issue.status_changed"
+    and .payload.new_status == "todo" and .revision > 0 and .run_epoch > 0)' "$rows" >/dev/null ||
+    fail "the broker read did not return this issue's todo fact with its revision and run epoch"
+  note "daemon broker on $issue: $(jq -c --arg issue "$issue" 'select(.issue_key == $issue and .type == "issue.status_changed" and .payload.new_status == "todo")' "$rows")"
+  note "the daemon and monitor received the engine fact, and the daemon without the engine grant was refused; see engine-grants.log"
+}
+
 case $scenario in
   two-merges) begin two-merges; run_two_merges; pass ;;
   counter-control) run_counter_control ;;
+  engine-events) begin engine-events; run_engine_events; pass ;;
 esac
 
 begin teardown

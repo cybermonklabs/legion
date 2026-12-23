@@ -2,7 +2,7 @@
 # Needs one CASE argument naming a TestEngineContract subtest; Go, Git, Bun, awk
 # and Python 3; LEGION_TEST_PG_DSN naming loopback PostgreSQL with the Dispatch
 # extensions; network access to fetch the pinned listener and grants, or
-# LIVE_RIG_PREBUILT. See docs/engine-contract.md.
+# LIVE_RIG_PREBUILT. See scripts/e2e/docs/engine-contract.md.
 set -euo pipefail
 
 if [[ $# != 1 || ! $1 =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
@@ -10,11 +10,11 @@ if [[ $# != 1 || ! $1 =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
   exit 2
 fi
 
-# shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh
-. "$(dirname "$0")/lib/subreaper.sh"
-root=$(cd "$(dirname "$0")/../.." && pwd)
+root=$(cd "$(dirname "$0")/../../../.." && pwd)
+# shellcheck source-path=SCRIPTDIR/../.. source=lib/subreaper.sh
+. "$root/scripts/e2e/lib/subreaper.sh"
 export LEGION_E2E_REPO_ROOT="$root"
-# shellcheck source-path=SCRIPTDIR source=lib/live-rig.sh
+# shellcheck source-path=SCRIPTDIR/../.. source=lib/live-rig.sh
 . "$root/scripts/e2e/lib/live-rig.sh"
 
 live_rig_dispatch_case=$1

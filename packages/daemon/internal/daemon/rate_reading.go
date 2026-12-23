@@ -102,11 +102,10 @@ const rateReadingKeyless = "github rate reading: the App is on token_command and
 // and wrote nothing from one that never ran.
 const rateReadingStarts = "github rate reading: reading the GitHub rate counters of each installation of each App the daemon holds a key for"
 
-// tlsTimeouts is the record the daemon writes to its standard error when a call meets `net/http:
-// TLS handshake timeout` (tlstimeout.Recorder.Record) through its GitHub REST client
-// (countingTokens), its agent-secrets login's client (secretsBrokerClient), or a client
-// cipherclient.HTTPClient makes once daemonBrokerClient has handed it to RecordBrokerTLSTimeouts:
-// its Dispatch credential's trade at the secrets broker, and its machine identity's own exchange.
+// tlsTimeouts records to standard error when a call meets `net/http:
+// TLS handshake timeout` (tlstimeout.Recorder.Record) through the process's GitHub REST client
+// (countingTokens), its agent-secrets login client (secretsBrokerClient), or a cipherclient
+// HTTP client created after daemonBrokerClient installs RecordBrokerTLSTimeouts.
 // It writes the host, the phases of a fresh Go handshake and a curl handshake to it, this
 // process's CPU and the cgroup's, at most once a minute. Its curl starts through
 // procgroup.NoReaper: the daemon reaps no child it did not start. The Dispatch client records

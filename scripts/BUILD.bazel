@@ -28,6 +28,17 @@ tool_harness_test(
 )
 
 # keep
+tool_harness_test(
+    name = "engine_case_runner_test",
+    src = "e2e/engine-cases/test/runner.test.sh",
+    data = [
+        "e2e/engine-cases.sh",
+        "e2e/engine-cases/a2-mode-probe.sh",
+    ],
+    tools = ["jq"],
+)
+
+# keep
 with_tools_test(
     name = "nats_callout_sessions_test",
     size = "large",

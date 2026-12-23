@@ -37,7 +37,7 @@ func registerEngineContractCase(name string, run func(*testing.T)) {
 func TestEngineContract(t *testing.T) {
 	// Not parallel: fixtureenv.Live replaces the test process's environment.
 	if os.Getenv(rigGrantsEnv) == "" || os.Getenv(testenvoy.PinnedListenerEnv) == "" {
-		t.Skip("run scripts/e2e/engine-contract.sh to build the pinned Envoy listener and grants")
+		t.Skip("run scripts/e2e/engine-cases.sh --tier dispatch CASE to build the pinned Envoy listener and grants")
 	}
 	fixtureenv.Live(t)
 	for _, name := range slices.Sorted(maps.Keys(engineContractCases)) {
@@ -59,7 +59,7 @@ func startEngineContract(t *testing.T) *engineContractRig {
 	t.Helper()
 	log := os.Getenv(liveDaemonLogEnv)
 	if log == "" {
-		t.Fatalf("%s is unset; run scripts/e2e/engine-contract.sh", liveDaemonLogEnv)
+		t.Fatalf("%s is unset; run scripts/e2e/engine-cases.sh --tier dispatch CASE", liveDaemonLogEnv)
 	}
 	evidence := filepath.Dir(log)
 	grants := readRigGrants(t, os.Getenv(rigGrantsEnv))
@@ -136,7 +136,7 @@ func (r *engineContractRig) startTapAt(check bool, name string) *engineTapProces
 	t.Helper()
 	binary := os.Getenv(engineTapBinEnv)
 	if binary == "" {
-		t.Fatalf("%s is unset; run scripts/e2e/engine-contract.sh to prepare the tap", engineTapBinEnv)
+		t.Fatalf("%s is unset; run scripts/e2e/engine-cases.sh dispatch/CASE to prepare the tap", engineTapBinEnv)
 	}
 	path := filepath.Join(r.evidence, name)
 	args := []string{"-url", r.nats.url, "-seed-file", r.nats.engineMonitorSeedFile, "-output", path}
