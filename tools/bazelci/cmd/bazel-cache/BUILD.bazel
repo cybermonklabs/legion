@@ -17,7 +17,6 @@ go_test(
         "verdict_test.go",
     ],
     data = [
-        # Captured invocation artifacts, native Bazel outputs and Playwright reports.
         "//tools:bazelci_testdata",  # keep
     ],
     deadline = 900,  # keep

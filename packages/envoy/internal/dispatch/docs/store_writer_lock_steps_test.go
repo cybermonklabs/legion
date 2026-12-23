@@ -66,9 +66,7 @@ const storeStepWait = 30 * time.Second
 //     took that node first and then waited for the fence row would hold what the settlement
 //     waits for.
 //
-// The order they are held to is the one written on api/inbox_read.go's markInboxReadThreads, which
-// the code-rule analyzer lockorderdoc (internal/lint/lockorderdoc) reads, as api's
-// TestEveryApiStoreWriterTakesTheStoreLockOrder holds its writers to it: the owner lock first, a
+// The order is written on api/inbox_read.go's markInboxReadThreads: the owner lock first, a
 // node's row before the projection row naming it, the event before the tuples it causes, several
 // node rows in ascending (kind, id), and a writer under the revision fence taking the document's
 // document_block_versions row before any node, tuple or projection row it writes. Each path lists

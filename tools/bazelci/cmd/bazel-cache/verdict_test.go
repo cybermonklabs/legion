@@ -24,8 +24,6 @@ func nativeFixture(t *testing.T, shape string) []byte {
 	return data
 }
 
-// alterNative creates synthetic protocol edges from captured events. Returning false omits
-// an event. Unchanged fixture tests below use the captured bytes without this rewrite.
 func alterNative(t *testing.T, data []byte, edit func(map[string]any) bool) []byte {
 	t.Helper()
 	var out bytes.Buffer
@@ -51,7 +49,6 @@ func nativeID(e map[string]any, kind string) map[string]any {
 	return id
 }
 
-// nativeFailurePrefix cuts actual captured bytes during the event after the failed attempt.
 func nativeFailurePrefix(t *testing.T, data []byte) []byte {
 	t.Helper()
 	s, err := bep.Read(bytes.NewReader(data))
@@ -70,7 +67,6 @@ func TestNativeVerdictsPreserveFailuresAndMissingResults(t *testing.T) {
 	failure := nativeFixture(t, "failure")
 	sharded := nativeFixture(t, "sharded")
 	passLabel, failLabel := "//:pass_test", "//:fail_test"
-	// All mutations below are synthetic protocol edges, not additional captured invocations.
 	withoutTests := func(e map[string]any) bool {
 		return nativeID(e, "testResult") == nil && nativeID(e, "testSummary") == nil
 	}
@@ -85,14 +81,13 @@ func TestNativeVerdictsPreserveFailuresAndMissingResults(t *testing.T) {
 		})
 	}
 	type row struct {
-		name     string
-		data     []byte
-		labels   []string
-		outcome  string
-		complete bool
-		targets  map[string]string
-		reason   string
-		// configurations is how many configurations each target's verdict keeps apart, where set.
+		name           string
+		data           []byte
+		labels         []string
+		outcome        string
+		complete       bool
+		targets        map[string]string
+		reason         string
 		configurations int
 	}
 	rows := []row{
@@ -229,7 +224,6 @@ func TestNativeVerdictsPreserveFailuresAndMissingResults(t *testing.T) {
 		}), labels: []string{passLabel}, outcome: nativeIncomplete, reason: "missing announced TestResult run 1 shard 1 attempt 2"},
 	}
 	multiRun := alterNative(t, sharded, func(e map[string]any) bool {
-		// Synthetic two-run/unsharded equivalent of the captured two-shard invocation.
 		ids := []any{e["id"]}
 		if children, ok := e["children"].([]any); ok {
 			ids = append(ids, children...)
@@ -240,7 +234,6 @@ func TestNativeVerdictsPreserveFailuresAndMissingResults(t *testing.T) {
 			}
 		}
 		if nativeID(e, "testSummary") != nil {
-			// Bazel adds both runs' single attempts to the one shard's total: attempt_count 2.
 			p := e["testSummary"].(map[string]any)
 			p["runCount"], p["shardCount"], p["attemptCount"] = 2, 0, 2
 		}
@@ -256,9 +249,7 @@ func TestNativeVerdictsPreserveFailuresAndMissingResults(t *testing.T) {
 	for _, exit := range []int{124, 130, 137, 143} {
 		rows = append(rows, row{name: fmt.Sprintf("synthetic executed check exit %d is not outer timeout", exit), data: resultStatus("PASSED", exit), labels: []string{passLabel}, outcome: nativeFail, complete: true, reason: fmt.Sprintf("check action exited %d", exit)})
 	}
-	// Unknown status alone is incomplete, but a separate native nonzero check exit proves FAIL.
 	rows = append(rows, row{name: "synthetic unknown status with independent failed execution", data: resultStatus("NEW_STATUS", 143), labels: []string{passLabel}, outcome: nativeFail, reason: "check action exited 143"})
-	// Syntactically invalid suffixes must stop interpretation before later passing evidence.
 	prefix := nativeFailurePrefix(t, failure)
 	rows = append(rows, row{name: "failed prefix before invalid suffix and later pass", data: append(append(prefix, '\n'), cold...), labels: []string{failLabel, passLabel}, outcome: nativeFail, targets: map[string]string{failLabel: nativeFail, passLabel: nativeIncomplete}, reason: "BEP read:"})
 	for _, tc := range rows {
@@ -411,11 +402,10 @@ type nativeWant struct {
 }
 
 type nativeCase struct {
-	name   string
-	data   []byte
-	labels []string
-	want   nativeWant
-	// targets holds each requested target's verdict where it differs from want.
+	name    string
+	data    []byte
+	labels  []string
+	want    nativeWant
 	targets map[string]nativeWant
 	reason  string
 }
@@ -457,17 +447,12 @@ func TestNativeTestBuildFailureCompleteness(t *testing.T) {
 	t.Parallel()
 	const label = "//:fail_test"
 	failure := nativeFixture(t, "failure")
-	// Synthetic, from the captured failing test's events: the shape Bazel 8.9.0's
-	// test_test_fails_to_build asserts (src/test/shell/integration/build_event_stream_test.sh).
-	// A configured test target's completion fails, the build ends BUILD_FAILURE with
-	// lastMessage, and no test result or summary is posted or announced. edit makes a control.
 	failedBuild := func(edit func(map[string]any) bool) []byte {
 		return alterNative(t, failure, func(e map[string]any) bool {
 			if nativeID(e, "testResult") != nil || nativeID(e, "testSummary") != nil {
 				return false
 			}
 			if id := nativeID(e, "targetCompleted"); id != nil && id["label"] == label {
-				// Root-cause children are not test evidence; the failed event announces no test child.
 				delete(e, "children")
 				p := e["completed"].(map[string]any)
 				delete(p, "success")
@@ -558,11 +543,6 @@ func TestNativeTestBuildFailureCompleteness(t *testing.T) {
 
 type nativeAttempts struct{ run, shard, attempts int32 }
 
-// nativeAttemptShape is a test's runs and shards, the attempts of each run and shard that has
-// results, and the TestSummary counts Bazel 8.9 writes for them, worked out by hand:
-// total_run_count is every attempt, and attempt_count is each shard's attempts summed across
-// runs, the largest of those totals (TestResultAggregator.incrementalAnalyze,
-// TestSummary.getNumAttempts and asStreamProto).
 type nativeAttemptShape struct {
 	runs, shards            int32
 	cells                   []nativeAttempts
@@ -573,10 +553,6 @@ func nativeResultID(config any, label string, run, shard, attempt int32) map[str
 	return map[string]any{"testResult": map[string]any{"label": label, "configuration": config, "run": run, "shard": shard, "attempt": attempt}}
 }
 
-// nativeAttemptStream is synthetic: it rewrites the captured sharded test's events to shape. It
-// announces as Bazel 8.9 does: the target's completion announces the first attempt of every run
-// and shard (TargetCompleteEvent.getChildrenEvents), and a failed attempt announces its retry.
-// Each attempt before a run and shard's last fails; the last passes.
 func nativeAttemptStream(t *testing.T, shape nativeAttemptShape) []byte {
 	t.Helper()
 	const label = "//:sharded_test"
@@ -654,14 +630,12 @@ func TestNativeAttemptCountsAcrossRuns(t *testing.T) {
 	const label = "//:sharded_test"
 	twoRuns := nativeAttemptShape{runs: 2, shards: 1, cells: []nativeAttempts{{1, 1, 1}, {2, 1, 1}}, totalRuns: 2, attemptCount: 2}
 	runsAndShards := nativeAttemptShape{runs: 2, shards: 2, cells: []nativeAttempts{{1, 1, 1}, {1, 2, 1}, {2, 1, 1}, {2, 2, 1}}, totalRuns: 4, attemptCount: 2}
-	// Shard 1 holds 2+1 attempts and shard 2 holds 1+3, so attempt_count is 4 of 7.
 	retries := nativeAttemptShape{runs: 2, shards: 2, cells: []nativeAttempts{{1, 1, 2}, {1, 2, 1}, {2, 1, 1}, {2, 2, 3}}, totalRuns: 7, attemptCount: 4}
 	with := func(shape nativeAttemptShape, change func(*nativeAttemptShape)) nativeAttemptShape {
 		shape.cells = slices.Clone(shape.cells)
 		change(&shape)
 		return shape
 	}
-	// result rewrites, or with nil drops, the generated TestResult event of one run, shard and attempt.
 	result := func(shape nativeAttemptShape, run, shard, attempt float64, change func(id map[string]any)) []byte {
 		return alterNative(t, nativeAttemptStream(t, shape), func(e map[string]any) bool {
 			id := nativeID(e, "testResult")
@@ -698,8 +672,6 @@ func TestNativeAttemptCountsAcrossRuns(t *testing.T) {
 	})
 }
 
-// nativeCompileOnlyStream is synthetic: it rewrites a captured invocation as a build of a
-// go_test rule. Bazel reports a target completion but posts and announces no test execution.
 func nativeCompileOnlyStream(t *testing.T, success bool) []byte {
 	t.Helper()
 	return alterNative(t, nativeFixture(t, "cold"), func(e map[string]any) bool {
