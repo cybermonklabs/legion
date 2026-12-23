@@ -1463,30 +1463,32 @@ func TestConsumeTermsPoisonMessagesOnce(t *testing.T) {
 	assertNoAckPending(t, stream, dispatchConsumerName(spec.Project))
 }
 
-// A GitHub envelope with no payload, as an Envoy listener published every commit status on its
-// repository's comment topic (testdata/github/status-no-payload.json is such a message's stored
-// bytes, with this test's repository and ids of its own), is terminated without a give-up
-// record or log because no issue owns it. The GitHub durable still applies the next push.
-func TestConsumeTermsAGitHubEnvelopeWithNoPayloadAndAppliesTheNext(t *testing.T) {
+// A GitHub envelope with no payload does not prove either an owner or the absence of one.
+// Keep it unread without blocking the same consumer from applying the next push.
+func TestConsumeKeepsAnUnreadGitHubEnvelopeAndAppliesTheNext(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	createWrites(t, pool)
-	js, stream := testJetStream(t)
+	js, _ := testJetStream(t)
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)
 	stop := startConsume(t, js, spec, pool, writeHandler("push", nil))
 	defer stop()
 
-	publish(t, js, "notifications.github.sjawhar.legion.comment", capturedGitHubEnvelope(t, "status-no-payload.json"))
-	last := publish(t, js, "notifications.github.sjawhar.legion.push.branch.main", capturedGitHubEnvelope(t, "push-base.json"))
-	assertAcknowledgedThrough(t, stream, githubConsumerName(spec.Project), last)
+	first := publish(t, js, "notifications.github.sjawhar.legion.comment", capturedGitHubEnvelope(t, "status-no-payload.json"))
+	publish(t, js, "notifications.github.sjawhar.legion.push.branch.main", capturedGitHubEnvelope(t, "push-base.json"))
+	testwait.Eventually(t, "the first message stays unread and the next push applies", func() bool {
+		open, found := intakeRecordOf(t, pool, githubConsumerName(spec.Project), first.Sequence)
+		return found && !open.GivenUp() && open.FailureClass == record.IntakeOwnerUnread && writeCount(t, pool) == 1
+	})
 	if got := writeHandlers(t, pool); !slices.Equal(got, []string{"push"}) {
-		t.Fatalf("handler writes = %q, want the push after the poison applied", got)
+		t.Fatalf("handler writes = %q, want only the push after the unread message", got)
 	}
-	if strings.Contains(logs.String(), giveUpLine) || len(intakeRecords(t, pool)) != 0 {
-		t.Fatalf("the unowned malformed envelope left an intake record or give-up line:\n%s", logs)
+	open, found := intakeRecordOf(t, pool, githubConsumerName(spec.Project), first.Sequence)
+	if !found || open.GivenUp() || open.FailureClass != record.IntakeOwnerUnread ||
+		strings.Contains(logs.String(), giveUpLine) || len(readFailureRecipientNotices(t, pool)) != 0 {
+		t.Fatalf("malformed GitHub message record = %+v (found %t); want unread, not given up, with no notice:\n%s", open, found, logs)
 	}
-	assertNoAckPending(t, stream, githubConsumerName(spec.Project))
 }
 
 // One NATS stream carries every Dispatch project's issue events. A daemon acts only on its own

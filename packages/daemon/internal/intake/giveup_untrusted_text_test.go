@@ -20,9 +20,9 @@ import (
 // store keeps text; the owner's notice also shows the subject as the store keeps text, since a
 // JSONB row cannot hold a NUL. A Dispatch envelope whose event id holds a NUL names
 // no event Dispatch stores (dispatch-<n>), so it is dropped before any handler, with the line that
-// says so, acknowledged and recorded nowhere; a GitHub envelope's event id keeps the NUL to its
-// record.
-func TestAMessageWhoseSubjectOrEventIDIsNoStorableTextIsRecordedAndGivenUp(t *testing.T) {
+// says so, acknowledged and recorded nowhere. A GitHub envelope keeps the NUL in its
+// payload and stays unread, even after the usual failure bound.
+func TestIntakePreservesMessagesThatContainUnstorableText(t *testing.T) {
 	t.Parallel()
 	base := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	dispatch, github := dispatchConsumerName("CAPTURE"), githubConsumerName("CAPTURE")
@@ -101,6 +101,17 @@ func TestAMessageWhoseSubjectOrEventIDIsNoStorableTextIsRecordedAndGivenUp(t *te
 				clock.Advance(time.Hour)
 				delivery = first.deliveredAgain(21)
 				consumeDelivery(context.Background(), delivery, run, failingHandler(&calls))
+			}
+			if row.consumer == github {
+				acks, terms, naks := delivery.asked()
+				open, found := intakeRecordOf(t, pool, row.consumer, seq)
+				if acks != 0 || terms != 0 || len(naks) != 1 || !found || open.GivenUp() ||
+					open.FailureClass != record.IntakeOwnerUnread || open.Subject != row.subject ||
+					open.EventID != storetext.Text(row.eventID) || string(open.Payload) != string(row.data) ||
+					len(readFailureRecipientNotices(t, pool)) != 0 {
+					t.Fatalf("GitHub failure = %+v (found %t), %d acks, %d terms, naks %v; want the original payload kept unread with no notice", open, found, acks, terms, naks)
+				}
+				return
 			}
 			if acks, terms, naks := delivery.asked(); acks != 0 || terms != 1 || len(naks) != 0 {
 				t.Fatalf("the deciding delivery asked %d acks, %d terms and naks %v of JetStream, want the message terminated", acks, terms, naks)

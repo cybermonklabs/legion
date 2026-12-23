@@ -338,6 +338,19 @@ func (s *Postgres) NoteRedelivery(ctx context.Context, tx pgx.Tx, message Intake
 		now, delivered, streamCreatedArg(message))...)
 }
 
+// SetOpenIntakeFailureClass updates the ownership classification of the open failure being settled.
+func (s *Postgres) SetOpenIntakeFailureClass(ctx context.Context, tx pgx.Tx, project string, id int64, class string) error {
+	tag, err := tx.Exec(ctx, `update intake_failures set failure_class = nullif($3, '')
+		where project = $1 and id = $2 and given_up_at is null`, project, id, class)
+	if err != nil {
+		return fmt.Errorf("classify intake failure %d: %w", id, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("classify intake failure %d: no open failure", id)
+	}
+	return nil
+}
+
 // NoteFailure records that delivery delivered of message failed with lastError, a far side's
 // error text kept as storetext.FarSideError keeps it (the caller logs it whole): it inserts the
 // open failure at the message's first failed delivery, and sets the count, the delivery that

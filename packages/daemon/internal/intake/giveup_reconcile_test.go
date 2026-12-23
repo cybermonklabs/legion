@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // A message of the Dispatch consumer the intake gives up tells the daemon's issue reconcile the key
@@ -19,7 +20,7 @@ import (
 // reconcile reads that issue from Dispatch at once in place of the event given up: one whose
 // handling failed to the bound, one that does not decode, and one whose subject names the issue in
 // either form, read by the one reader the decoder reads a subject by (subjectforms.IssueEventKey).
-// A message of the GitHub consumer given up tells nothing: no issue's status, label or parent rides
+// An unread GitHub delivery tells nothing: no issue's status, label or parent rides
 // on it. A give-up whose transaction does not commit tells nothing either.
 func TestADispatchGiveUpTellsTheIssueReconcileItsIssueOnceItCommits(t *testing.T) {
 	t.Parallel()
@@ -55,8 +56,10 @@ func TestADispatchGiveUpTellsTheIssueReconcileItsIssueOnceItCommits(t *testing.T
 			}
 			delivery := newDelivery(t, row.consumer, row.subject, row.data, row.seq, now.Add(-time.Minute))
 			consumeDelivery(context.Background(), delivery, run, fails)
-			if f, ok := intakeRecordOf(t, pool, row.consumer, row.seq); ok != (row.told != nil) || (ok && !f.GivenUp()) {
-				t.Fatalf("the record of message %d = %+v (found %t), want a give-up only for a Dispatch issue", row.seq, f, ok)
+			f, ok := intakeRecordOf(t, pool, row.consumer, row.seq)
+			if !ok || (row.told == nil && (f.GivenUp() || f.FailureClass != record.IntakeOwnerUnread)) ||
+				(row.told != nil && !f.GivenUp()) {
+				t.Fatalf("the record of message %d = %+v (found %t); want an open unread GitHub failure or a give-up for a Dispatch issue", row.seq, f, ok)
 			}
 			mu.Lock()
 			defer mu.Unlock()

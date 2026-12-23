@@ -136,7 +136,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - Admission retries an eligible failed root architect once on the same claim and launch, with no new task.
   The outbox checks the root again after the pod wait check. The supervisor refuses a retry of a different or no longer failed launch.
   When admission cannot restore the architect, it logs the evidence once per stall arm and tree run after the action commits.
-  Intake checks ownership only when an event fails. It terminates an unowned event without retrying or recording it.
+  Intake checks ownership only when an event fails. It terminates an event without a retry or record only when ownership is known to be absent.
+  Unread GitHub ownership has one open failure and no notice. It remains retryable while the stream retains the event, even after the ordinary retry bound.
   When intake gives up on a recorded issue's event, it queues one notice to the claim or architect and retains the failure for `legion intake`.
 
 - A phase worker may declare a wait, only on its own current run, for one minute to 24 hours from when the daemon records it; the daemon checks the claim's own session and secret, and records nothing for an invalid text, time, session or run.

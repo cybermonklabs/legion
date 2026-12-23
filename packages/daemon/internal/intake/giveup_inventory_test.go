@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // inventoryEnvelope is one message of the inventory: the consumer that hears its subject, the
@@ -48,13 +49,13 @@ func githubEventEnvelope(t *testing.T, id string, fields map[string]any) []byte 
 	return envelopeJSON(t, "github-inventory-"+id, "github", string(payload))
 }
 
-// Each of the 25 fact types and one undecodable Dispatch delivery is terminated when the
-// handler fails at the bound or intake cannot decode the message. Owned events have a
-// committed give-up before termination. A base push and listener-ready report have no issue.
+// The inventory covers 25 fact types and one undecodable Dispatch delivery. Addressed events
+// that fail at the bound have a committed give-up before termination. The listener-ready
+// report needs no action. GitHub deliveries without a receipt stay open even at the bound.
 // The count checks this table, not decode.go; new fact types need an entry and an updated count.
 // Project and watched foreign-issue rank events have separate read-back tests (rank_readback_test.go)
 // and are not part of this inventory.
-func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
+func TestEveryFactTypeTheDecoderReturnsHasAFailureDisposition(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedFailureRecipientIssue(t, pool)
@@ -171,10 +172,18 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 			}
 			consumeDelivery(context.Background(), delivery, run, failing)
 			acks, terms, naks := delivery.asked()
+			if envelope.consumer == github {
+				open, found := intakeRecordOf(t, pool, github, seq)
+				if acks != 0 || terms != 0 || len(naks) != 1 || !found || open.GivenUp() ||
+					open.FailureClass != record.IntakeOwnerUnread || open.EndedDelivery != 1 {
+					t.Fatalf("GitHub settlement = %d acks, %d terms, naks %v; failure %+v (found %t); want one open unread failure", acks, terms, naks, open, found)
+				}
+				return
+			}
 			if terms != 1 || acks != 0 || len(naks) != 0 {
 				t.Fatalf("asked %d acks, %d terms and naks %v of JetStream, want the message terminated at the bound:\n%s", acks, terms, naks, logs)
 			}
-			owned := envelope.fact != "intake.BasePush" && envelope.fact != "intake.ListenerWake"
+			owned := envelope.fact != "intake.ListenerWake"
 			if readErr != nil || committed != owned {
 				t.Fatalf("termination saw a committed give-up: %t (%v), want %t for %s", committed, readErr, owned, name)
 			}

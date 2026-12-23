@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -138,6 +139,12 @@ func TestAHeldRecorderSurvivesAStoppedOrCrashedDelivery(t *testing.T) {
 			keepReviewRow(t, pool, message, "kept-review", now)
 			seedFailure(t, pool, message, 28, 28, now.Add(-3*time.Hour))
 			run := productionRun(t, pool, &lockedBuffer{}, clocktest.New(now))
+			run.spec.ReadGitHubFailureOwner = func(_ context.Context, sequence uint64, id string) (dispatchwire.IntakeOwner, error) {
+				if sequence != 100 || id != "held-opened" {
+					t.Fatalf("owner read = (%d, %q); want (100, held-opened)", sequence, id)
+				}
+				return dispatchwire.IntakeOwner{Kind: dispatchwire.IntakeOwnerIssue, Issue: "CAPTURE-208"}, nil
+			}
 			h := &holdDeliveryHandler{fail: true}
 			first := newDelivery(t, consumer, subject, data, 100, now).deliveredAgain(29)
 			firstCtx, cancelFirst := context.WithCancel(context.Background())
@@ -303,6 +310,12 @@ func TestAnUnownedRecorderWithAFailedKeptReviewReadIsTerminated(t *testing.T) {
 		StreamSeq: 5, StoredAt: now.Add(-time.Minute), Payload: data}, "unowned-kept-review", now)
 	logs := &lockedBuffer{}
 	run := productionRun(t, pool, logs, clocktest.New(now))
+	run.spec.ReadGitHubFailureOwner = func(_ context.Context, sequence uint64, id string) (dispatchwire.IntakeOwner, error) {
+		if sequence != 100 || id != "unowned-held-opened" {
+			t.Fatalf("owner read = (%d, %q); want (100, unowned-held-opened)", sequence, id)
+		}
+		return dispatchwire.IntakeOwner{Kind: dispatchwire.IntakeOwnerUnowned}, nil
+	}
 	delivery := newDelivery(t, consumer, subject, data, 100, now)
 	handler := &holdDeliveryHandler{fail: true}
 	consumeDelivery(context.Background(), delivery, run, handler)

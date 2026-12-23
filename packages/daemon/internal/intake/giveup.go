@@ -528,7 +528,7 @@ func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, 
 	if delivered-1 >= uint64(spec.GiveUpDeliveries) {
 		answer = r.readGitHubFailureOwner(ctx, failing, decoded)
 	}
-	var givenUp, givingUp bool
+	var givenUp, givingUp, retryUnread bool
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		failure, err := record.NewStore().NoteRedelivery(ctx, tx, failing, int(delivered), now)
 		if err != nil {
@@ -553,6 +553,19 @@ func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, 
 				if owner.canDrop(failing, decoded) {
 					return record.NewStore().ClearInterruptedIntakeFailure(ctx, tx, spec.Project, failure.ID)
 				}
+				class := ""
+				if owner.unread {
+					class = record.IntakeOwnerUnread
+					retryUnread = !retentionEnds(metadata.Timestamp, now.Add(nakDelay(delivered, spec)), r.maxAge, spec.RetentionMargin)
+				}
+				if class != failure.FailureClass {
+					if err := record.NewStore().SetOpenIntakeFailureClass(ctx, tx, spec.Project, failure.ID, class); err != nil {
+						return err
+					}
+				}
+				if retryUnread {
+					return nil
+				}
 				return r.giveUpOpen(ctx, tx, metadata, failure.ID, owner, record.GiveUpDidNotEnd, didNotEndError(delivered-1, failure.LastError), now)
 			}
 		}
@@ -564,6 +577,10 @@ func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, 
 	case givingUp && err != nil:
 		nakResolve(spec, message, delivered, decoded.EventID, nakOutcome("give up a message whose delivery did not end",
 			"nak the message whose give-up was not recorded", err))
+		return true, false
+	case retryUnread:
+		nakResolve(spec, message, delivered, decoded.EventID, nakOutcome("retry a crashed delivery whose ownership is unread",
+			"nak the crashed delivery whose ownership is unread", nil))
 		return true, false
 	case givingUp:
 		return true, termMessage(spec.Logger, message)
@@ -688,7 +705,7 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 		case failure.GivenUp():
 			givenUp = true
 			return nil
-		case !stopping && !heldBack && giveUpDue(delivered, failure.FirstFailedAt, now, spec):
+		case !owner.unread && !stopping && !heldBack && giveUpDue(delivered, failure.FirstFailedAt, now, spec):
 			reason = record.GiveUpBound
 		case retention:
 			reason = record.GiveUpRetention

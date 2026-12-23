@@ -2739,8 +2739,11 @@ delivery did not end`. A record write that fails after a failed handling writes 
 `intake: the give-up record of a delivery was not written; the delivery goes on without it`, then
 that handling's own line from the eleven above.
 
-From the first failure the daemon keeps the whole message in its database, with the error of the
-last failure.
+The daemon keeps the failed message and its last error. It drops a GitHub event without a
+record only when Dispatch's receipt for that delivery proves no issue owns it. When that answer
+is unread, the daemon keeps one `owner_unread` failure and sends no notice. It retries beyond
+the count and age bound, including after an interrupted delivery, while the stream can still
+deliver the event. A local pull-request record does not prove which issue owns the delivery.
 
 The daemon gives the message up, and stops taking it, for one of six reasons, which the record
 keeps:
@@ -2752,7 +2755,8 @@ keeps:
   crashed while it ran or because the record of its failure was not written, and the bound is
   reached. The next delivery gives the message up before its handler runs again.
 - **`retention`**: the stream would delete the message before its next delivery.
-- **`undecodable`**: the message does not decode. The daemon gives it up at its first delivery.
+- **`undecodable`**: a non-GitHub message does not decode. The daemon gives it up at its first
+  delivery. A malformed GitHub message has unread ownership and follows the unread retry path.
 - **`consumer moved past`**: the consumer moved past the message without delivering it again,
   because the consumer was made again past it or the stream deleted it. A sweep finds such a
   message within a few minutes. Its record keeps the error `the consumer moved past it without

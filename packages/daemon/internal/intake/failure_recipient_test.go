@@ -171,8 +171,10 @@ func TestAGitHubFailureRetriesUnreadOwnershipAndUsesTheIssueAnswer(t *testing.T)
 	if !found || given.ID != open.ID || !given.GivenUp() || given.FailureClass != "" {
 		t.Fatalf("failure once ownership is proved = %+v (found %t); want the same record superseded by known ownership", given, found)
 	}
-	if len(reads) != 3 || reads[0] != d.sent.Sequence || reads[1] != d.sent.Sequence || reads[2] != d.sent.Sequence {
-		t.Fatalf("ownership reads = %v; want exactly three reads of %d", reads, d.sent.Sequence)
+	// The last redelivery checks crash recovery before the handler records its failure.
+	if len(reads) != 4 || reads[0] != d.sent.Sequence || reads[1] != d.sent.Sequence ||
+		reads[2] != d.sent.Sequence || reads[3] != d.sent.Sequence {
+		t.Fatalf("ownership reads = %v; want four reads of %d", reads, d.sent.Sequence)
 	}
 	assertFailureRecipientNotice(t, pool, d, "architect", "", given.EventID)
 }
@@ -265,7 +267,7 @@ func TestAnUndecodableIssueEventReachesTheIssuesArchitect(t *testing.T) {
 	assertFailureRecipientNotice(t, pool, delivery, "architect", "", "")
 }
 
-func TestAnUndecodableReviewOfARecordedPullRequestReachesItsArchitect(t *testing.T) {
+func TestAnUndecodableReviewDoesNotGuessFromARecordedPullRequest(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	recordPullRequest(t, pool, failureRecipientIssue, 42)
@@ -277,15 +279,17 @@ func TestAnUndecodableReviewOfARecordedPullRequestReachesItsArchitect(t *testing
 	if got := d.apply(t, 1, handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
 		t.Error("the malformed review reached the handler")
 		return Result{}, errAlwaysFails
-	})); got != failureDeliveryTerm {
-		t.Fatalf("the broker reported %s for an undecodable review, want termination", got)
+	})); got != failureDeliveryNak {
+		t.Fatalf("the broker reported %s for an undecodable review, want NAK", got)
 	}
-	given, ok := intakeRecordOf(t, pool, d.consumerName, d.sent.Sequence)
-	if !ok || given.GiveUpReason != record.GiveUpUndecodable || string(given.Payload) != string(payload) ||
-		!strings.Contains(given.LastError, "review_id") {
-		t.Fatalf("give-up = %+v (found %t), want the original review with its decoding error", given, ok)
+	open, ok := intakeRecordOf(t, pool, d.consumerName, d.sent.Sequence)
+	if !ok || open.GivenUp() || open.EndedDelivery != 1 || open.FailureClass != record.IntakeOwnerUnread ||
+		string(open.Payload) != string(payload) || !strings.Contains(open.LastError, "review_id") {
+		t.Fatalf("failure = %+v (found %t), want the original review with its decoding error in an open unread row", open, ok)
 	}
-	assertFailureRecipientNotice(t, pool, d, "architect", "", "")
+	if notices := readFailureRecipientNotices(t, pool); len(notices) != 0 {
+		t.Fatalf("malformed GitHub review queued notices: %+v; want none", notices)
+	}
 }
 
 func TestAControllerReportRetriesOnlyIfItsRetainedPublicationMatches(t *testing.T) {
