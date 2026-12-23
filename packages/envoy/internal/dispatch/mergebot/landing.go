@@ -358,7 +358,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 	if stack {
 		return l.mergeStack(ctx, unit, id, mainAt, workflows)
 	}
-	commit, err := l.writes.SquashMerge(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, top.Number, top.Head, workflows)
+	commit, err := l.writes.SquashMerge(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, top.Number, top.Head, landMessage(l.s, top), workflows)
 	if err != nil {
 		return l.mergeFailed(ctx, unit, id, mainAt, err)
 	}
@@ -378,6 +378,10 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 	}
 	return true, commit, nil
 }
+
+// landMessage is the message of the squash commit that lands member m of s: none, so the
+// repository's squash setting writes it.
+func landMessage(Staging, Member) string { return "" }
 
 // sameTree is whether main at head may stand for the staging's base, mainAt, before the group's
 // first merge: head holds the same tree. A later merge needs main at mainAt itself.

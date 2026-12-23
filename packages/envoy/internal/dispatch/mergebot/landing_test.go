@@ -76,6 +76,8 @@ type landingGitHub struct {
 	failPrepare bool
 	// texts is the title and summary of the App's last merge-bot check run on each head.
 	texts map[string]string
+	// messages is the squash commit message each direct merge sent, in order.
+	messages []string
 }
 
 func (g *landingGitHub) PrepareMerge(ctx context.Context, _ string, workflows bool) (context.Context, error) {
@@ -274,11 +276,12 @@ func (g *landingGitHub) posts() []string {
 	return out
 }
 
-func (g *landingGitHub) SquashMerge(_ context.Context, _ string, number int, head string, workflows bool) (string, error) {
+func (g *landingGitHub) SquashMerge(_ context.Context, _ string, number int, head, message string, workflows bool) (string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.record("merge #%d %s", number, head)
 	g.workflows = append(g.workflows, workflows)
+	g.messages = append(g.messages, message)
 	p, ok := g.pulls[number]
 	switch {
 	case !ok || p.merged || p.closed:
@@ -476,6 +479,51 @@ func TestMergeBotLandsDirectEachMemberPinnedToItsTestedHead(t *testing.T) {
 	r.step(t)
 	if got := g.merges(); !slices.Equal(got, want) {
 		t.Fatalf("a landed staging merged again: %v", got)
+	}
+}
+
+// Each member's squash commit message is the trailer pair the hand train's land.py writes (its
+// line 1533), so a reader of main reads the bot's landings as it reads the train's: one
+// `Train-Run: <run>` line, the run of ci.yaml that passed the staging, then
+// `Train-Member: #<number> <head>`, the member at the head that run tested, with no newline after.
+// One of each: .github/scripts/main-bypass-check.sh, part 14, takes a squash that carries exactly
+// one Train-Run trailer and exactly one Train-Member trailer.
+func TestMergeBotLandsDirectWithTheTrainsTrailers(t *testing.T) {
+	r, g := newLandingRig(t)
+	pushes := r.first(t).Pushes
+	if len(pushes) == 0 || pushes[len(pushes)-1].Run == 0 {
+		t.Fatalf("control: the passed staging records no run of its last push: %+v", pushes)
+	}
+	run := pushes[len(pushes)-1].Run
+	r.step(t)
+	var want []string
+	for n := 1; n <= 4; n++ {
+		want = append(want, fmt.Sprintf("Train-Run: %d\nTrain-Member: #%d head-%d", run, n, n))
+	}
+	if !slices.Equal(g.messages, want) {
+		t.Fatalf("squash messages = %q, want %q", g.messages, want)
+	}
+}
+
+// A staging pushed more than once (a retry of flaky targets, a run again after a cancel) names the
+// run of its last push, whose result the staging ended on, and only that one: land.py writes one
+// line for each run it joins, but part 14 of main-bypass-check.sh takes exactly one. Its member is
+// named at the head the staging tested. With no run of its last push found, the message is empty:
+// the repository's squash setting writes it.
+func TestMergeBotLandMessageNamesTheLastRunAndTheTestedHead(t *testing.T) {
+	head := strings.Repeat("ab", 20)
+	member := mergebot.Member{Number: 12319, Head: head}
+	s := mergebot.Staging{Members: []mergebot.Member{member}, Pushes: []mergebot.StagingPush{
+		{N: 1, Reason: mergebot.PushFirst, Run: 51114548132},
+		{N: 2, Reason: mergebot.PushRetry, Run: 51114600000},
+	}}
+	want := "Train-Run: 51114600000\nTrain-Member: #12319 " + head
+	if got := mergebot.LandMessageForTest(s, member); got != want {
+		t.Fatalf("message = %q, want %q", got, want)
+	}
+	s.Pushes = append(s.Pushes, mergebot.StagingPush{N: 3, Reason: mergebot.PushRunsAgain})
+	if got := mergebot.LandMessageForTest(s, member); got != "" {
+		t.Fatalf("a last push with no run found gave %q, want no message", got)
 	}
 }
 
