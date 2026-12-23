@@ -85,6 +85,7 @@ import {
   parsedJson,
   passLineOf,
   passOf,
+  printedWithoutLinksTheOracleLacks,
   type ReadFailedWordsRule,
   type ReconcileEvidence,
   rateReadingMessage,
@@ -2415,6 +2416,13 @@ function answerDiff(
   );
 }
 
+function printedDiff(got: string, want: string, origins = githubOrigins()): string[] {
+  return textDiff(
+    normalizeText(printedWithoutLinksTheOracleLacks(got, want), origins).value,
+    normalizeText(want, origins).value
+  );
+}
+
 function equalityProblems(
   read: LoadedRead,
   want: LoadedRead,
@@ -2433,11 +2441,7 @@ function equalityProblems(
     lines.push(...diff.map((line) => `answer ${line}`));
   }
   if (read.record.form !== "v2") {
-    const origins = githubOrigins();
-    const diff = textDiff(
-      normalizeText(read.stdout, origins).value,
-      normalizeText(want.stdout, origins).value
-    );
+    const diff = printedDiff(read.stdout, want.stdout);
     if (diff.length > 0)
       problems.push(`the printed text differs from ${wantId}'s: ${diff.slice(0, 2).join("; ")}`);
     lines.push(...diff.map((line) => `text ${line}`));
@@ -3437,11 +3441,7 @@ function judge(
         ...boundProblems(read, {}, false).map((problem) => `read ${index + 1}: ${problem}`)
       );
       if (want !== undefined) {
-        const origins = githubOrigins();
-        const diff = textDiff(
-          normalizeText(read.stdout, origins).value,
-          normalizeText(want.stdout, origins).value
-        );
+        const diff = printedDiff(read.stdout, want.stdout);
         if (diff.length > 0) {
           problems.push(
             `read ${index + 1}: the printed text differs from ${j.to}'s: ${diff.slice(0, 2).join("; ")}`
@@ -3802,6 +3802,15 @@ function negativeControls(
     { checks: [{ ci: { conclusion: "success", job: "unit tests", url: runLink(7401) } }] },
     (value) => answerDiff(value, { checks: [{ ci: { conclusion: "success" } }] }),
     (problem) => problem.startsWith("$.checks[0].ci.job:")
+  );
+  const printedLink = (run: number) =>
+    `${JSON.stringify({ checks: [{ ci: { conclusion: "success", url: runLink(run) } }] }, null, 2)}\n`;
+  plant(
+    "a printed --json answer whose CI job link names another run where both prints carry one",
+    [],
+    printedLink(7402),
+    (value) => printedDiff(textOf(value), printedLink(7401)),
+    (problem) => problem.includes(runLink(7402))
   );
   const kept = loadCell("c7-base")?.credentials ?? [];
   const base: readonly CredentialRow[] = kept.some(

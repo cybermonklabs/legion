@@ -128,6 +128,27 @@ export function withoutLinksTheOracleLacks(got: JsonValue, want: JsonValue | und
   return out;
 }
 
+// The printed text of a --json read is its answer as JSON.stringify prints it with two spaces, so
+// it is compared without the links the printed answer it is held to lacks, as the answer is. Text
+// that is not that print of a JSON answer is returned as it is.
+export function printedWithoutLinksTheOracleLacks(got: string, want: string): string {
+  const parsed = (text: string): JsonValue | undefined => {
+    try {
+      return JSON.parse(text) as JsonValue;
+    } catch {
+      return undefined;
+    }
+  };
+  const answer = parsed(got);
+  const oracle = parsed(want);
+  if (answer === undefined || oracle === undefined) return got;
+  const printed = JSON.stringify(answer, null, 2);
+  if (printed !== got.trimEnd()) return got;
+  return (
+    JSON.stringify(withoutLinksTheOracleLacks(answer, oracle), null, 2) + got.slice(printed.length)
+  );
+}
+
 export function jsonDiff(got: JsonValue, want: JsonValue, limit = 20): string[] {
   const out: string[] = [];
   const short = (value: JsonValue | undefined) =>
