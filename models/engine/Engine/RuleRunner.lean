@@ -391,6 +391,13 @@ def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) 
     | .runtimeRefused id => ¬ s.protectedReady id
     | .beginRelease ep => rules.permitsReleaseBegin s ep t
     | .base (.engine (.enqueue key)) => NativeTiming.parentEnvelope s.fleet t key limits
+    | .base (.admission (.release id)) =>
+      if rules.admission = .dropsStoppedSlotRelease then
+        ¬ ∃ res row stop,
+          s.fleet.fleet.grants id = some res ∧ res ∈ s.fleet.fleet.occupied ∧
+          s.fleet.fleet.engine.world.dispatch.issues res.key.issue = some row ∧
+          row.stopped = some stop ∧ stop.stopped = res.key
+      else True
     | .finishRelease episode => s.native.releaseEnds episode = some ()
     | .base (.engine (.engine (.authorAsk id attempt))) =>
       ∃ ask, t.fleet.engine.world.agents.personAskIntents id = some ask ∧
