@@ -87,4 +87,34 @@ theorem recurringPreTicketCancellationDisposesWorker (r : Runner Original) (inpu
 
 #print axioms recurringPreTicketCancellationDisposesWorker
 
+private theorem readCarriedNudgeApplication {rules : Rules} {s t : RuleRunner.State} {p attempt owed}
+    (step : RuleRunner.Step rules s p (.applyCarriedWorkerNudge attempt owed) t) :
+    ∃ stamp, s.carriedWorkerNudgeEnabled attempt owed stamp ∧
+      (world t).daemon.nudged owed = some stamp := by
+  cases step
+  exact ⟨_, by assumption, by simp [RuleRunner.State.applyCarriedWorkerNudge, NativeTiming.mapDaemon, world, put]⟩
+
+/-- Daemon fairness applies the exact saved nudge when its actual installed
+successor keeps offering lawful service cuts. This observes the real daemon
+write, not the Dispatch cancellation or compare-and-set. -/
+theorem recurringCarriedWorkerNudgeIsApplied (r : Runner Original) (service : DaemonService r)
+    (n attempt owed : Nat)
+    (recurs : ∀ k ≥ n, ∃ m ≥ k, ∃ stamp,
+      (r.state m).carriedWorkerNudgeEnabled attempt owed stamp ∧
+      RuleRunner.NativeUrgency.permits (r.policy m) (r.state m) (.applyCarriedWorkerNudge attempt owed)) :
+    ∃ m ≥ n, ∃ stamp,
+      r.event m = .applyCarriedWorkerNudge attempt owed ∧
+      (r.state m).carriedWorkerNudgeEnabled attempt owed stamp ∧
+      (world (r.state (m+1))).daemon.nudged owed = some stamp := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, select⟩ := service
+  obtain ⟨m, later, _, chosen⟩ := select attempt owed n (by
+    intro k later
+    obtain ⟨j, before, stamp, allowed, urgent⟩ := recurs k later
+    exact ⟨j, before, _, _, rfl, .applyCarriedWorkerNudge _ attempt owed stamp allowed, urgent⟩)
+  have step := r.nativeStepAt m _ chosen (by intro action impossible; cases impossible)
+  obtain ⟨stamp, allowed, applied⟩ := readCarriedNudgeApplication step
+  exact ⟨m, later, stamp, chosen, allowed, applied⟩
+
+#print axioms recurringCarriedWorkerNudgeIsApplied
+
 end Engine.V7.Contracts.Proofs.R9ARecovery
