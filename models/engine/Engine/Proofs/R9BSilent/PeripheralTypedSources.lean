@@ -26,7 +26,10 @@ theorem exactRefusalDispositionAvailable (s : NativeDutyDrain.State) (f : TimedF
       ∀ record, NativeDutyDrain.CanRecord s f issue .a2 epoch (.refusal id) record → record.debt = debt := by
   refine ⟨?_, fun _ => recordMatchesFrozenSource frozen source⟩
   cases reply : f.refusalDecisions id with
-  | some d => exact ⟨_, .handled debt frozen (by rw [reply]; intro bad; cases bad)⟩
+  | some d =>
+    exact ⟨_, .handled debt frozen (show f.refusalDecisions id ≠ none from fun absent => by
+      rw [reply] at absent
+      cases absent)⟩
   | none =>
     have opened : NativeDuties.Open f debt.key (.refusal id) := by
       change (f.refusalDuties id).map _ = some debt at source
