@@ -4293,6 +4293,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                 }
               }
             }
+            if (admission?.closed) await waitForRelayAdmission(owner);
             if (!relayOpen(owner)) {
               frame.nak(closedRelayRefusal());
               return;

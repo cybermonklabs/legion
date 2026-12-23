@@ -1,12 +1,15 @@
 import { expect, test } from "bun:test";
 import { createConnection } from "node:net";
 import { join } from "node:path";
+import { legacyAgentSubject } from "@legion/contracts";
+import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { z } from "zod";
-import { bootConsumer, peer } from "../test/consumer-delivery-session";
+import { resolveSubagentTopicRelay, type SubagentTopicTarget } from "../src/envoy-session";
+import { bootConsumer, peer, SESSION } from "../test/consumer-delivery-session";
 import { settle, useExtensionHarness } from "../test/extension-harness";
 import { inRow, pushNatsStatus } from "../test/listener-stand-in";
 
@@ -128,6 +131,88 @@ test(
       await until("the retried card to be written", () => session.replies(inbox).includes("done"));
       expect(session.cards("peer message withdrawn")).toHaveLength(2);
     } finally {
+      restore();
+    }
+  })
+);
+
+test(
+  "a subagent that finishes starting while admission is closed waits for open",
+  inRow(async () => {
+    const restore = captureEnvironment(["AGENT_ADMISSION_SOCKET"]);
+    const directory = socketScratch();
+    const socket = join(directory, "s");
+    const parentFile = join(directory, "parent.jsonl");
+    const childID = "fixture_child";
+    const childFile = join(directory, "parent", "child.jsonl");
+    const resuming = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<(() => void) | undefined>();
+    const cards: string[] = [];
+    const target: SubagentTopicTarget = {
+      topics: new Map(),
+      open: () => true,
+      deliver: (frame) => {
+        cards.push(frame.data);
+      },
+    };
+    process.env.AGENT_ADMISSION_SOCKET = socket;
+    try {
+      const session = await bootConsumer("admission-subagent", {
+        pendingWork: () => ({ turnRunning: false, backgroundJobs: 0, earliestWakeup: null }),
+        directReplies: {
+          sessionFile: parentFile,
+          agents: {
+            list: () => [],
+            get: () => undefined,
+            ensureLive: async (id, options) => {
+              expect(id).toBe(childID);
+              expect(options.parentSessionFile).toBe(parentFile);
+              resuming.resolve();
+              const attach = await release.promise;
+              attach?.();
+              return { id };
+            },
+            prompt: async () => {
+              throw new Error("the host should not prompt the subagent to attach its relay");
+            },
+          },
+        },
+      });
+      const roster = testAgentRoster();
+      const ref = {
+        id: childID,
+        kind: "sub" as const,
+        history: { rootSessionId: SESSION },
+        session: { sessionManager: { getSessionId: () => childID } },
+        sessionFile: childFile,
+      };
+      const index = roster.push(ref) - 1;
+      const relay = resolveSubagentTopicRelay(childFile, childID);
+      if (relay === undefined) throw new Error("the child has no parent relay");
+      const address = await relay.directAddress(target, childID);
+      if (address === undefined || address === SESSION) {
+        throw new Error("the child has no direct address");
+      }
+      const parked = { ...ref, session: null, status: "parked" };
+      roster.splice(index, 1, parked);
+      await relay.detachDirect(target, childID);
+
+      const message = peer("parked-child");
+      const inbox = session.relay(9, message, { subject: legacyAgentSubject(address) });
+      await settled("the child to start resuming", resuming.promise);
+      expect((await request(socket, "close")).turn_running).toBe(true);
+      release.resolve(() => relay.attachDirect(target, childID));
+      await settle();
+      expect(cards).toEqual([]);
+      expect(session.replies(inbox)).not.toContain("done");
+
+      await request(socket, "open");
+      await until("the child's delivery acknowledgement", () =>
+        session.replies(inbox).includes("done")
+      );
+      expect(cards).toEqual([message]);
+    } finally {
+      release.resolve(undefined);
       restore();
     }
   })

@@ -140,6 +140,10 @@ export async function bootConsumer(
       readonly backgroundJobs: number;
       readonly earliestWakeup: string | null;
     };
+    readonly directReplies?: {
+      readonly sessionFile: string;
+      readonly agents: NonNullable<PiApi["agents"]>;
+    };
     /** The listener's clock, sent as every reply's `Date`; replies carry none without it. */
     readonly listenerClock?: () => number;
     /**
@@ -225,6 +229,7 @@ export async function bootConsumer(
         machine_id: "test",
         dir: body.dir,
         topics: body.topics,
+        ...(options.directReplies === undefined ? {} : { subagent_direct: true }),
         delivery: consumerDelivery(SESSION, {
           streamID: STREAM,
           gap: options.gap === true && registrations.length === 1,
@@ -296,6 +301,7 @@ export async function bootConsumer(
   // supplies, and the cast is that same narrowing.
   await envoyExtension({
     ...fixture.pi,
+    ...(options.directReplies === undefined ? {} : { agents: options.directReplies.agents }),
     sendMessage: (message: SentCard, sendOptions: unknown) => {
       if (options.refuseCard?.(message) === true) throw new Error("the host refused the card");
       fixture.pi.sendMessage(message, sendOptions);
@@ -318,6 +324,9 @@ export async function bootConsumer(
     sessionManager: {
       ...base.sessionManager,
       getBranch: () => [...prior, ...fixture.entries, ...written],
+      ...(options.directReplies === undefined
+        ? {}
+        : { getSessionFile: () => options.directReplies?.sessionFile }),
       getEntries: () => [...prior, ...fixture.entries, ...written],
       ...(options.hostSessionID !== undefined && { getSessionId: options.hostSessionID }),
     },
