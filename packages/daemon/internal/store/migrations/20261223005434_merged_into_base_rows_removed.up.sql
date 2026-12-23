@@ -45,7 +45,7 @@ delete from outbox where kind = 'stacked_carry_read';
 
 update outbox
 set payload = jsonb_set(payload, '{progress}',
-        (payload->'progress' - 'state' - 'failures' - 'cause' - 'retryAt') ||
+        ((payload->'progress') - array['state', 'failures', 'cause', 'retryAt']) ||
         jsonb_build_object('candidates', (
             select jsonb_agg(case when (item->'answer') @> '{"merged":true,"names":false}'::jsonb
                 then item - 'answer' else item end order by ord)
