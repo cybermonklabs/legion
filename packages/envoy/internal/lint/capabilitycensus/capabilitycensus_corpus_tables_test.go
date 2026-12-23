@@ -130,9 +130,10 @@ var (
 // and its reader that copies into a writer; writesHandedResultOnly the writeshanded tree's:
 // frameResultOnly, and the base64 encoder, the byte order and the reader of bytes its rows hand
 // values of the module; and writesRequestResultOnly, writesSliceResultOnly, writesKeptResultOnly
-// and writesBoxedResultOnly the writesrequest, writesslice, writeskept and writesboxed trees':
-// frameResultOnly, and the dump of a request, the gob encoder, the buffered writer and the gob
-// encoder and the buffer it writes into that their rows hand values of the module.
+// and writesBoxedResultOnly the writesrequest, writesslice, writeskept (and writesmethodexpr) and
+// writesboxed trees': frameResultOnly, and the dump of a request, the gob encoder, the buffered
+// writer and the gob encoder and the buffer it writes into that their rows hand values of the
+// module.
 var (
 	writesResultOnly = func() map[string]string {
 		held := maps.Clone(frameResultOnly)
@@ -494,6 +495,12 @@ var corpusTables = map[string]corpusTable{
 		statusAnswerers: frameStatusAnswerers,
 		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      writesBoxedResultOnly,
+		mappings:        []corpusMapping{frameNoRows},
+	},
+	"writesmethodexpr": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      writesKeptResultOnly,
 		mappings:        []corpusMapping{frameNoRows},
 	},
 	"unread": {
