@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -89,16 +90,62 @@ func (m *projectMove) deliverRoleMessage(t *testing.T) {
 	}
 }
 
+// makeMoveDeliveryDue advances the stored schedule, not the effect. The daemon still has
+// to acquire the row and deliver it. Do not interfere with a row it is already running.
+func (m *projectMove) makeMoveDeliveryDue(t *testing.T, kind record.OutboxKind, field, text string) {
+	t.Helper()
+	if _, err := m.rig.pool.Exec(t.Context(), `update outbox set next_at = now()
+		where issue = $1 and kind = $2 and payload->>($3::text) = $4
+		and lease_token = '' and next_at > now()`, m.clean.key, string(kind), field, text); err != nil {
+		t.Fatalf("make %s of %s due: %v", kind, m.clean.key, err)
+	}
+}
+
+// Hold the role name until the daemon has actually deferred the row, then wait for
+// the real listener to report the restored holder before releasing the row's backoff.
+func (m *projectMove) releaseRoleMessage(t *testing.T) {
+	t.Helper()
+	r := m.rig
+	idleRigEventually(t, "the role message waiting for the clean pod's role to be held again", func() bool {
+		rows := r.outboxRowsOf(m.clean.key, record.OutboxKindRoleMessage)
+		if len(rows) != 1 {
+			t.Fatalf("the outbox holds %d role messages before the role is held, want the one it must defer", len(rows))
+		}
+		if strings.Contains(rows[0].lastError, "to hold its role again after the start") {
+			return true
+		}
+		m.makeMoveDeliveryDue(t, record.OutboxKindRoleMessage, "body", moveRoleMessageBody)
+		return false
+	})
+	r.agents.setPlan(m.clean.key, string(m.clean.role), idleRigPlan{TakeTurn: true})
+	m.awaitMovedRole(t, r.token(m.clean))
+}
+
+func (m *projectMove) awaitMovedRole(t *testing.T, token claim.Token) {
+	t.Helper()
+	r := m.rig
+	session := r.api.claim(token).Session
+	listener := notify.New(r.listener.url, "")
+	idleRigEventually(t, "the clean pod's restarted session to take its role", func() bool {
+		holder, _, err := listener.RoleHolder(t.Context(), string(token))
+		return err == nil && holder != "" && holder == session
+	})
+}
+
 func (m *projectMove) checkDelivery(t *testing.T, rd *moveRelease) {
 	t.Helper()
 	r := m.rig
-	role := string(claim.RoleArchitect)
-	// The release put the notice's row back unrun every releaseHoldSpacing (outbox.holdForRelease),
-	// so its first run after the boot comes up to that long after the daemon stopped, and while
-	// its architect is still coming back the row waits on its backoff, whose steps climb to 64
-	// seconds (fault.Backoff). The wait sets no span of its own (idleRigWaiting), so it waits
-	// both out.
+	architect := m.clean
+	architect.role = claim.RoleArchitect
+	token := r.token(architect)
+	m.awaitMovedRole(t, token)
+	// This role gets no boot task. Once the listener reports its live holder,
+	// move that role's first-turn clock without putting it into a turn.
+	m.noticeReady.Store(&token)
+	defer m.noticeReady.Store(nil)
+	role := string(architect.role)
 	idleRigEventually(t, "the delivery reaching "+m.clean.name+"'s architect", func() bool {
+		m.makeMoveDeliveryDue(t, record.OutboxKindNotice, "reason", moveDeliveryText)
 		return idleRigCount(r.agents.messages(m.clean.key, role), moveDeliveryText) > 0
 	})
 	seen := r.agents.role(m.clean.key, role)
@@ -124,10 +171,9 @@ func (m *projectMove) checkRoleMessage(t *testing.T, rd *moveRelease) {
 	t.Helper()
 	r := m.rig
 	role := string(m.clean.role)
-	// The row waits on its backoff while its claim comes back, whose steps climb to 64 seconds
-	// (fault.Backoff), so its last run comes up to that long after the claims run again. The
-	// wait sets no span of its own (idleRigWaiting), so it waits that out.
+	// The session holds its role now; make its delayed row eligible for the normal sweep.
 	idleRigEventually(t, "the role message's row leaving the outbox", func() bool {
+		m.makeMoveDeliveryDue(t, record.OutboxKindRoleMessage, "body", moveRoleMessageBody)
 		return len(r.outboxRowsOf(m.clean.key, record.OutboxKindRoleMessage)) == 0
 	})
 	// Each line roleMessage logs as it ends a row undelivered (outbox.go's roleMessage).
