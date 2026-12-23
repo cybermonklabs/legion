@@ -437,9 +437,10 @@ news_base() {
 # The other seams the copied files call belong to another package (phase, workflow, api, testpg,
 # Envoy's githubtest) or to a type of the base's own tests (the shim), which no file of package
 # daemon can add to, so where TREE lacks one, control_adapt rewrites the copied files' use of it:
-# for the first five below it writes a function of the control's own and points their calls at
-# it, and for the rest it points them at what the base holds in its place or drops what the base
-# does not take. Each is read from TREE's own source:
+# for each below that names a .go.txt file it writes a function of the control's own from that
+# file and points their calls at it, and for each that names no file it points them at what the
+# base holds in its place or drops what the base does not take. Each is read from TREE's own
+# source:
 #   - phase.Verifying: approved-version-news-control-verifying.go.txt names the phase
 #     versionNewsVerifying, which no issue of the base's daemon ever stands in;
 #   - workflow.Engine's PromotedScope and its six-argument StartPromotedWorker:

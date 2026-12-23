@@ -147,28 +147,6 @@ func (m roleProfileMessages) ompTaskCatalog() (string, error) {
 	return foldSpace(task.Description + " " + strings.ReplaceAll(string(task.InputSchema), `\n`, " ")), nil
 }
 
-// withoutCanonicalAgents refuses both an agent ID and a source-derived description.
-// The expected catalog is the unchanged checkout's, not the removed installation's.
-func (m roleProfileMessages) withoutCanonicalAgents(agents []roleProfileAgent) error {
-	catalog, err := m.ompTaskCatalog()
-	if err != nil {
-		return err
-	}
-	if len(agents) == 0 {
-		return fmt.Errorf("the unchanged checkout supplied no expected canonical agents")
-	}
-	var retained []string
-	for _, agent := range agents {
-		if agent.namedIn(catalog) || agent.describes() != "" && strings.Contains(catalog, agent.describes()) {
-			retained = append(retained, agent.name)
-		}
-	}
-	if len(retained) > 0 {
-		return fmt.Errorf("the task tool still offers canonical agents %v", retained)
-	}
-	return nil
-}
-
 // userText excludes assistant tool arguments and tool results. A persona in either of those
 // is not a subagent's received assignment. Date/cwd reminders do not affect this content search.
 func (m roleProfileMessages) userText() string {

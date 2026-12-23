@@ -1,14 +1,12 @@
+//go:build e2e
+
 package daemon
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"net"
 	"sync/atomic"
-	"testing"
 )
 
 // bootSidecarDialer changes only the TCP destination. The request URL, TLS name and headers
@@ -35,19 +33,4 @@ func (d *bootSidecarDialer) DialContext(ctx context.Context, network, address st
 	n := d.next.Add(1) - 1
 	index := int(n % int64(len(d.sidecars)))
 	return d.diagnostics.dialSidecar(ctx, network, d.sidecars[index], index, n+1)
-}
-
-func bootReadDiagnostics(t *testing.T, output []byte) []bootDiagnostic {
-	t.Helper()
-	var events []bootDiagnostic
-	decoder := json.NewDecoder(bytes.NewReader(output))
-	for {
-		var event bootDiagnostic
-		if err := decoder.Decode(&event); err == io.EOF {
-			return events
-		} else if err != nil {
-			t.Fatal(err)
-		}
-		events = append(events, event)
-	}
 }

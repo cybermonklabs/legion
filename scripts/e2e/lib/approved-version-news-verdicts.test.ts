@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import {
   temporaryDirectories,
   temporaryDirectory,
@@ -24,6 +24,7 @@ import {
   nameMissingHelpers,
   scriptAssignments,
   scriptFunctions,
+  writeTree,
 } from "./script-functions";
 
 // The verdict checks read output in the driver's format. A run that never reaches its assertion
@@ -420,14 +421,6 @@ const headSeams: Record<string, string> = {
   "packages/daemon/internal/workflow/workflowtest/core.go": "package workflowtest\n",
   "packages/daemon/internal/testpg/testpg.go": "package testpg\n\nfunc OpenStore() {}\n",
 };
-
-/** Writes FILES, each a path under TREE and its text, into TREE. */
-function writeTree(tree: string, files: Record<string, string>) {
-  for (const [path, text] of Object.entries(files)) {
-    mkdirSync(join(tree, dirname(path)), { recursive: true });
-    writeFileSync(join(tree, path), text);
-  }
-}
 
 /** Runs control_compat, with control_adapt beside it, over the scratch base tree TREE, and answers
  * the tree, the run's output and its exit. */

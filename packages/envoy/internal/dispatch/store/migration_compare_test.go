@@ -36,10 +36,6 @@ func schemaDump(t *testing.T, databaseURL string) string {
 	return dump
 }
 
-// schemaDiffLines is how many lines of a schema diff a failure prints before it counts the rest
-// (dbcompare.SchemaDiffLines).
-const schemaDiffLines = dbcompare.SchemaDiffLines
-
 // schemaDiff is dbcompare.SchemaDiff of before and after.
 func schemaDiff(before, after string) string {
 	return dbcompare.SchemaDiff(before, after)

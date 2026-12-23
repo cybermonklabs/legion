@@ -77,16 +77,6 @@ func (a bootDiagnosticIntegrity) complete() bool {
 		a.Unwritten == 0 && a.FlushedLines == a.KeptLines && a.FlushedBytes == a.KeptBytes
 }
 
-// bootDiagnosticCallKey carries locally generated metadata for every outgoing call. Unlike the
-// proxy's mutable request-ID holder, these values stay with a dial after its request has returned.
-type bootDiagnosticCallKey struct{}
-
-type bootDiagnosticCall struct {
-	requestID       int64
-	caller, process string
-	returned        *atomic.Bool
-}
-
 // bootNetOperation is one net.OpError's operation and network, each kept only when it is one of
 // the standard library's own words; a net.OpError's addresses are never read.
 type bootNetOperation struct {
@@ -257,99 +247,11 @@ func (d *bootDiagnostics) finish(producersQuiesced bool) bootDiagnosticIntegrity
 	return d.integrity
 }
 
-// admitDial counts a dial callback unless cancelOrphanDials has closed admission. An admitted
-// callback calls endDial once, after its final capture.
-func (d *bootDiagnostics) admitDial() bool {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.canceling {
-		return false
-	}
-	d.activeDials++
-	return true
-}
-
-func (d *bootDiagnostics) endDial() {
-	d.mu.Lock()
-	d.activeDials--
-	d.connectionChangedLocked()
-	d.mu.Unlock()
-}
-
-func (d *bootDiagnostics) connectionChangedLocked() {
-	if d.connectionChanged != nil {
-		close(d.connectionChanged)
-		d.connectionChanged = nil
-	}
-}
-
 func bootDiagnosticLabel(value string, allowed ...string) string {
 	if slices.Contains(allowed, value) {
 		return value
 	}
 	return "unknown"
-}
-
-// bootTCPPort reads only the numeric TCP port; zero or an unavailable port is not a measurement.
-func bootTCPPort(address net.Addr) int {
-	if tcp, ok := address.(*net.TCPAddr); ok && tcp != nil && tcp.Port > 0 && tcp.Port <= 65535 {
-		return tcp.Port
-	}
-	return 0
-}
-
-// dialSidecar runs only within an admitted bootSidecarDialer.DialContext callback. It preserves
-// Transport's nil-hook fallback: an unconfigured net.Dialer, not http.DefaultTransport's defaults.
-// Its TCP connection stays counted through Close, including TLS handshakes and connections
-// Transport opens after their request has already returned.
-func (d *bootDiagnostics) dialSidecar(ctx context.Context, network, address string, sidecar int, connectionID int64) (net.Conn, error) {
-	call, _ := ctx.Value(bootDiagnosticCallKey{}).(bootDiagnosticCall)
-	start := time.Now()
-	connection, err := d.dialer.DialContext(ctx, network, address)
-	seconds := time.Since(start).Seconds()
-	late := call.returned != nil && call.returned.Load()
-	d.mu.Lock()
-	intentional := d.canceling && errors.Is(err, context.Canceled)
-	if late {
-		d.integrity.LateDials++
-	}
-	if err == nil {
-		d.openConns++
-	}
-	d.mu.Unlock()
-	event := bootDiagnostic{Component: "transport", Operation: "dial", Side: bootTCPDialSide(err),
-		Direction: "caller-to-sidecar", RequestID: call.requestID, Caller: call.caller, Process: call.process,
-		Sidecar: &sidecar, ConnectionID: connectionID, ConnectSeconds: &seconds, Late: late,
-		Intentional: intentional, CleanupRequested: intentional}
-	if err != nil {
-		if intentional {
-			event.Side = "harness"
-		}
-		d.record(event, err)
-		return connection, err
-	}
-	event.Operation, event.Side = "dial-connected", "unknown"
-	event.LocalTCPPort, event.RemoteTCPPort = bootTCPPort(connection.LocalAddr()), bootTCPPort(connection.RemoteAddr())
-	d.record(event, nil)
-	return &bootDiagnosticConn{Conn: connection, diagnostics: d}, nil
-}
-
-type bootDiagnosticConn struct {
-	net.Conn
-	diagnostics *bootDiagnostics
-	once        sync.Once
-	err         error
-}
-
-func (c *bootDiagnosticConn) Close() error {
-	c.once.Do(func() {
-		c.err = c.Conn.Close()
-		c.diagnostics.mu.Lock()
-		c.diagnostics.openConns--
-		c.diagnostics.connectionChangedLocked()
-		c.diagnostics.mu.Unlock()
-	})
-	return c.err
 }
 
 func bootDiagnosticProcessState(state *os.ProcessState) *bootErrorFacts {
@@ -462,18 +364,6 @@ func bootDescribeError(err error) bootErrorFacts {
 		facts.Class = "errno"
 	}
 	return facts
-}
-
-func bootTCPDialSide(err error) string {
-	switch {
-	case errors.Is(err, syscall.ECONNREFUSED), errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.ECONNABORTED):
-		return "sidecar"
-	case errors.Is(err, syscall.EMFILE), errors.Is(err, syscall.ENFILE),
-		errors.Is(err, syscall.ENOBUFS), errors.Is(err, syscall.ENOMEM), errors.Is(err, syscall.EADDRNOTAVAIL):
-		return "harness"
-	default:
-		return "unknown"
-	}
 }
 
 // An arm label the recorder does not know is written as "unknown", so a label that carries a

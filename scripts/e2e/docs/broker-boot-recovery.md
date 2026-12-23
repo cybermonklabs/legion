@@ -49,7 +49,6 @@ gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=br
 One run by hand takes `--case restart|replace|all|upgrade|stall|cancel`, with `--legion-under-test <dir>`, `--nginx-cpu <cores>` and `--nginx-workers <n|auto>` beside it.
 `--legion-under-test` names the checkout whose daemon code the run drives, by default the script's own.
 Another checkout, such as a worktree of the base commit, is copied from its `HEAD` commit into scratch, with the script's driver beside its daemon packages.
-In a copied tree with no `packages/envoy/logtest`, the base's or another checkout's, the driver keeps its process output in that tree's own `syncBuffer` of package daemon in place of `logtest.Buffer`, the one change the script makes to the driver's source, and it names each file it changed; a tree that defines no `syncBuffer` either fails the run at that step.
 `--nginx-cpu` and `--nginx-workers` default to the candidate's `0.2` and `1`.
 `--unpaced` beside `--case all` selects the current-source causal fault; it cannot select another daemon checkout.
 To run either matched arm by hand, pass `--nginx-cpu 0.1 --nginx-workers 1` explicitly, adding `--unpaced` for the fault arm.
@@ -58,7 +57,7 @@ The script takes no production value: every identity, key and address is a fixtu
 
 ## The two sides
 
-Every arm uses the same driver source, fixture, failure targets and three external binaries.
+Every arm uses the same driver source, fixture, failure targets and three external binaries, except that in a base whose tree has no `packages/envoy/logtest` the driver keeps its process output in that tree's own `syncBuffer` (see the base's tree below).
 The original `candidate-all` positive and any already-fixed base use sidecars at `--cpus 0.2` with one worker.
 The matched `candidate-paced-all` and `unpaced-all` arms both use `--cpus 0.1` with one worker, so only registration pacing differs in production.
 They use the same broker-client manifest, candidate adapter, workload and timeline, and keep separate evidence directories.
@@ -69,6 +68,7 @@ A run whose binaries are not the ones built is a harness failure.
 
 The base's tree is a `git archive` of the actual merge base.
 The script copies the checkout's driver files into it, including the Docker owner/reaper (`broker_boot_recovery_docker_test.go`).
+In a copied tree with no `packages/envoy/logtest`, the base's or another checkout's (`--legion-under-test`), the driver keeps its process output in that tree's own `syncBuffer` of package daemon in place of `logtest.Buffer`, the one change the script makes to the driver's source, and it names each file it changed; a tree that defines no `syncBuffer` either fails the run at that step.
 A base with `supervise.BindingWrite` takes the same adapter as the candidate, `broker_boot_recovery_adapter_live_test.go`.
 That adapter calls the arm's own production `supervise.BindingWrite`, sets `Binding`, `Now` and `Taken` as `Machine.ensureRegistered` does, and forwards to the arm's own `brokerRegistrar` and `cipher.Client`.
 A real pre-fix base instead takes `scripts/e2e/lib/broker-boot-recovery-base.go.txt`, which calls its older registrar without those fields and classifies every first write as in-call.
@@ -375,9 +375,9 @@ A connect-stage failure versus a TLS-stage failure is not per-call proof of a li
 
 Diagnostic evidence does not change behavioral conditions, thresholds or `requests.csv` rows.
 Loss, incomplete persistence or failed producer shutdown instead fails the separate `transport-evidence` harness guard.
-The recorder and the direct dialer's origin check, with their regressions, have no build tag (`broker_boot_recovery_diagnostics_test.go`, `broker_boot_recovery_origin_test.go`), so they also compile in ordinary daemon tests.
+The recorder, with its regressions, has no build tag (`broker_boot_recovery_diagnostics_test.go`), so it also compiles in ordinary daemon tests.
 `TestBootDiagnosticsPreservesArmLabels` checks that an unrecognized arm label is sanitized as `unknown`.
-The kernel reader (`broker_boot_recovery_kernel_test.go`), the Docker owner/reaper (`broker_boot_recovery_docker_test.go`) and the parts of the recorder and the origin guard that only the driver calls carry `//go:build e2e`, as the driver does.
+The kernel reader (`broker_boot_recovery_kernel_test.go`), the Docker owner/reaper (`broker_boot_recovery_docker_test.go`), the direct dialer with its origin check (`broker_boot_recovery_origin_test.go`) and the parts of the recorder that only the driver calls carry `//go:build e2e`, as the driver does.
 
 ### Attributing Dispatch's 503s
 

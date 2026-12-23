@@ -1,4 +1,11 @@
-import { accessSync, constants, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import {
+  accessSync,
+  constants,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import {
@@ -114,6 +121,13 @@ export function expectNoMissingHelpers(...outputs: string[]): void {
 /** `text` as one single-quoted shell word: each `'` in it is closed, escaped and reopened. */
 export function shellQuote(text: string): string {
   return `'${text.replaceAll("'", "'\\''")}'`;
+}
+
+export function writeTree(tree: string, files: Record<string, string>): void {
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(join(tree, dirname(path)), { recursive: true });
+    writeFileSync(join(tree, path), text);
+  }
 }
 
 // The characters lib/github-apps.sh (app_token_dir_ok), lib/install-key-file-model-route.sh and
