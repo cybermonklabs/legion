@@ -1,6 +1,3 @@
-// Package awssdk is how the broker loads the AWS SDK's configuration: with the broker's own logger,
-// for each part of the broker that calls AWS - the AWS secret store, the RDS IAM sign-in of its
-// database.
 package awssdk
 
 import (

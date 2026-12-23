@@ -1,8 +1,3 @@
-// Package secretstore is the one seam between the broker and the store that holds the agent
-// secrets: Store, the interface the policy lists and describes them through and a grant's value
-// is read through, and Backend, a store's entry in the registry (secretstore/backends), which
-// cipherd opens its store from. Each store is one package under this one (aws, gcp, memory), and
-// secretstoretest holds the contract each of them runs.
 package secretstore
 
 import (

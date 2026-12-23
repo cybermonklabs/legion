@@ -76,8 +76,6 @@ func CompareRun(held, incoming CheckRun) Order {
 		case held.StartedAt.After(incoming.StartedAt):
 			return Older
 		case incoming.Status > held.Status:
-			// Two statuses before the start, which GitHub's source does not order: the text
-			// does, so either arrival gives one state.
 			return Newer
 		default:
 			return Older
@@ -106,9 +104,6 @@ func CompareRun(held, incoming CheckRun) Order {
 	}
 }
 
-// settledByRead is a completed read answer at read against held, a differing or unresolved
-// completed state: Newer where the record took held at or before the read's boundary, else
-// Unresolved, since held came after the read began.
 func settledByRead(held CheckRun, read ReadPoint) Order {
 	if atOrBefore(held.Epoch, held.Seq, read) {
 		return Newer
@@ -116,22 +111,15 @@ func settledByRead(held CheckRun, read ReadPoint) Order {
 	return Unresolved
 }
 
-// atOrBefore reports whether the position (epoch, seq) is at or before read's boundary. Positions
-// compare as (epoch, sequence) pairs, epoch first (CheckRun.Epoch), so a sequence of a stream
-// created again is after every sequence of the stream before it.
 func atOrBefore(epoch int64, seq uint64, read ReadPoint) bool {
 	return epoch < read.BoundaryEpoch || epoch == read.BoundaryEpoch && seq <= read.Boundary
 }
 
-// sameObservation reports whether a and b are one observation of a run: the same status,
-// conclusion and times. A time a held run does not know matches any.
 func sameObservation(a, b CheckRun) bool {
 	return a.Status == b.Status && a.Conclusion == b.Conclusion &&
 		sameTime(a.StartedAt, b.StartedAt, a.Held, b.Held) && sameTime(a.CompletedAt, b.CompletedAt, a.Held, b.Held)
 }
 
-// sameTime reports whether at and bt are one time, or one of them is a time a held run does not
-// know (zero).
 func sameTime(at, bt time.Time, aHeld, bHeld bool) bool {
 	return at.Equal(bt) || aHeld && at.IsZero() || bHeld && bt.IsZero()
 }
@@ -178,7 +166,6 @@ func RevisionNewer(held, incoming Revision) bool {
 	return held.Head() == incoming.Head() && incoming.Seq > held.Seq
 }
 
-// byNumber is incoming's order against held by number: the higher is the newer.
 func byNumber[N int | int64](held, incoming N) Order {
 	switch {
 	case incoming > held:

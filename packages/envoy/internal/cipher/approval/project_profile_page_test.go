@@ -1,4 +1,3 @@
-// The approval page describes an account-wide GitHub profile and its requested target.
 package approval_test
 
 import (

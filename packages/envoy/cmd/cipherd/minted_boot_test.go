@@ -1,8 +1,3 @@
-// minted_boot_test.go drives the REAL compiled broker's start check of the dpop blocks
-// (config.ProxyMintedRules), each a capability the broker mints and holds: every broker with an
-// airlock port serves every minted grant of the database it shares, so every broker holds every
-// dpop block to the private destination's one host, whatever it grants itself. The helpers are
-// main_test.go's.
 package main
 
 import (

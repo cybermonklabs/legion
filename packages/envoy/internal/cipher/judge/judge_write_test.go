@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/judge/judge_write_test.go
-// On the judge's write path: what a run logs and writes when its approval or its refusal does not
-// answer — the broker stopping under it, a COMMIT whose answer was lost after it applied, one that
-// did not apply, and one where whether it applied could not be read.
 package judge
 
 import (

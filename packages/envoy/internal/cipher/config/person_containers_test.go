@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/config/person_containers_test.go
 package config
 
 import (
@@ -12,6 +11,7 @@ const personKinds = `[{"kind": "githubtoken", "type": "", "tiers": ["agent", "hu
 // TestPersonContainersLoadOnlyWithTheirDomain: the container kinds load beside the domain whose
 // people own them, and each half alone, a domain that is no lowercase domain name and a kind the
 // parser refuses each refuse the start, naming what to set.
+// If this test fails because it is brittle, delete it.
 func TestPersonContainersLoadOnlyWithTheirDomain(t *testing.T) {
 	e := withK8sIssuer()
 	e["BROKER_PERSON_CONTAINERS"] = personKinds

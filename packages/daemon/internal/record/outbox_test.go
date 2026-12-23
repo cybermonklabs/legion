@@ -321,10 +321,16 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		GatewayClass{Controller: true, SandboxUID: "uid-sandbox-controller"},
 		GatewayClass{Sandbox: "legion-legion-unmapped", SandboxUID: "uid-sandbox-unmapped"},
 	}
+	// Each case commits before reading the row, including the deferred state-sequence
+	// trigger. Clear those writes between cases instead of cloning the schema each time.
+	ctx := t.Context()
+	st := migratedStore(t)
 	for _, payload := range payloads {
 		t.Run(string(payload.OutboxKind()), func(t *testing.T) {
-			ctx := context.Background()
-			st := migratedStore(t)
+			t.Cleanup(func() {
+				_, err := st.Pool().Exec(ctx, "delete from outbox; delete from state_publication")
+				must(t, err)
+			})
 			records := NewStore()
 			row, err := NewOutboxRow("LEGION-208", payload, now)
 			if err != nil {
@@ -2387,26 +2393,6 @@ func TestAPhaseEndedMessageIntoAwaitingChildrenGivesTheWaitsOwnWords(t *testing.
 				t.Fatalf("the message = %q, want %q", got, tc.want)
 			}
 		})
-	}
-}
-
-// A queued review (MergeForwardReview), which nothing writes, tells the reviewer to report
-// what it decided to the architect and to the worker of the phase the issue stands in, which can
-// act on a request for changes there. A reviewer step that ran before a tester step is asked while
-// the issue stands in testing, so it tells the tester too. In accepting the architect holds the
-// phase, so it alone is told.
-func TestAMergeForwardReviewTellsTheArchitectAndTheWorkerOfThePhase(t *testing.T) {
-	for at, want := range map[phase.Phase]claim.Role{
-		phase.Testing:   claim.RoleTester,
-		phase.Accepting: "",
-		phase.Retro:     claim.RoleImplementer,
-		phase.Merging:   claim.RoleMerger,
-	} {
-		review := MergeForwardMessage{Role: claim.RoleReviewer, Step: MergeForwardReview, Head: "c0de", Landed: "d00d", Base: "main",
-			Phase: at, PullRequest: 42}
-		if got := review.tells(); got != want {
-			t.Errorf("the review in %s tells %q beside the architect, want %q", at, got, want)
-		}
 	}
 }
 

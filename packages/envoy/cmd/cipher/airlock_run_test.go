@@ -1,11 +1,3 @@
-// packages/envoy/cmd/cipher/airlock_run_test.go
-//
-// The run form's names before the request: each word before -- is NAME or NAME=VARIABLE, a
-// dotted name reads its kind from the broker that serves the run (GET /v1/settings), and every
-// form the client cannot carry out exits 2 before any POST /v1/requests. Each row runs the built
-// agent-secrets against the stand-in Cipher below, which answers with what real brokers answered
-// (testdata/broker-answers). Nothing here holds a credential: a placeholder stands for one, and
-// every capture is sanitized, so these tests print what they compare.
 package main
 
 import (

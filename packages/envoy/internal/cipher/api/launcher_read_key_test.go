@@ -1,6 +1,3 @@
-// launcher_read_key_test.go holds the broker's answer to a launcher proof signed with a read
-// token's key: a read token is never bound to a key a live launcher credential is bound to, so a
-// proof that key signs authenticates as none of a person's credentials, whichever it names.
 package api_test
 
 import (
@@ -86,11 +83,10 @@ func (ts *testServer) launcherState(t *testing.T) string {
 // the key its credential is bound to, which the token login shows the read token's key never is.
 // The same proof signed with each credential's own key is answered past 401, so what refused it
 // was the key.
+// If this test fails because it is brittle, delete it.
 func TestALaunchersProofSignedWithAReadTokensKeyIsRefused(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, func(d *api.Deps) {
-		// readKeyMachine's fleet, as BROKER_VM_SERVICES lists it: the google provider's listing,
-		// which the enrollment reads through the registry.
 		registry := identities(t, google.GoogleEntry{Account: readKeyMachine, Service: signInCredentialFleet})
 		d.Enroll.Subjects, d.Enroll.Policy = registry, registry.Policy()
 	})

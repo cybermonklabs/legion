@@ -1,11 +1,3 @@
-// Package secretstest is the stand-in of the cluster's Kubernetes API that the azure-login
-// minter's TokenRequest mint reaches, shared by the tests that start it: internal/cipher/secrets's,
-// which drive the minter against it, and cmd/cipherd's, which point the minter newRequestMachine
-// builds at it through the local stack's settings. It is an ordinary package rather than a _test.go
-// file because Go cannot share test-only code across packages, and only tests import it.
-//
-// It does not import internal/cipher/secrets: a caller reaches the stand-in from what it exposes
-// (Address, Host, Port, TokenFile and CAFile), as a pod or a broker of the local stack does.
 package secretstest
 
 import (

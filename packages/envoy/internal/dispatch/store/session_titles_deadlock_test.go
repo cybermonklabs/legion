@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// beginTitlesWrite opens a transaction on a connection of store's pool, rolled back when the test
-// ends unless it has committed, and answers it with its backend's pid.
 func beginTitlesWrite(t *testing.T, store *Store, what string) (pgx.Tx, int32) {
 	t.Helper()
 	ctx := context.Background()
@@ -29,9 +27,6 @@ func beginTitlesWrite(t *testing.T, store *Store, what string) (pgx.Tx, int32) {
 	return tx, pid
 }
 
-// waitsForALock reports whether backend pid, connected to the test's own database, waits for a
-// lock. The read names that database because the package's tests run beside each other on one
-// server.
 func waitsForALock(t *testing.T, store *Store, pid int32) bool {
 	t.Helper()
 	var waits bool
@@ -44,26 +39,9 @@ func waitsForALock(t *testing.T, store *Store, pid int32) bool {
 	return waits
 }
 
-// Two writes of one session that take their locks in opposite orders both commit. The first adds
-// a titled event and then locks the row of another issue; the second holds that row and then adds
-// a titled event; both transactions are open at once, and the first waits for the row while the
-// second commits. The trigger on events (migration 20261117100015) upserts the session's row of
-// session_titles at the commit, after every lock the transaction's statements took, so neither
-// write holds the title row while it waits for another lock. An immediate trigger would take the
-// title row at the insert: the first write would hold it while it waited for the issue's row, the
-// second would hold the issue's row while it waited for the title row, and Postgres would refuse
-// one of them with `deadlock detected`. Two parallel writes of one agent are ordinary. The two
-// events are on two issues: an event's insert writes its own issue's row of issue_last_event
-// through the triggers of migration 20261203094525, as the broker's append does, so two writes of
-// one issue serialize on that row whatever their lock order, and the session's title row is the
-// only row both writes here take. The stored title is the one the read of events answers: the
-// second write's, whose event is the later.
 func TestTwoTitledWritesOfOneSessionInOppositeLockOrdersBothCommit(t *testing.T) {
 	t.Parallel()
 	store := migratedTitlesStore(t)
-	// The writes lock an issue their events are not on: an event's insert takes its own issue's
-	// row FOR KEY SHARE through the foreign key, which the second write's FOR UPDATE would wait on.
-	// The first write's event is on titlesIssue and the second's on secondEventIssue.
 	const lockedIssue, secondEventIssue = "TITLES-2", "TITLES-3"
 	if _, err := store.Pool.Exec(context.Background(), `
 		insert into issues (key, project_key, number, title, created_by, rank)
@@ -76,8 +54,6 @@ func TestTwoTitledWritesOfOneSessionInOppositeLockOrdersBothCommit(t *testing.T)
 	firstAt := time.Date(2026, 9, 1, 9, 0, 0, 0, time.UTC)
 	first, firstPid := beginTitlesWrite(t, store, "the first write")
 	second, secondPid := beginTitlesWrite(t, store, "the second write")
-	// Every statement below runs on a context cancelled when the test ends, and every goroutine
-	// has returned before the cleanups above roll the two transactions back.
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	var running sync.WaitGroup
 	t.Cleanup(func() {
@@ -102,8 +78,6 @@ func TestTwoTitledWritesOfOneSessionInOppositeLockOrdersBothCommit(t *testing.T)
 	if err := lockIssue(second); err != nil {
 		t.Fatalf("the second write's lock of %s: %v", lockedIssue, err)
 	}
-	// Each result channel has one slot and its goroutine sends once, so a result stays in it,
-	// and len shows it, until the test takes it.
 	inserted := make(chan error, 1)
 	running.Go(func() { inserted <- insertEvent(second, secondEventIssue, 1, "Second write", firstAt.Add(time.Minute)) })
 	testwait.Until(t, "the second write's event to be stored or its backend to wait for a lock", func() (string, bool) {
