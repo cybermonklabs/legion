@@ -875,11 +875,12 @@ export interface RecordTurnState extends TurnState {
    *  that proves its write keeps no second. */
   takeAnswered(key: string): void
   /** Saves the record of the reserved attempt `key` as `handed`, with the person's wait start
-   *  `since` where the caller has it (`AttemptRecord.since`), the digest of its Send's words
-   *  `words` where only they tie a row to it (`AttemptRecord.wordsDigest`), the Envoy event id
-   *  `eventId` of the frame that hands it over where the frame carries one (`AttemptRecord.eventId`),
-   *  and its write open (`AttemptRecord.wrote`), before its hand-over. A save that fails rejects and
-   *  leaves the record reserved. */
+   *  `since` where the caller has it and the record keeps none yet (`AttemptRecord.since`): a Send
+   *  offered again after a refusal keeps its bound from its first wait start. With it the digest of
+   *  its Send's words `words` where only they tie a row to it (`AttemptRecord.wordsDigest`), the
+   *  Envoy event id `eventId` of the frame that hands it over where the frame carries one
+   *  (`AttemptRecord.eventId`), and its write open (`AttemptRecord.wrote`), before its hand-over. A
+   *  save that fails rejects and leaves the record reserved. */
   handOver(key: string, since?: number, words?: string, eventId?: string): Promise<void>
   /** Saves the record of the handed attempt `key` as reserved again, its links dropped and its open
    *  write refused, keeping the person's wait start: its write was refused and wrote nothing, so no
@@ -889,6 +890,10 @@ export interface RecordTurnState extends TurnState {
    *  may have written (`AttemptRecord.wrote` `failed`): the record stays handed. Kept in memory
    *  where the save fails, and any later save carries it. */
   writeFailed(key: string): Promise<void>
+  /** Saves that the write of the handed attempt `key` ended with no answer of its host
+   *  (`AttemptRecord.wrote` `unknown`), unless a write already answered with a failure: the record
+   *  stays handed. Kept in memory where the save fails, and any later save carries it. */
+  writeUnanswered(key: string): Promise<void>
   /** Saves the record of the handed attempt `key` as `prompt-taken`, before its frame's
    *  acknowledgement: the mod took the Send as a prompt. A save that fails rejects and keeps the
    *  state in memory, which a redelivered frame saves again; a record already `prompt-taken` is
@@ -2941,7 +2946,7 @@ function recordTurnState(
           ...record,
           state: "handed",
           wrote: record.wrote === "unknown" || record.wrote === "failed" ? record.wrote : "open",
-          ...(since === undefined ? {} : { since }),
+          ...(since === undefined || record.since !== undefined ? {} : { since }),
           ...(words === undefined ? {} : { wordsDigest: words }),
           ...(eventId === undefined ? {} : { eventId }),
         }
@@ -2964,6 +2969,12 @@ function recordTurnState(
       const record = records.get(key)
       if (record?.state !== "handed") return settled
       setRecord(key, { ...record, wrote: "failed" })
+      return write()
+    },
+    writeUnanswered(key) {
+      const record = records.get(key)
+      if (record?.state !== "handed" || record.wrote === "failed") return settled
+      setRecord(key, { ...record, wrote: "unknown" })
       return write()
     },
     promptTaken(key) {

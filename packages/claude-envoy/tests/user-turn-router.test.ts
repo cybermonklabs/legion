@@ -1978,14 +1978,15 @@ test("in a terminal session, a group of Sends of the same words with a late Send
   }
 })
 
-// A late Send counts in its words group for as long as it is late, past its own bound too: the mod
-// answers the first Send's write late, and takes the second, of the same words, as a prompt, 25 s
-// after the first's wait began; a row of the words came while both wrote. The late Send's bound
-// passes before the second Send's own wait ends, and the row, which may be the late Send's, still
-// goes to no Send then, nor at the group's end; the second Send gets its cannot-tell reply at its
-// own bound, and no receipt. Control: a late Send that leaves its group at its bound
-// (`late-leaves-at-bound`).
-test("in a terminal session, a row held for a group with a late Send goes to no Send once that Send's bound passed while another Send of the words still waits", async () => {
+// A late Send counts in its words group only until its cannot-tell reply is saved: the mod answers
+// the first Send's write late, and takes the second, of the same words, as a prompt, 25 s after
+// the first's wait began; a row of the words came while both wrote, so it can be either's and goes
+// to no Send while both count. At the late Send's bound its cannot-tell reply posts and it leaves
+// the group; one Send and one row are left, and the second Send's write began before the row came,
+// so the next pass gives the row to the second Send, with one write receipt, and that Send gets no
+// cannot-tell reply at its own bound. Control: a late Send that stays counted in its group after
+// its cannot-tell reply, until the group's end (`late-counted-until-group-end`).
+test("in a terminal session, a row held for a group with a late Send goes to the other Send of the words, whose write began before it, once the late Send's cannot-tell reply posted at its bound", async () => {
   const clock = { at: 1_000_000 }
   const late = lateAnswer()
   const second = pendingAnswer()
@@ -2001,17 +2002,59 @@ test("in a terminal session, a row held for a group with a late Send goes to no 
     await expect(sendingFirst).rejects.toThrow(ModRequestUnansweredError)
     second.settle({ as: "prompt" })
     expect(await sendingSecond).toBe(true)
+    await live.session.recover()
+    await live.session.router.idle()
+    expect(live.session.state.messageOf("row-first")).toBeUndefined()
+    expect(live.receipts).toEqual([])
     clock.at = 1_000_000 + UNKNOWN_SEND_BOUND_MS + 1
+    await live.session.recover()
+    await live.session.router.idle()
+    expect(cannotTellOn(live, MESSAGE)).toBe(1)
+    await live.session.recover()
+    await live.session.router.idle()
+    expect(live.session.state.messageOf("row-first")).toBe(SAME_WORDS_SECOND)
+    expect(live.receipts).toEqual([SAME_WORDS_SECOND])
+    clock.at = 1_000_000 + 25_000 + UNKNOWN_SEND_BOUND_MS
+    await live.session.recover()
+    await live.session.router.idle()
+    expect(cannotTellOn(live, SAME_WORDS_SECOND)).toBe(0)
+    expect(cannotTellOn(live, MESSAGE)).toBe(1)
+    expect(live.receipts).toEqual([SAME_WORDS_SECOND])
+  } finally {
+    await live.session.close()
+  }
+})
+
+// The same group, where the row came while the first Send alone wrote, before the second Send's
+// write began: at the late Send's bound its cannot-tell reply posts and it leaves the group, and
+// the one row left came before the second Send's write, so it goes to no Send. The second Send
+// gets its cannot-tell reply at its own bound, and no write receipt. Control: a lone Send that
+// takes a held row whatever came first, its write or the row (`lone-takes-earlier-row`).
+test("in a terminal session, a row held for a group with a late Send goes to no Send once the late Send's cannot-tell reply posted, where the other Send's write began after the row came, and that Send gets its cannot-tell reply at its bound", async () => {
+  const clock = { at: 1_000_000 }
+  const late = lateAnswer()
+  const second = pendingAnswer()
+  const live = await sameWordsSession([late.answer, second.answer], { now: () => clock.at })
+  try {
+    const sendingFirst = live.send(MESSAGE)
+    await waitFor(async () => live.mod.madeOf("session.message").length === 1, "the first write")
+    await rowOfTheWords(live, "row-first")
+    clock.at += 25_000
+    const sendingSecond = live.send(SAME_WORDS_SECOND)
+    await waitFor(async () => live.mod.madeOf("session.message").length === 2, "the second write")
+    late.late()
+    await expect(sendingFirst).rejects.toThrow(ModRequestUnansweredError)
+    second.settle({ as: "prompt" })
+    expect(await sendingSecond).toBe(true)
+    clock.at = 1_000_000 + UNKNOWN_SEND_BOUND_MS + 1
+    await live.session.recover()
+    await live.session.router.idle()
+    expect(cannotTellOn(live, MESSAGE)).toBe(1)
     await live.session.recover()
     await live.session.router.idle()
     expect(live.session.state.messageOf("row-first")).toBeUndefined()
     expect(live.receipts).toEqual([])
     expect(cannotTellOn(live, SAME_WORDS_SECOND)).toBe(0)
-    clock.at = 1_000_000 + 25_000 + ROW_SYNC_WAIT_MS
-    await live.session.recover()
-    await live.session.router.idle()
-    expect(cannotTellOn(live, SAME_WORDS_SECOND)).toBe(0)
-    expect(live.session.state.messageOf("row-first")).toBeUndefined()
     clock.at = 1_000_000 + 25_000 + UNKNOWN_SEND_BOUND_MS
     await live.session.recover()
     await live.session.router.idle()
@@ -3441,26 +3484,18 @@ const unansweredLine = (): never => {
 // connections each ended before the bridge answered: each line may have run, so the record is
 // saved as one whose write ended unanswered, and before the Send's bound its frame gives the
 // bridge the line again. Past the bound its frame gives the bridge nothing, and the Send gets its
-// cannot-tell reply once, as a Stop's unknown mark gets it. That reply is not final beside this
-// bridge: after a restart, before any live row, the restore's read of the transcript finds the
-// line's own row, and its write receipt posts once. Control: a frame that hands the Send over
-// after its bound as before it (`hands-over-after-bound`).
-test("in a Legion pane whose bridge writes under the attempt's own id, a Send whose lines the bridge left unanswered is handed over no more past its bound and gets its cannot-tell reply, and after a restart the read of its own row posts one write receipt", async () => {
+// cannot-tell reply once, as a Stop's unknown mark gets it. Control: a frame that hands the Send
+// over after its bound as before it (`hands-over-after-bound`).
+test("in a Legion pane whose bridge writes under the attempt's own id, a Send whose lines the bridge left unanswered is handed over no more past its bound, and gets its cannot-tell reply once", async () => {
   const key = `${MESSAGE}#1`
   let clock = 1_000_000
-  const directory = turnDirectory()
   const lines: unknown[] = []
-  const receipts: string[] = []
-  const confirmed = async (id: string): Promise<void> => {
-    receipts.push(id)
-  }
   const live = await harness({
     link: fakeMod({}).link,
-    directory,
-    dispatch: pendingReceiptDispatch(confirmed),
+    dispatch: pendingReceiptDispatch(),
     inbox: async (line) => {
       lines.push(line)
-      return unansweredLine()
+      return lines.length <= 2 ? unansweredLine() : "taken"
     },
     inboxRows: "attempt",
     now: () => clock,
@@ -3478,8 +3513,48 @@ test("in a Legion pane whose bridge writes under the attempt's own id, a Send wh
     await expect(live.router.route(frame(personSends("ship it")))).rejects.toThrow()
     await live.recover()
     expect(cannotTellReplies(live)).toBe(1)
+    await live.recover()
+    expect(cannotTellReplies(live)).toBe(1)
     expect(lines).toHaveLength(2)
-    expect(receipts).toEqual([])
+  } finally {
+    await live.close()
+  }
+})
+
+// The same Send, whose frame past its bound gave the bridge nothing, and whose process then ends
+// before a recovery pass posts its cannot-tell reply. Beside this bridge that answer is not final:
+// the restarted process's read of the transcript, before any live row, finds the line's own row,
+// and its write receipt posts once, with no cannot-tell reply. Control: a frame that hands the
+// Send over after its bound as before it (`hands-over-after-bound`).
+test("in a Legion pane whose bridge writes under the attempt's own id, a Send whose lines the bridge left unanswered gets one write receipt and no cannot-tell reply after a restart past its bound whose read finds its own row", async () => {
+  let clock = 1_000_000
+  const directory = turnDirectory()
+  const lines: unknown[] = []
+  const receipts: string[] = []
+  const confirmed = async (id: string): Promise<void> => {
+    receipts.push(id)
+  }
+  const live = await harness({
+    link: fakeMod({}).link,
+    directory,
+    dispatch: pendingReceiptDispatch(confirmed),
+    inbox: async (line) => {
+      lines.push(line)
+      return lines.length <= 2 ? unansweredLine() : "taken"
+    },
+    inboxRows: "attempt",
+    now: () => clock,
+  })
+  try {
+    for (const _offer of [1, 2]) {
+      await expect(live.router.route(frame(personSends("ship it")))).rejects.toThrow(
+        InboxUnansweredError,
+      )
+      clock += 10_000
+    }
+    clock = 1_000_000 + UNKNOWN_SEND_BOUND_MS
+    await expect(live.router.route(frame(personSends("ship it")))).rejects.toThrow()
+    expect(lines).toHaveLength(2)
   } finally {
     await live.close()
   }
@@ -3490,7 +3565,7 @@ test("in a Legion pane whose bridge writes under the attempt's own id, a Send wh
     dispatch: pendingReceiptDispatch(confirmed),
     inbox: async (line) => {
       lines.push(line)
-      return new Promise(() => undefined)
+      return "taken"
     },
     inboxRows: "attempt",
     nativeRows: new Set([MESSAGE_ATTEMPT_1_ROW]),
@@ -3512,8 +3587,9 @@ test("in a Legion pane whose bridge writes under the attempt's own id, a Send wh
 // record goes back to reserved, and then the connection of its next line ends before the bridge
 // answered. The person's wait start and the write that may have run survive the refusal and a
 // restart, so past the bound from that first start the restarted process gives the bridge nothing
-// and the Send gets its cannot-tell reply once. Control: a frame that hands the Send over after its
-// bound as before it (`hands-over-after-bound`).
+// and the Send gets its cannot-tell reply once. Controls: a frame that hands the Send over after its
+// bound as before it (`hands-over-after-bound`); a hand-over that saves each offer's own wait start
+// (`bound-moves-with-offer`).
 test("in a Legion pane whose bridge writes under the attempt's own id, a Send the bridge refused and then left unanswered keeps its wait start and its unanswered write across a restart, and past its bound gets its cannot-tell reply and no line", async () => {
   const key = `${MESSAGE}#1`
   let clock = 1_000_000
@@ -3561,7 +3637,7 @@ test("in a Legion pane whose bridge writes under the attempt's own id, a Send th
     dispatch: pendingReceiptDispatch(),
     inbox: async (line) => {
       lines.push(line)
-      return new Promise(() => undefined)
+      return "taken"
     },
     inboxRows: "attempt",
     nativeRows: new Set<string>(),
@@ -3628,7 +3704,7 @@ test("in a Legion pane whose bridge writes under the attempt's own id, a Send wh
     dispatch: pendingReceiptDispatch(),
     inbox: async (line) => {
       lines.push(line)
-      return new Promise(() => undefined)
+      return "taken"
     },
     inboxRows: "attempt",
     nativeRows: new Set<string>(),
