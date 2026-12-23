@@ -1,7 +1,6 @@
 package leakguard
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -10,11 +9,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The tests of how the guard reads a child's two streams: gh's REST read of a visibility
@@ -311,51 +308,20 @@ func TestATransportFailureUnderGhDebugFallsBackAsWithoutIt(t *testing.T) {
 
 // A gh REST read that the guard's own bound (ghReadContext) stops before GitHub sent a status
 // line is a transport failure that names the stop and what gh said on standard error before it,
-// so a person who reads the failure reads what gh said. The bound is a stand-in deadline
-// (Guard.ghReadDeadline, testwait.StandInDeadline) that the test passes once the stand-in gh has
-// written its line and the mark after it, so the stop comes after the line however late a loaded
-// machine starts gh, within the caller's minute.
+// so a person who reads the failure reads what gh said. The bound is held (readWhole): the test
+// checks it is the guard's whole ghReadBound under the caller's minute, and passes it once the
+// stand-in gh has written its line and the mark after it, so the stop comes after the line however
+// late a loaded machine starts gh.
 func TestAGhReadStoppedByItsBoundNamesWhatGhSaid(t *testing.T) {
 	t.Parallel()
 	const line = "invented: the TLS handshake with api.github.com has not finished"
 	written := filepath.Join(t.TempDir(), "written")
 	rig := newTransportRig(t, printsToStderr(line)+": >"+shQuote(written)+"\nexec sleep 86400\n", noGraphQL, curlAnswers("private"), answersTheRefs)
-	passes := make(chan func(cause error), 1)
-	rig.guard.ghReadDeadline = func(parent context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
-		ctx, pass, cancel := testwait.StandInDeadline(parent)
-		passes <- pass
-		return ctx, cancel
-	}
-	var err error
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_, err = rig.guard.ghVisibility(bound(t), theRepo)
-	}()
-	pass := testwait.Until(t, "the guard's bound on gh's REST read", func() (func(cause error), bool) {
-		select {
-		case <-done:
-			t.Fatalf("the read answered %v before it made its bound", err)
-		case got := <-passes:
-			return got, true
-		default:
-		}
-		return nil, false
-	})
-	testwait.Until(t, "the stand-in gh's line on standard error", func() (error, bool) {
-		select {
-		case <-done:
-			t.Fatalf("the read answered %v before the stand-in gh wrote its line", err)
-		default:
-		}
-		_, statErr := os.Stat(written)
-		return statErr, statErr == nil
-	})
-	pass(nil)
-	testwait.Receive(t, "the REST read whose gh never answers", done)
+	ctx := bound(t)
+	read := readWhole(t, rig, written, "the stand-in gh's line on standard error", func() (Visibility, error) { return rig.guard.ghVisibility(ctx, theRepo) })
 	var unreached *transportError
-	if !errors.As(err, &unreached) {
-		t.Fatalf("the read = %v, want gh's stop by the guard's own bound as a transport failure", err)
+	if !errors.As(read.err, &unreached) {
+		t.Fatalf("the read = %v, want gh's stop by the guard's own bound as a transport failure", read.err)
 	}
 	said := regexp.MustCompile(`^gh could not reach GitHub: gh ran ` + saidTime + ` and was stopped by its bound of ` + saidTime + `: ` + regexp.QuoteMeta(line) + `$`)
 	if !said.MatchString(unreached.Error()) {
