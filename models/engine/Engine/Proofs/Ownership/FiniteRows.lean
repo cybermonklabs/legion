@@ -143,6 +143,13 @@ private theorem boundedNativeTables {s t : RuleRunner.State} {p e} (move : RuleR
       refine ⟨boundedPut ?_, boundedPut sources⟩
       exact (trainKeepsOwed (by assumption)).symm ▸ obligations
   case finalization => exact ⟨by simpa only [trainKeepsOwed (by assumption)] using obligations, sources⟩
+  case eligibility =>
+    expose_names
+    constructor
+    · rcases applied with ⟨_, rfl⟩ | ⟨_, rfl⟩
+      · exact boundedTimedOwed (Audit.originalStep publish) obligations
+      · exact obligations
+    · rw [capturedSources]; exact sources
 
 /-- Boot starts with empty tables. Each genuine finite prefix leaves an unused
 identity for an atomic Dispatch source commit. -/

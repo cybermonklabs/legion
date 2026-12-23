@@ -41,6 +41,10 @@ private theorem releaseRoute {s t : RuleRunner.State} {p event e}
       subst e
       contradiction
     all_goals subst e; contradiction
+  case eligibility =>
+    simp [RuleRunner.EligibilityVerdict.event] at seen
+    subst e
+    contradiction
 
 private theorem releaseAt (r : Runner Original) (n : Nat) (e : TimedFleet.Event) (seen : Seen r n e)
     (release : ReleaseEvent e) : TimedFleet.Step (timed (r.state n)) (r.owner n) e (timed (r.state (n+1))) := by

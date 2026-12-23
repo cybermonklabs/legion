@@ -241,6 +241,11 @@ private theorem nativeCredits {s t : RuleRunner.State} {p e limits}
     case check => exact unchangedProtected (replaceDelivery (by assumption) rfl)
     case finalized => exact finalizationCredit (by assumption) rfl
   case finalization => exact finalizationCredit (by assumption) rfl
+  case eligibility =>
+    expose_names
+    rcases applied with ⟨_, rfl⟩ | ⟨_, rfl⟩
+    · exact unchangedProtected (timedDelivery (Audit.originalStep publish) (by intro i mismatch; cases mismatch))
+    · exact unchangedProtected (deliveryRefl _)
 
 theorem finalizedDelivery (r : Runner Original) (input : InputTrace) (boot : Boots r)
     (fits : FitsInputs r input) : FinalizedDelivery r (project r input) := by

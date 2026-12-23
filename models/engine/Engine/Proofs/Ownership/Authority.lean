@@ -125,6 +125,11 @@ private theorem fleetOwnership {s t : RuleRunner.State} {p e} (move : RuleRunner
       first | rfl | exact trainFleetFrame (by assumption) fact other
   case duties => exact dutyFleetFrame (by assumption) fact other
   case finalization => exact trainFleetFrame (by assumption) fact other
+  case eligibility =>
+    expose_names
+    rcases applied with ⟨_, rfl⟩ | ⟨_, rfl⟩
+    · exact writesOnlyOwnedFacts (Audit.originalStep publish) fact other
+    · rfl
 
 private def LaneFrames (s t : RuleRunner.State) (p : Part) (e : RuleRunner.Event) : Prop :=
     (p ≠ .dispatch → t.mode.phase = s.mode.phase ∧ t.mode.epoch = s.mode.epoch ∧
@@ -198,6 +203,8 @@ private theorem laneFrames {s t p e} (move : RuleRunner.Step Original s p e t) :
       exact (changed (congrArg RequestTransport.Cursor.wire same)).elim
     · intro event impossible
       cases impossible
+  case eligibility =>
+    cases marked : s.gap <;> simp [LaneFrames, marked] <;> grind
   all_goals simp [LaneFrames] <;> grind
 
 theorem singleOwner (r : Runner Original) : singleOwnership r := by
