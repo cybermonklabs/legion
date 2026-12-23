@@ -18,7 +18,6 @@ import (
 // whenever the cancelled run's completion is read within minutes, as intake reads it.
 const watchedRunsPage = 30
 
-// GitHub can report the cancellation before its run list shows the replacement.
 const watchedRunRecheckDelay = 8 * time.Second
 
 // watchedRunReplaced answers intake's ConsumerSpec.WatchedRunReplaced: whether a run of run's

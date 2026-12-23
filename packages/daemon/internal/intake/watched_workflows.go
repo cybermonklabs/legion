@@ -25,7 +25,6 @@ const WorkflowRunFailed = "workflow-run-failed"
 // timeout, as it ends one a newer run replaced, and watchedRunNote tells the two apart.
 var failedConclusions = []string{"failure", "timed_out", "startup_failure", "cancelled"}
 
-// replacedReadBound limits the whole replacement check, including the wait before a second read.
 const replacedReadBound = 20 * time.Second
 
 // replacedErrorRunes is how much of the read's error a cancelled run's alert keeps.

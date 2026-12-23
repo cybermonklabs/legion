@@ -64,9 +64,7 @@ type workflowRuntime struct {
 	startFailures *startFailureQueue
 	// alerts is the route shared by the outbox and watched-workflow intake. Alerts go to this
 	// route, never to the controller; without a topic they are logged as undelivered.
-	alerts *alertline.Route
-	// watchedRunClock lets the test advance the time GitHub has to list a replacement.
-	// A nil clock uses wall time.
+	alerts          *alertline.Route
 	watchedRunClock interface {
 		Sleep(context.Context, time.Duration) error
 	}
