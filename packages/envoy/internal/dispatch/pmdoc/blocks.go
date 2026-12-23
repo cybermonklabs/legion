@@ -913,8 +913,11 @@ func typeHoldsBlocks(typeName string) bool {
 // reads the caller's markdown as content of the block's type, which it is handed
 // (ParseFragmentInto). The block is held to its content rule as markdown written in whole is
 // (typedContentError), since the caller wrote its new end, so a reading the insert leaves before
-// another block, or a block the type does not hold, is refused (ErrSchema). A block whose type
-// holds no blocks is ErrHoldsNoBlocks, naming it, and an id the tree does not carry
+// another block, or a block the type does not hold, is refused (ErrSchema). The fragment is judged
+// for the elements this build may not create (refuseUncreatableFragment), and so is the shape the
+// block's children make with it (uncreatableContent): a list closing a requirement is refused in a
+// document that holds no requirement holding one, and taken beside one that does. A block whose
+// type holds no blocks is ErrHoldsNoBlocks, naming it, and an id the tree does not carry
 // ErrTargetNotFound. The zero ValidDocument wants a document.
 func (d ValidDocument) InsertInto(blockID string, parse func(parent string) (*Node, error)) (out, fragment *Node, err error) {
 	if d.doc == nil {
@@ -942,6 +945,9 @@ func (d ValidDocument) InsertInto(blockID string, parse func(parent string) (*No
 	block := nodeAtPath(out, path)
 	for _, child := range fragment.Children {
 		block.Children = append(block.Children, cloneNode(child))
+	}
+	if element, made := uncreatableContent(block, d.doc); made {
+		return nil, nil, uncreatableRefusal(active.Load(), element)
 	}
 	// Only the block changed, so only it is validated again, at the depth it stands at.
 	if err := validateNode(block, len(path)); err != nil {
