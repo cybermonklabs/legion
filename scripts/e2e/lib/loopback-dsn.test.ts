@@ -506,13 +506,53 @@ function psqlRun(dsn: string, sql: string): { code: number; rows: string; errors
   };
 }
 
+/** The URL of database on the server dsn names. libpq reads a `dbname` query pair, and pgx a
+ *  `dbname` or `database` pair, over the path, so each such pair goes, or a DSN that carried one
+ *  would have the case empty the database it names; every other pair is kept as written, in its
+ *  order, as packages/envoy/internal/testpg/testdb/testdb.go's DatabaseURL keeps them. */
+function scratchURL(dsn: string, database: string): string {
+  const url = new URL(dsn);
+  url.pathname = `/${database}`;
+  const kept = url.search
+    .slice(1)
+    .split("&")
+    .filter((pair) => {
+      const key = pair.split("=", 1)[0] ?? "";
+      let name = key;
+      try {
+        name = decodeURIComponent(key);
+      } catch {
+        // A key that does not decode names no database pair libpq would read.
+      }
+      return pair !== "" && name !== "dbname" && name !== "database";
+    });
+  url.search = kept.length > 0 ? `?${kept.join("&")}` : "";
+  return url.href;
+}
+
+describe("the empty_public_schema case's database URL", () => {
+  test("names the case's database, whatever database pair the server's URL carries", () => {
+    expect(
+      scratchURL(
+        "postgres://u@127.0.0.1:5433/postgres?dbname=other&sslmode=disable&database=else&db%6Eame=third",
+        "loopback_empty_1"
+      )
+    ).toBe("postgres://u@127.0.0.1:5433/loopback_empty_1?sslmode=disable");
+  });
+});
+
 describe.skipIf(pgMissing.length > 0)("lib/loopback-dsn.sh's empty_public_schema", () => {
   test("leaves no relation in the public schema, so a migration that makes a sequence runs again", () => {
     const database = `loopback_empty_${process.pid}_${Date.now()}`;
-    const url = new URL(pgServer);
-    url.pathname = `/${database}`;
+    const url = new URL(scratchURL(pgServer, database));
     expect(psqlRun(pgServer, `create database ${database}`)).toMatchObject({ code: 0, errors: "" });
     try {
+      // The reset below empties whatever database its URL reaches, so the case checks it is its own.
+      expect(psqlRun(url.href, "select current_database()")).toEqual({
+        code: 0,
+        rows: database,
+        errors: "",
+      });
       // What a migration makes: a table with the sequence it owns, a view over it, and a sequence
       // of its own, as merge_window_queue_requests is.
       const made = psqlRun(
