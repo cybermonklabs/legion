@@ -22,6 +22,49 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+func TestMergeHistoryCensusResumesProgressUsingTheOldMergeRule(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "progress.json")
+	header := censusHeader{Project: "legion"}
+	old := `{"header":{"project":"legion"},"progress":{"issues":{
+		"LEGION-2":{"stage":"candidates","state":"unread","attempts":8,"failures":2,"cause":"a read failed",
+			"retryAt":"2030-01-01T00:00:00Z","candidates":[
+			{"number":42,"answer":{"merged":true,"names":false}},
+			{"number":43,"answer":{"merged":true,"names":true}},
+			{"number":44,"answer":{"merged":false,"names":false}}]},
+		"LEGION-3":{"stage":"candidates","state":"unread","candidates":[
+			{"number":45,"answer":{"merged":false,"names":false}}]}}}}`
+	if err := os.WriteFile(path, []byte(old), 0600); err != nil {
+		t.Fatal(err)
+	}
+	resumed, err := loadCensusProgress(path, header)
+	if err != nil {
+		t.Fatalf("resume old progress: %v", err)
+	}
+	reopened := resumed.Issues["LEGION-2"]
+	if reopened.Stage != "candidates" || reopened.Attempts != 8 ||
+		reopened.State != "" || reopened.Failures != 0 || reopened.Cause != "" || !reopened.RetryAt.IsZero() {
+		t.Errorf("pending read = %+v, want an immediately runnable read with its attempt count kept", reopened)
+	}
+	if got := reopened.Candidates; len(got) != 3 ||
+		got[0].Number != 42 || got[0].Answer != nil ||
+		got[1].Number != 43 || got[1].Answer == nil || !got[1].Answer.Merged || !got[1].Answer.Names ||
+		got[2].Number != 44 || got[2].Answer == nil || got[2].Answer.Merged {
+		t.Errorf("candidates = %+v, want only the ambiguous answer cleared", got)
+	}
+	if unaffected := resumed.Issues["LEGION-3"]; unaffected.State != "unread" ||
+		len(unaffected.Candidates) != 1 || unaffected.Candidates[0].Answer == nil {
+		t.Errorf("unaffected read = %+v, want its unread state and answer kept", unaffected)
+	}
+	if err := saveCensusProgress(path, header, resumed); err != nil {
+		t.Fatal(err)
+	}
+	current, err := loadCensusProgress(path, header)
+	if err != nil || !reflect.DeepEqual(current, resumed) {
+		t.Fatalf("read upgraded progress: got %+v, %v, want %+v", current, err, resumed)
+	}
+}
+
 type censusStandIns struct {
 	mu       sync.Mutex
 	gets     map[string]int
@@ -366,7 +409,7 @@ func TestMergeHistoryCensusDropsACrossRepositoryResultsBasis(t *testing.T) {
 	}
 }
 
-func TestMergeHistoryCensusJudgesEachCandidatesBase(t *testing.T) {
+func TestMergeHistoryCensusAnswersEachMergedCandidateWhateverItsBase(t *testing.T) {
 	t.Parallel()
 	dsn, st := mergeHistoryDatabase(t, false)
 	const repo = "acme/widgets"
@@ -402,9 +445,9 @@ func TestMergeHistoryCensusJudgesEachCandidatesBase(t *testing.T) {
 			t.Fatalf("the census exited %d, want 0:\n%s", read.code, read.stdout)
 		}
 	}
-	if got, want := read.read("read_PARTIAL"), map[string]string{"candidates": "3", "answering": "1", "unread": "2", "unfinished": "0",
+	if got, want := read.read("read_PARTIAL"), map[string]string{"candidates": "3", "answering": "3", "unread": "0", "unfinished": "0",
 		"unfinished_active": "0", "unfinished_wait": "0"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the census read the PARTIAL issues as %v, want %v: #21 merged into legion/ACME-0, which is no merge of ACME-20, and #23 into legion/OTHER-0, another project's issue's branch, which is no merge of ACME-22 either:\n%s", got, want, read.stdout)
+		t.Fatalf("the census read the PARTIAL issues as %v, want %v: #21 merged into legion/ACME-0, #22 into main and #23 into legion/OTHER-0, each its issue's merge:\n%s", got, want, read.stdout)
 	}
 	for _, path := range []string{"/repos/acme/widgets/pulls/21", "/repos/acme/widgets/pulls/22", "/repos/acme/widgets/pulls/23"} {
 		if n := standIns.count(path); n != 1 {

@@ -17,7 +17,6 @@ const callerHeader = "Dispatch-Caller"
 
 type heldCallerKey struct{}
 
-// decideBrokerToken and the document socket's credential rule (refuseDocumentSocketCredential) in
 type heldCaller struct {
 	guard    sync.Mutex
 	resolved bool

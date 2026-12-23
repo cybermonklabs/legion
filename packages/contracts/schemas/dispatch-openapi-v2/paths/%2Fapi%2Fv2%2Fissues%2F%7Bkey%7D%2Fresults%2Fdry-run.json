@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "The dry run of a result's record: the body POST /api/v2/issues/{key}/results takes, refused as the record refuses it before it writes, and otherwise answered 200 line, the result line the record would answer, with nothing recorded and no event appended. The line marks each run of consecutive dropped words with one … in its place. A closed issue, a screenshot and a check reworded while the record writes are refused by the record alone. 404 ISSUE_NOT_FOUND.",
+    "description": "The dry run of a result's record: the body POST /api/v2/issues/{key}/results takes, refused as the record refuses it before it writes, and otherwise answered 200 line, the result line the record would answer, with nothing recorded and no event appended. The line marks each run of consecutive dropped words with one … in its place. A closed issue, a screenshot and a check reworded while the record writes are refused by the record alone. Only a before_merge pass with an absent, empty or whitespace-only negative_control returns 400 NEGATIVE_CONTROL_REQUIRED. The dry run checks this after resolving the check. The record checks it after the closed-issue refusal. 404 ISSUE_NOT_FOUND.",
     "operationId": "postApiV2IssuesByKeyResultsDryRun",
     "parameters": [
       {
@@ -36,7 +36,7 @@
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
-            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
             "schema": {
               "type": "string"
             }
@@ -55,7 +55,7 @@
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
-            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
             "schema": {
               "type": "string"
             }
@@ -74,7 +74,7 @@
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
-            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
             "schema": {
               "type": "string"
             }
@@ -102,6 +102,7 @@
       "ACTOR_SESSION_MISMATCH": 403,
       "ANSWER_NOT_KEPT": "*",
       "APPROVE_ONLY_TOKEN": 403,
+      "BLOCK_INDEX_OWED": 409,
       "BROKER_TOKEN_KEY_MISMATCH": 401,
       "BROKER_TOKEN_NOT_ACTIVE": 401,
       "BROKER_TOKEN_NOT_A_SESSION": 401,

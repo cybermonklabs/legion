@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -38,6 +39,28 @@ func (s *server) decideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
 		}
 		decided := resolvedCaller{actor: actor, human: human, err: err}
 		handler(w, r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, decided)))
+	}
+}
+
+func isDispatchJudge(r *http.Request) bool {
+	caller, ok := r.Context().Value(resolvedCallerKey{}).(resolvedCaller)
+	return ok && caller.err == nil && caller.actor.Kind == "session" &&
+		caller.actor.Service != nil && *caller.actor.Service == oauthwire.DispatchJudge
+}
+
+func servesDispatchJudge(r *http.Request, name string) bool {
+	credential := resolvedCredential(r.Context())
+	if r.Method != http.MethodGet || credential == nil || !credential.ReadOnly ||
+		credential.ProjectScope != ciphertoken.ProjectScopeNone || len(credential.Projects) != 0 {
+		return false
+	}
+	switch name {
+	case "GET /api/v1/issues/{key}", "GET /api/v1/asks/{id}":
+		return true
+	case "GET /api/v1/issues/{key}/artifacts/{slug}/text":
+		return r.PathValue("slug") == "spec"
+	default:
+		return false
 	}
 }
 
@@ -181,6 +204,16 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		refusal.retryAfter = 1
 		return model.Actor{}, false, refusal
 	}
+	if caller.PersonPod && caller.Session != "" {
+		current, err := currentSessionMove(r.Context(), s.deps.Store.Pool, caller.Session)
+		if err != nil {
+			return model.Actor{}, false, fmt.Errorf("read the session's current Sandbox assignment: %w", err)
+		}
+		if current.sandbox != "" && (caller.SandboxUID != current.sandbox || model.CanonicalLogin(caller.Person) != current.person) {
+			return model.Actor{}, false, errorf(apicode.BrokerTokenNotASession,
+				"the secrets broker did not attest this pod's token to the session's current owner and Sandbox")
+		}
+	}
 	if err := s.recordSessionToken(r.Context(), caller); err != nil {
 		return model.Actor{}, false, err
 	}
@@ -220,6 +253,8 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 			CI:            caller.CI,
 			Principal:     caller.Principal(),
 			PersonPod:     caller.PersonPod,
+			BoxMachine:    caller.BoxMachine,
+			KeyThumbprint: caller.KeyThumbprint,
 		},
 		Proven: true,
 	}

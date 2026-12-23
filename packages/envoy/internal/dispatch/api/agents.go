@@ -104,9 +104,6 @@ func (s *server) readAgentsRoster(w http.ResponseWriter, r *http.Request, keep b
 		roster, err = s.readRouteRoster(r.Context())
 	}
 	if err == nil && !roster.answered && s.lifetime.Err() != nil {
-		// The process is shutting down: the shared fetch runs on its lifetime, so it has ended or
-		// failed at once, and its silence says nothing about the listener. A request the drain
-		// still serves asks the listener on its own context instead, as every agents list did
 		roster, err = ownFetch()
 	}
 	if err != nil {

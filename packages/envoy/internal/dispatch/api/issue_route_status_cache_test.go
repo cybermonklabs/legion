@@ -411,7 +411,6 @@ func TestAReadWhoseRequestEndsWhileItWaitsReturnsPromptly(t *testing.T) {
 	}
 }
 
-// withinTheLead is inside it, and one due in outsideTheLead is outside it, though inside the bound
 const (
 	aheadTTL       = 8 * pastTheRun
 	aheadFetch     = pastTheRun

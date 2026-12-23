@@ -102,6 +102,7 @@ type meV2 struct {
 	Cut            *string  `json:"cut"`
 	MemberKind     *string  `json:"member_kind" enum:"full,restricted"`
 	SignInRequired bool     `json:"sign_in_required"`
+	Admin          bool     `json:"admin"`
 }
 
 func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
@@ -117,6 +118,7 @@ func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
 	}
 	me := meOf(r, actor, human)
 	me.MemberKind = memberKindOf(viewer, resolved)
+	me.Admin = s.adminReaches(r, viewer, "")
 	WriteJSON(w, http.StatusOK, me)
 }
 

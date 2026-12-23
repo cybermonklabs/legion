@@ -2086,7 +2086,8 @@ explicit `gen:go` and `build`, `bun --bun run build:web`, the commit's own
 `packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build -tags testhooks ./cmd/dispatch`
 with `GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`. The install, the codegen and
 the web app take the steps of that commit's own image build. The server does not: the image builds
-it untagged, as production runs it, and a two-build test starts the testhooks build.
+it untagged, as production runs it, and a two-build test starts the testhooks build, as every
+launcher of a server for a test does.
 The install runs no lifecycle hook; the later commands generate and build their own inputs.
 `bun --bun run build:web` runs Vite on Bun, as the image does, whatever the commit's script says, and is stamped with `DISPATCH_BUILD=<sha>`, so each commit builds the same web app wherever it runs.
 
@@ -2190,8 +2191,8 @@ The lock `dispatch-build-history.lock` is in the repository's common directory (
 with a 300-second bound per attempt. The fetch prints its exact arguments; common Git failures are
 reported by class (such as a DNS failure or a ref that origin did not provide) without printing
 Git's potentially credential-bearing diagnostic. A whole checkout whose refs match the snapshot
-fetches no objects, but still needs the remote ref read. A shallow checkout is made whole even
-when all its refs are present: `build-dispatch-build.sh` refuses a shallow checkout.
+fetches no objects, but still needs the remote ref read. A shallow checkout is fetched with
+`--unshallow` even when all its refs are present.
 
 `dispatch-build-pins.txt` holds the previous-release, first-rollout, base, keyed-write rollback and
 rank-first commits, and the floor release's (`FLOOR_COMMIT`), which every fetched pin must descend

@@ -819,6 +819,7 @@ one with no request.
 
 The whole-step time ends at the first visible draw, even if a live update draws it before the
 HTTP response arrives. A later response can confirm a draw measured before leaving the page.
+An issue comment sent from a document's margin is measured to its saved row in that margin.
 For a live-view Send, that draw is the person's own row once it names its stored message and is
 no longer held: a read that names the message while the write is still out does not end the step.
 Browser request time is the answering attempt's own: from that attempt's start until the browser
@@ -945,6 +946,15 @@ HTTPS link that a reader can open. Include no credentials, raw message text or r
 arguments. A total database time or an unexplained remainder does not prove a CPU cause.
 
 ### Page weight
+
+CI runs `//packages/dispatch:route_budget_test` against `//packages/dispatch:route_budget_web_dist`, which uses the production build inputs and adds only `--manifest`. The manifest is not shipped in the Envoy image.
+The test checks which chunks each route loads and reports the raw JavaScript bytes for each route, the entry and other chunks, plus the gzip-9 entry size. It compares raw bytes with `web/route-budgets.json`.
+To run the budget command from this directory on a build without test hooks:
+
+```sh
+env -u DISPATCH_TEST_HOOKS bun run build:web -- --manifest
+bun run check:bundle-budget
+```
 
 `bun run measure:page-weight` measures what each page of a `--manifest` build makes a browser download: its JavaScript, by file and by module, and the JSON of its first load.
 It reads production through `dispatch proxy`, which carries reads alone, and sends no write.

@@ -797,6 +797,9 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 		}
 	}
 	switch route.Sight {
+	case sightProjectSettings:
+		codes = append(codes, apicode.RestrictedMember)
+		fallthrough
 	case sightPath:
 		notFound, _ := sightNotFound(route)
 		codes = append(codes, notFound)
@@ -954,6 +957,9 @@ func (e *openAPIEmitter) parameters(
 		return nil, err
 	}
 	parameters = append(parameters, query...)
+	if route.NoSession {
+		return parameters, nil
+	}
 	session := openapi31.Parameter{
 		Name:   "session",
 		In:     openapi31.ParameterInQuery,
@@ -1498,7 +1504,7 @@ func (a *openAPIAnswer) response(status int) (*openapi31.Response, error) {
 }
 
 const openAPICallerHeaderText = "The identity and cut GET /api/v2/me answers for the request's credential, every " +
-	"member but member_kind, as an RFC 9651 Dictionary; absent where no credential resolved."
+	"member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved."
 
 func openAPIAnswerHeaders() map[string]openapi31.HeaderOrReference {
 	header := (&openapi31.Header{}).WithDescription(openAPICallerHeaderText).WithSchema(map[string]any{"type": "string"})

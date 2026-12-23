@@ -524,7 +524,7 @@ func (walk *callerWalk) send(t *testing.T, row callerRow, probe callerProbe, cre
 //   - an answer whose credential resolved, which its access-log line says by naming a caller, a
 //     refusal after the resolution and a socket's upgrade among them, carries one Dispatch-Caller,
 //     an RFC 9651 Dictionary whose members are GET /api/v2/me's identity and cut for the same
-//     credential, every member but member_kind, member by member (callerheadertest.Difference);
+//     credential, every member but member_kind and admin, member by member (callerheadertest.Difference);
 //   - an answer whose line names no caller, and every answer to a refused credential or to none,
 //     carries no Dispatch-Caller;
 //   - each credential a row takes resolves on its probe, so no row passes by answering before its

@@ -381,7 +381,7 @@ func sfStringDifference(bare sfBare, value string) string {
 	return ""
 }
 
-const notInHeader = "member_kind"
+var notInHeader = map[string]bool{"member_kind": true, "admin": true}
 
 // Difference says how the Dispatch-Caller values of an answer's header fail to name the caller
 // GET /api/v2/me answered as me, its JSON decoded, and "" where they name it. The field is one
@@ -405,7 +405,7 @@ func Difference(values []string, me map[string]any) string {
 			continue
 		}
 		seen[entry.key] = true
-		if entry.key == notInHeader {
+		if notInHeader[entry.key] {
 			problems = append(problems, fmt.Sprintf("names %q, which the header leaves out", entry.key))
 			continue
 		}
@@ -414,7 +414,7 @@ func Difference(values []string, me map[string]any) string {
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(me)) {
-		if value := me[key]; value != nil && !seen[key] && key != notInHeader {
+		if value := me[key]; value != nil && !seen[key] && !notInHeader[key] {
 			problems = append(problems, fmt.Sprintf("leaves out %q, which GET /api/v2/me answers %v", key, value))
 		}
 	}
