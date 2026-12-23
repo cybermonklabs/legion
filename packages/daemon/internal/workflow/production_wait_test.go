@@ -80,12 +80,6 @@ func (r *waitRig) lastLook(issue string) {
 	}
 }
 
-// The first read after the entry opens the check of the issue's generation and recorded merge,
-// and starts its look 1. The look's task names each check of the read that runs after the merge and
-// names no ci_check, with the commit its result is recorded at. A proved descendant supplies only
-// the production target and after_merge result basis, even when only a CI check names it.
-// The start's fence is the one the outbox's checkLookHolds reads, which lets it run for an issue
-// in verifying (TestAProductionCheckFollowsAPlan in internal/daemon runs that row).
 func TestAProductionCheckOpensAtTheFirstReadAndItsLookStarts(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -261,7 +255,6 @@ func TestAProductionCheckOpensAtTheFirstReadAndItsLookStarts(t *testing.T) {
 	})
 }
 
-// The check's look starts the tester's claim, the role the project names, and no implementer's.
 func TestTheProductionCheckStartsTheTestersClaim(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -273,9 +266,6 @@ func TestTheProductionCheckStartsTheTestersClaim(t *testing.T) {
 	}
 }
 
-// A fail of a look in verifying records a reason of the next change, of kind production, with the
-// report's summary, and starts the next change (StartNextChange): a new generation at admitted,
-// carrying that reason. The check closes as a defect.
 func TestAProductionCheckFailStartsTheNextChange(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -300,8 +290,6 @@ func TestAProductionCheckFailStartsTheNextChange(t *testing.T) {
 	rig.started(waitRoot, waitGeneration+1, 1)
 }
 
-// A pending that names its next look ten days ahead tells nobody before the check closes: the
-// stored wait shows that look as the production check's next look.
 func TestAPendingCheckIsShownWithTheNextLookAndNotToldLate(t *testing.T) {
 	t.Parallel()
 	rig := newBoundWaitRig(t, 21*24*time.Hour)
@@ -318,9 +306,6 @@ func TestAPendingCheckIsShownWithTheNextLookAndNotToldLate(t *testing.T) {
 	}
 }
 
-// A look that ends with no report names the check's next look, and the stored wait shows that look
-// at once, before any tick: at the look's bound, at its checking role's claim failing in it, and at
-// that claim failing after the look ended, which moves the next look later.
 func TestALookThatEndsWithNoReportShowsItsNextLook(t *testing.T) {
 	t.Parallel()
 	shows := func(t *testing.T, rig *waitRig) {
@@ -364,8 +349,6 @@ func TestALookThatEndsWithNoReportShowsItsNextLook(t *testing.T) {
 	})
 }
 
-// The daily notice names each term that holds the close, once each UTC day: two ticks in one day
-// tell once, and a tick the next day tells again. A term that no longer stands is not named.
 func TestTheDailyTurnNamesEachTermThatStands(t *testing.T) {
 	t.Parallel()
 	approval := &record.CheckApproval{Version: 1,
@@ -483,9 +466,6 @@ func TestAnEndedProductionCheckWithAnAgreedCheckStillWaitingSendsNoDailyNotice(t
 	}
 }
 
-// An open production check whose looks wait for the agreed check's result is the same wait as one
-// that closed not_run: only that result, or the check's bound, ends it. So nothing is told to the
-// owner on the days the check stays open between looks.
 func TestAnOpenProductionCheckWithAnAgreedCheckStillWaitingSendsNoDailyNotice(t *testing.T) {
 	t.Parallel()
 	rig := newBoundWaitRig(t, 5*24*time.Hour)
@@ -520,11 +500,6 @@ func lingerTree(t *testing.T, rig *waitRig) {
 	seedIssue(t, rig.pool, root)
 }
 
-// A check of the issue that waits in verifying is deferred while a rerun of the issue runs:
-// RunsAgain is true in implementing of a later generation and false in verifying, and a wake that
-// comes due in implementing starts no look. The rerun names no next change (Issue.NextChange),
-// whose start closes the check as not run instead
-// (TestANextChangeStartingWhileALookIsOpenClosesTheCheckAsNotRun).
 func TestALookIsDeferredWhileARerunOfTheIssueRuns(t *testing.T) {
 	t.Parallel()
 	if record.RunsAgain(record.Issue{Phase: phase.Verifying, Status: "testing"}) {
@@ -549,11 +524,6 @@ func TestALookIsDeferredWhileARerunOfTheIssueRuns(t *testing.T) {
 	}
 }
 
-// A next change that starts while a look of the issue's production check is open closes the check
-// as not run, in the transaction that starts the change (StartNextChange): the change's own roles
-// work in the pod, so no look of the check waits for the change. A read whose check fails after
-// the merge starts the change while look 1 is open. The record names the open change, and neither
-// look 1's bound nor the check's bound starts a look after the close.
 func TestANextChangeStartingWhileALookIsOpenClosesTheCheckAsNotRun(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -577,8 +547,6 @@ func TestANextChangeStartingWhileALookIsOpenClosesTheCheckAsNotRun(t *testing.T)
 	}
 }
 
-// A look's end in verifying keeps the checking session live. Its ordinary idle release decides
-// the pod, while the check's close closes that claim alone. Neither queues an IssueSuspend.
 func TestNothingOfThePodIsDeletedInVerifying(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -599,8 +567,6 @@ func TestNothingOfThePodIsDeletedInVerifying(t *testing.T) {
 	}
 }
 
-// No check opens where a reason of the next change already waits at the read: the next change's
-// merge opens the check of its own merge.
 func TestAProductionCheckDoesNotOpenWhereAReasonWaits(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -612,11 +578,6 @@ func TestAProductionCheckDoesNotOpenWhereAReasonWaits(t *testing.T) {
 	}
 }
 
-// No check opens at a read that does not count, nor where a check Dispatch computes as failed waits
-// as a reason of the next change. A read whose basis names no merge commit of the newest merge is
-// unread, and a check opened on it would count its bound from before Dispatch read the merge. A
-// fail's next change opens the check of its own merge. The first read that counts, with no fail,
-// opens the check.
 func TestAProductionCheckDoesNotOpenAtAnUnreadReadOrAFail(t *testing.T) {
 	t.Parallel()
 	t.Run("a basis names no merge commit of the newest merge", func(t *testing.T) {
@@ -682,9 +643,6 @@ func TestAProductionCheckDoesNotOpenAtAnUnreadReadOrAFail(t *testing.T) {
 	}
 }
 
-// A merged root whose child still runs opens no check at the reads while the child runs. The
-// child's leave queues a read, and that read opens the root's check: its OpenedAt is that read's
-// time, and its bound's row is due the project's bound after it (M3).
 func TestARootsProductionCheckOpensAfterItsLastChildLeft(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -708,10 +666,6 @@ func TestARootsProductionCheckOpensAfterItsLastChildLeft(t *testing.T) {
 	}
 }
 
-// A tree that lingers past its deadline waits for each open production check of its members
-// (lingerExpired). A member that waits in verifying has its check's close re-arm the tree's close,
-// a LingerClose due now, as any member's check close does, and the close deletes nothing of the
-// member's pod there: its close on its checks does that.
 func TestACheckThatClosesInVerifyingReArmsALingeringTreesClose(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -735,9 +689,6 @@ func TestACheckThatClosesInVerifyingReArmsALingeringTreesClose(t *testing.T) {
 	}
 }
 
-// After the check closed not_run, a result recorded for a check without a pass opens one more
-// look, the last. The same event delivered twice opens one look. That look's pass closes the check
-// recorded, and the read after it closes the issue.
 func TestALateResultAfterNotRunOpensOneLookAndCloses(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -767,8 +718,6 @@ func TestALateResultAfterNotRunOpensOneLookAndCloses(t *testing.T) {
 	closedOnChecks(t, rig, waitRoot)
 }
 
-// A late result's look that closes not_run again is not opened a second time by the same event
-// redelivered (relook_seq): only a later result opens the look after it.
 func TestARedeliveredLateResultOpensNoSecondLook(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -794,12 +743,6 @@ func TestARedeliveredLateResultOpensNoSecondLook(t *testing.T) {
 	}
 }
 
-// The look a read after a not_run close opens is the check's last, once: a look that reopens
-// because of its own close is no new look. That look also ends pending here, which closes the check
-// not_run again and queues a read, and the read after that close, in which each check passes,
-// opens nothing. The bound is a fact of the record, what woke the look that just closed
-// (ProductionCheck.LastWakeKind), not a count. Without it the cycle close, read, look, pending,
-// close ran without end, each turn costing a tester start, a comment and a notice.
 func TestTheLookAReadOpensAfterNotRunIsOpenedOnce(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -822,7 +765,6 @@ func TestTheLookAReadOpensAfterNotRunIsOpenedOnce(t *testing.T) {
 	rig.stands(waitRoot, phase.Verifying, "testing")
 }
 
-// No timer opens a look after not_run: a day passes and the controller ticks, and no look opens.
 func TestNoTimerOpensALookAfterNotRun(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -837,11 +779,6 @@ func TestNoTimerOpensALookAfterNotRun(t *testing.T) {
 	}
 }
 
-// An issue whose every check passes, with nothing beneath it, waits only for its production check
-// of its generation, closed not_run: the stored wait, close-wait.md and the daily notice name it
-// with its generation, merge, outcome and way out. The read that shows it here was made before the
-// close and applied after it, so it opens no look. Where no check of the issue's generation
-// stands, the turn's read opens one.
 func TestProductionOnlyWaitIsVisibleAndReconciled(t *testing.T) {
 	t.Parallel()
 	t.Run("closed not_run", func(t *testing.T) {
@@ -896,8 +833,6 @@ func TestProductionOnlyWaitIsVisibleAndReconciled(t *testing.T) {
 	})
 }
 
-// A counted read and a partial read both keep the wait visible without sending a no-result
-// notice before a production check ends, even when the project runs no production check.
 func TestAReadDoesNotSendANoResultNoticeBeforeAProductionCheckEnds(t *testing.T) {
 	t.Parallel()
 	t.Run("production check off", func(t *testing.T) {
@@ -937,8 +872,6 @@ func TestAReadDoesNotSendANoResultNoticeBeforeAProductionCheckEnds(t *testing.T)
 	})
 }
 
-// A second open for the same merge and generation does nothing. A recorded pass at the
-// same merge in an earlier generation is kept, but does not prevent a new check from opening.
 func TestOpenCheckOpensOneCheckForEachGenerationAndMerge(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)

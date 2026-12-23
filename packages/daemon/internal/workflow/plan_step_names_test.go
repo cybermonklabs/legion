@@ -21,11 +21,6 @@ func storedAgentNames(t *testing.T, plan *record.StoredPlan, task string) []clai
 	return names
 }
 
-// Each step a plan's write stores holds the name of its agent (record.PlanStep.Agent), which
-// record.NameAgents gives where the steps are written: the project's default steps a run with no
-// plan takes (defaultRows) and an owner's version (writeVersion). While no plan names a key, each
-// step is named for its role. The fault: a step stored with no name, whose agent no later release
-// can name, since the migration that named the rows already found has run.
 func TestAStoredStepIsNamedForItsRole(t *testing.T) {
 	t.Parallel()
 	t.Run("the default steps of a run with no plan", func(t *testing.T) {

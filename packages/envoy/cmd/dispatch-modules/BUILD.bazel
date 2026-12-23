@@ -62,6 +62,7 @@ go_test(
 exports_files(
     [
         "baseline.txt",
+        "dependency-order.yml",
     ],
     visibility = [
         "//.github/scripts:__pkg__",

@@ -12,16 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A document a database holds marked deleted leaves every lens on it live, and all that stands
-// under each: the mark keeps the document's row and makes no node statement, so the row each lens
-// recorded still stands at the document's address and none of them is stale. On c-settle's rig
-// (settleRig), alice makes a document of the spec's issue by typing a title, invokes a trade-off
-// analysis LD on it with one finding FD, and the second agent invokes a lens LH on FD, reserved for
-// itself, which alice may not see. The document is then marked deleted as a build of the marked
-// delete left it (markDeleted), and the rows of LD, FD and LH read live; her GET /api/v1/lenses?on= LD and
-// GET /api/v1/references?to= LD, and the second agent's same two reads of LH, answer 200 and every
-// id they answered before. A removal, which this build makes of an untouched document, takes each
-// lens gone in its own transaction (TestRemovingADocumentTakesEveryLensOnItGone).
 func TestALensOnADeletedDocumentStaysLive(t *testing.T) {
 	t.Parallel()
 	settle := newSettleRig(t)
@@ -84,16 +74,7 @@ func reasoningWrites(t *testing.T, database *store.Store) (nodes, tuples int64) 
 	return nodes, tuples
 }
 
-// A write of a new lens, finding or risk under a document a database holds marked deleted is
-// refused 410 ARTIFACT_DELETED, naming who deleted the document and when, as a comment, an anchor or
 // an ask on it is, and writes nothing (refuseDeletedDocumentParents). On reasoningRig's issue alice
-// uploads a document D with one paragraph, invokes a pre-mortem LD on it and a trade-off analysis LB
-// on its block, and D is marked deleted as a build of the marked delete left it (markDeleted). Each
-// row is one write that, without the refusal, would store a node under D: a lens on D, a finding
-// under LD, a risk under LD, and a finding under LB, whose part_of walk reaches D through its block.
-// Each is refused 410 with alice's mark, and the store holds no more lenses, findings or risks, and
-// no more tuples out of them, than before it. The control: once the mark is gone (unmarkDeleted),
-// each write answers 201. LD and LB, invoked before the mark, stay live throughout.
 func TestANewLensFindingOrRiskUnderADeletedDocumentIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -134,17 +115,7 @@ func TestANewLensFindingOrRiskUnderADeletedDocumentIsRefused(t *testing.T) {
 	}
 }
 
-// A write on a node that stands on a document a database holds marked deleted is refused 410
-// ARTIFACT_DELETED, naming who deleted the document and when, by each of the three routes that
-// write a node that exists - its state, its settle and a pointer out of it - and writes no tuple
 // (refuseDeletedStandingDocument). On reasoningRig's issue alice uploads a document D, invokes a
-// trade-off analysis LD on it, writes both proposed, and D is marked deleted as a build of the
-// marked delete left it (markDeleted). Each row is one route, sent on D's own node and on LD: while
-// D is marked each write is refused 410 with alice's mark, the store holds no more tuples out of the
-// node than before it, and the node still reads proposed. The control: once the mark is gone
-// (unmarkDeleted) the settle settles both, the state route moves both to overtaken, and the
-// pointer route retargets LD's has_kind; a pointer out of D's own node then answers what it answers
-// for a live document, the store's 400 INVALID_POINTER, since no pointer goes out of a document.
 func TestAWriteOnANodeThatStandsOnADeletedDocumentIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)

@@ -67,20 +67,6 @@ func TestABlockInAContainerWhoseLinesRepeatItsTextTakesItsOwnPrefix(t *testing.T
 	}
 }
 
-// A block is ambiguous only where two of the starts that its bytes stand at in its outermost
-// container's text, each after a lead that container syntax allows, write different prefixes
-// (placedPrefix): its prefix is then the first start's, which its read replaces with the one its
-// document's parse gives it. Where every start writes one prefix, the block's own start among
-// them, that prefix is the block's and the block is not ambiguous, so its read spends none of the
-// request's documents on a parse that could answer only that prefix. The rows are a list whose two
-// items each hold the same code block, of two lines of code, two columns in, which answers the
-// items' two columns and is not ambiguous; the shape of row 12 of check c-open-fence, a quote
-// holding a code block fenced with four backticks whose code is `> ` and then the block, before
-// the block itself, which answers the prefix `> > ` of the first start and is ambiguous; a quote
-// holding the block twice and then that code block, whose third start alone writes another
-// prefix, which answers the quote's `> ` and is ambiguous, since the walk goes on past a start
-// that writes the first start's prefix; and a quote holding the block at one start alone, which
-// answers the quote's `> ` and is not ambiguous. It reads no database.
 func TestABlockIsAmbiguousOnlyWhereItsStartsWriteDifferentPrefixes(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -119,13 +105,6 @@ var mebibyteList struct {
 	size        pmdoc.DocumentSize
 }
 
-// BenchmarkABlockPlacedInAMebibyteContainerWhoseLinesRepeatItsText times one placement of the
-// second item of listWhoseLinesRepeatItsBlock with r = 5,000 and a run of 63 `z`, a list of about
-// a mebibyte whose first item's lines hold the block's bytes 4,999 times before its own
-// occurrence. Each operation is one call of placedPrefix, which must answer the item's two
-// columns. The list is made and measured outside the timed loop, and the benchmark fails where an
-// upload refuses it for its bytes or its elements, so what it times is a placement one upload can
-// ask of a read.
 func BenchmarkABlockPlacedInAMebibyteContainerWhoseLinesRepeatItsText(b *testing.B) {
 	shape := &mebibyteList
 	shape.Do(func() {
@@ -466,23 +445,6 @@ func BenchmarkARequestPlacingBlocksWithManyCopiesInOneContainer(b *testing.B) {
 	}
 }
 
-// The batched reference read answers each document block that its request's placement leaves
-// unplaced the tree that the block's document's parse gives it. The document is the list of
-// listWithDistinctQuotedCopies and the newline the renderer writes after a document's last line,
-// which an upload stores as it stands: 256 paragraphs, each in a quote inside an item of one
-// top-level list, whose first item holds a code block of copies of the paragraphs' bytes, each
-// after a lead that writes the paragraphs' own prefix, `  > `. The block index records a
-// container for each paragraph, and their outermost container's stored text is the list. One
-// request names the 256 paragraphs in order, with trees. Placed in that order with one budget for
-// the request, as the read places them (requestPlacements), each paragraph's placement would be
-// charged at each of the 62,208 copies and the 256 paragraphs, whichever paragraph's bytes they
-// hold, so the budget places the first 4, runs out in the fifth, and leaves it and the 251 after
-// it unplaced, with the prefix of a block whose containers the block index does not record, which
-// is none. The read hands each unplaced paragraph to its document's parse (calledFootnotes), which
-// gives it the prefix `  > ` that the lead of its range writes (rangedPrefix). So each of the 256
-// paragraphs, placed or unplaced, answers the tree of its text with `  > ` taken off its later
-// line, one paragraph of `aNNN`, a hard break and `b`, and not the tree of its text as it stands, a
-// paragraph `aNNN\` and then a quote of `b`.
 func TestTheReferenceTargetsReadDrawsAnUnplacedBlockAsItsDocumentsParseDoes(t *testing.T) {
 	t.Parallel()
 	list, texts := listWithDistinctQuotedCopies()

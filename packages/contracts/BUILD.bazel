@@ -61,6 +61,7 @@ bun_script_test(
         ":srcs",
         "//packages/test-fixtures:srcs",
     ],
+    tools = ["node"],
 )
 
 bun_script_test(
@@ -91,6 +92,7 @@ bun_script_test(
     ] + _GO_READS,
     script = "check:go",
     tags = ["x86_64"],
+    tools = ["gofmt"],
 )
 
 filegroup(

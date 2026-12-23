@@ -1,6 +1,3 @@
-// read_only_token_mounted_test.go walks the server register mounts, with every kind of read-only
-// token, and holds each row, GET /ws/live and GET /ws/doc/{room} to the answer its read class
-// gives (read_only_token_test.go holds the helpers and the walk of each row's own chain).
 package api
 
 import (
@@ -29,26 +26,6 @@ func documentProcessOf(t *testing.T, documents docs.API) string {
 	return process
 }
 
-// TestTheMountedServerAnswersEachReadOnlyTokenByItsClass walks the server register mounted, test
-// hooks in, with every kind of read-only token. Caller-introspection routes skip the read-class
-// and cut refusals. Elsewhere, non-reads answer 403 READ_ONLY_TOKEN and reads other than
-// GET /api/v1/whoami, GET /api/v2/me, the reads of several records and rows of kind answers answer
-// a cut token 403 AS_OF_TOKEN_NOT_SERVED naming the cut. A route that passes the limited-token gate gives
-// its handler's own answer of its probe path, neither limited-token refusal nor a 401, since the
-// token resolved (or its scopes' OAUTH_SCOPE_REQUIRED, for a token that does not hold them).
-// GET /ws/live answers the cut token 403 AS_OF_TOKEN_NOT_SERVED naming the cut and every other
-// token 403 READ_ONLY_TOKEN. GET /api/v1/whoami and GET /api/v2/me answer every token
-// 200 with the cut it carries, null for none. GET /ws/doc/{room} answers each token the broker
-// issued as GET /ws/live does, the token with a cut 403 AS_OF_TOKEN_NOT_SERVED naming the cut and
-// GET /ws/doc/{room}, and each personal token 401 DOC_SOCKET_CREDENTIAL_REFUSED, since the
-// document socket looks no personal token up; each of those answers names the process the
-// document service names (documentProcessOf). A row is counted once its assertions have run, and
-// each token's count is held to the rows the registered server mounts, as the walk of
-// TestEveryRowAnswersEachReadOnlyTokenByItsClass is.
-//
-// Control: the document socket's gate run with liveSocketRoute in place of its own name
-// (documentSocketRoute) refuses the token with a cut naming GET /ws/live, and the row fails on
-// the message.
 func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})

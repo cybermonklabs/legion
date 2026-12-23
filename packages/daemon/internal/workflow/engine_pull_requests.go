@@ -21,13 +21,6 @@ func (e *Engine) samePullRequest(a, b record.PullRequest) bool {
 	return a.Number == b.Number && e.sameRepository(a.Repo, b.Repo)
 }
 
-// HearRepository QUEUES the repository an issue has just been recorded on, or its record corrected
-// onto, inside the transaction that writes the record (Config.HearRepository). It makes no stream
-// call under the lock and cannot fail the transaction: hearRecorded publishes once the transaction
-// has returned, and only then does GitHub intake hear the repository and the runtime keep a
-// repository cache of it. Admission calls it for the roots and orphans it records, and the engine
-// for the children it records and the records it corrects; a deployment that configures none is
-// told nothing.
 func (e *Engine) HearRepository(ctx context.Context, repo string) {
 	if hear := e.cfg.HearRepository; hear != nil {
 		hear(ctx, repo)
@@ -175,9 +168,6 @@ func (e *Engine) ownPullRequest(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	return pr, nil
 }
 
-// LeftBehind is record.LeftBehind under the deployment's configured renames: whether pr is a pull
-// request its issue left behind on another repository, which is none of the issue's and whose
-// close, merge or reopen is written on its row alone (writeLeftRow).
 func (e *Engine) LeftBehind(issue *record.Issue, pr *record.PullRequest) bool {
 	return record.LeftBehind(issue, pr, e.sameRepository)
 }

@@ -110,10 +110,6 @@ func issueAttachments(component model.ArchitectureTreeComponent) map[string]stri
 	return attachments
 }
 
-// The counting rule: a component counts every distinct issue whose effective set names it or
-// a component it contains, parents included, each once, with direct > inherited > contained
-// when several ways apply; own_* keeps only the issues naming this component itself. A `none`
-// row is inherited like an explicit one, and a closed issue can still be classified.
 func TestArchitectureTreeCountsAttachedWork(t *testing.T) {
 	t.Parallel()
 	handler, fake := newComponentTreeServer(t)
@@ -265,10 +261,6 @@ func TestArchitectureTreeCountsAttachedWork(t *testing.T) {
 	}
 }
 
-// A project's component model is every source's components together: an issue names ids from
-// two sources in one write, its children inherit both, the tree says which source defines each
-// component, and the reference graph resolves a component of either source. An external
-// component is still refused, whichever source defines it.
 func TestIssueComponentsFromEverySource(t *testing.T) {
 	t.Parallel()
 	handler, fake := newComponentTreeServer(t)
@@ -357,8 +349,6 @@ func TestIssueComponentsFromEverySource(t *testing.T) {
 	}
 }
 
-// Every refused shape names what was wrong with COMPONENTS_INPUT; other closed-issue writes
-// still answer ISSUE_CLOSED.
 func TestIssueComponentsInputValidation(t *testing.T) {
 	t.Parallel()
 	handler, _ := newComponentTreeServer(t)
@@ -416,13 +406,6 @@ func TestIssueComponentsInputValidation(t *testing.T) {
 	}
 }
 
-// TestAComponentsEditLeavesTheRowsADeleteAndInsertLeft holds writeIssueComponents, which writes an
-// edit that keeps a row as an upsert of it, to leaving the rows the writer before it left with a
-// delete and an insert. Two issues of CORE take each edit in turn, inherit to explicit, explicit to
-// explicit with other ids, explicit to none, and none to inherit, in one transaction per edit: one
-// through writeIssueComponents, the other through the earlier writer's statements. One
-// transaction's now() stamps both, so the two issues' rows, created_at and updated_at among them,
-// and their members must read the same, byte for byte, after every edit.
 // If this test fails because it is brittle, delete it.
 func TestAComponentsEditLeavesTheRowsADeleteAndInsertLeft(t *testing.T) {
 	t.Parallel()
@@ -501,21 +484,6 @@ func TestAComponentsEditLeavesTheRowsADeleteAndInsertLeft(t *testing.T) {
 	}
 }
 
-// TestAComponentsEditThatKeepsItsRowRecomputesNoSubtree holds writeIssueComponents and the triggers
-// of issue_resolved on issue_components (20261205103101) to recomputing no subtree for an edit that
-// keeps the issue's attachment row, explicit to explicit, explicit to none and none to explicit:
-// such an edit moves no owner. An edit to or from inherit adds or takes away the row and moves the
-// owner of the issue below, and each of those recomputes the subtree once, which shows that the
-// count reads the recompute's calls. Each edit is one transaction on a connection that counts the
-// calls of plpgsql functions (track_functions = 'pl'); before its commit the transaction sets its
-// constraints immediate, which runs its deferred triggers then. The calls of
-// issue_resolved_recompute it made are what pg_stat_xact_user_functions reads after that, less
-// what it read before the edit: the view reads the counts the session has not yet reported, and a
-// session reports them only while it is idle outside a transaction, at most once a second, so
-// they can hold an earlier transaction's calls but change inside this one only by its own.
-// Postgres lets a session set track_functions only where its login is a superuser or holds that
-// right, so the test skips without it, except on GitHub Actions, where it fails
-// (testdb.SkipOutsideCI).
 // If this test fails because it is brittle, delete it.
 func TestAComponentsEditThatKeepsItsRowRecomputesNoSubtree(t *testing.T) {
 	t.Parallel()
@@ -593,7 +561,6 @@ func TestAComponentsEditThatKeepsItsRowRecomputesNoSubtree(t *testing.T) {
 	}
 }
 
-// Without a source the tree is 404 SOURCE_NOT_FOUND, and like every read it needs a caller.
 func TestArchitectureTreeWithoutSource(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

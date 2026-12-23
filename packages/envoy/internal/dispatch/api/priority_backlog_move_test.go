@@ -1,10 +1,3 @@
-// priority_backlog_move_test.go holds the read of each issue's move into `backlog` or `icebox`
-// (backlogMoveLateral) to what it reads and to what it answers, in the two statements that splice
-// it: the second fault of the priorities read's statement (priorityReadQuery) and the listing with
-// `?moved=true` (listingTextsV1.walk.unpaged with $14 true, issueMovedJoin). The lateral reads the
-// issue's events newest first through the partial index events_backlog_moves
-// (store/migrations/20261125131100_events_backlog_moves.up.sql) and stops at the first event that
-// matches.
 package api
 
 import (
@@ -263,30 +256,6 @@ var backlogMoveSchemas = []struct {
 	}, true},
 }
 
-// TestTheBacklogMoveReadsTheNewestMoveThroughItsIndex holds the read of each issue's move into
-// backlog or icebox (backlogMoveLateral) to one walk back through events_backlog_moves for each
-// row it reads the move of, which stops at the first event it reads
-// (requireBacklogMoveThroughItsIndex), in the list of the second fault of the priorities read's
-// statement (priorityReadQuery), the plan of its CTE priorityBacklogListCTE, and in the listing
-// with `?moved=true`. The statement is read with the arguments readPriorities binds: the live
-// priorities, and no project. Its newest event reads events too, which is no read of a move, so
-// the check takes the list's own plan. The listing is read with the arguments the route binds for
-// `?project=BACK&moved=true`, and the check takes its whole plan. Each is read under four plans,
-// each run and measured: the generic plan that a prepared statement
-// settles on (explaintest.AnalyzedGenericPlan) and a plan made for the values, both with
-// sequential scans off and no other setting, as the package's plan tests read them
-// (explaintest.GenericPlan); a plan made for the values with the planner's default settings; and
-// a plan made for the values with bitmap scans off as well.
-//
-// The controls are three other indexes under the same name (backlogMoveSchemas): none, which is
-// the schema of main; an index of every event on (issue_key, seq); and a partial index whose
-// predicate is the type alone. The check run on each must fail under each plan, and the test fails
-// when it passes, since the check would then be one that cannot tell the read through the partial
-// index from a read of the issue's other events. Under the first three plans the planner reads
-// every event of the issue that the index of each control holds through a bitmap and sorts them
-// (PostgreSQL 18.7, 2026-11-24); the fourth plan is there so that the planner walks the index of
-// a control backwards instead, which only the check's Filter and its rows removed tell from the
-// read through the partial index.
 // If this test fails because it is brittle, delete it.
 func TestTheBacklogMoveReadsTheNewestMoveThroughItsIndex(t *testing.T) {
 	t.Parallel()
@@ -498,12 +467,6 @@ func requireBacklogMoveCells(t *testing.T, read, key string, want *backlogMove, 
 	return true
 }
 
-// TestTheBacklogMoveAnswersTheRowsItAnswersWithoutItsIndex holds the two statements that splice
-// backlogMoveLateral to the corpus of seedBacklogMoveCorpus: each row of the second fault of the
-// priorities read's statement carries the newest move into backlog or icebox that the corpus wrote
-// of it, the issue whose events record no such move carries neither cell, and in the listing with
-// `?moved=true` a row that stands in neither status carries neither cell, although most of those
-// were moved through backlog and icebox once.
 func TestTheBacklogMoveAnswersTheRowsItAnswersWithoutItsIndex(t *testing.T) {
 	t.Parallel()
 	corpus := seedBacklogMoveCorpus(t)

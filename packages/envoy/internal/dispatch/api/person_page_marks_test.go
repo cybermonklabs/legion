@@ -19,11 +19,6 @@ type personNodesMarksRead struct {
 	Total int `json:"total"`
 }
 
-// TestAPersonPageMarksAnEditedCommentAndADeletedOne holds the person page to R2 and R3 of
-// dispatch://INFRA-1523: alice writes two comments, edits the first and deletes the second, each
-// as their author, and bob reads her page. The edited comment's row carries the edit's time and
-// its new first line; the deleted comment keeps its row, with the delete's time and actor and an
-// empty title, which gives no part of the body the delete cleared.
 func TestAPersonPageMarksAnEditedCommentAndADeletedOne(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

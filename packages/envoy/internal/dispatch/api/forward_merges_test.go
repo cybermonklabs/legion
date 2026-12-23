@@ -429,13 +429,6 @@ func TestTheForwardMergeReadAnswersFromTheConflictWorker(t *testing.T) {
 	})
 }
 
-// TestTheForwardMergeReadSaysWhetherEachNewCommitMergesTheBase reads real commits through the
-// route and a real conflict worker. base_merges_only is true for a two-parent merge of the base
-// whatever tree it records: a clean merge, a merge that resolves a conflict at s5, which p11 and
-// the base both edit, and a merge that adds a file neither parent has. It is false for an
-// ordinary commit. forward_merge_only is true for the clean merge alone. The route's fake GitHub
-// serves acme/widgets, so the worker in front of the real one asks it about the origin fixture's
-// repository.
 func TestTheForwardMergeReadSaysWhetherEachNewCommitMergesTheBase(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)

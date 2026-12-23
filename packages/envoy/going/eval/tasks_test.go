@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The committed tasks refer to items in their seed, and the loader refuses malformed tasks.
 // If this test fails because it is brittle, delete it.
 func TestTheEvalSetHasItsShape(t *testing.T) {
 	tasks, err := LoadTasks(Files)
