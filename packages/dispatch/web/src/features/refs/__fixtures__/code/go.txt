@@ -1,0 +1,49 @@
+// firstMatch1 returns the index of the matching row.
+func firstMatch1(rows []int) (int, bool) {
+    for i, value := range rows {
+        if value == 1 {
+            return i, true
+        }
+    }
+    return 0, false
+}
+
+// firstMatch2 returns the index of the matching row.
+func firstMatch2(rows []int) (int, bool) {
+    for i, value := range rows {
+        if value == 2 {
+            return i, true
+        }
+    }
+    return 0, false
+}
+
+// firstMatch3 returns the index of the matching row.
+func firstMatch3(rows []int) (int, bool) {
+    for i, value := range rows {
+        if value == 3 {
+            return i, true
+        }
+    }
+    return 0, false
+}
+
+// firstMatch4 returns the index of the matching row.
+func firstMatch4(rows []int) (int, bool) {
+    for i, value := range rows {
+        if value == 4 {
+            return i, true
+        }
+    }
+    return 0, false
+}
+
+// firstMatch5 returns the index of the matching row.
+func firstMatch5(rows []int) (int, bool) {
+    for i, value := range rows {
+        if value == 5 {
+            return i, true
+        }
+    }
+    return 0, false
+}

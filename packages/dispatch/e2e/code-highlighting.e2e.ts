@@ -581,6 +581,41 @@ test("every known block is coloured when the highlighter's first load is slow", 
   }
 });
 
+test("JavaScript and SQL code blocks are coloured without downloading WebAssembly", async ({
+  page,
+  context,
+}) => {
+  const wasm = /\/assets\/wasm-[A-Za-z0-9_-]{8}\.js$/;
+  const engineRequests: URL[] = [];
+  context.on("request", (request) => {
+    const url = new URL(request.url());
+    if (wasm.test(url.pathname)) engineRequests.push(url);
+  });
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Lazy highlighting engines" });
+  const javascript = await openConversationBody(
+    page,
+    issue.key,
+    "comment",
+    "```javascript\nconst row = { name: 'Table' };\nconsole.log(row.name);\n```"
+  );
+  await expect
+    .poll(() => tokenColourCount(javascript.locator('pre[data-language="javascript"] > code')))
+    .toBeGreaterThan(1);
+  expect(engineRequests).toHaveLength(0);
+
+  const sql = await openConversationBody(
+    page,
+    issue.key,
+    "comment",
+    "```sql\nselect title, count(*) from issues group by title;\n```"
+  );
+  await expect
+    .poll(() => tokenColourCount(sql.locator('pre[data-language="sql"] > code')))
+    .toBeGreaterThan(1);
+  expect(engineRequests).toHaveLength(0);
+});
+
 const wideCode = `widths = [${Array.from({ length: 120 }, (_, index) => index).join(", ")}]`;
 const wideMarkdown = [
   ...Array.from({ length: 60 }, (_, index) => `Line ${index + 1}.`),

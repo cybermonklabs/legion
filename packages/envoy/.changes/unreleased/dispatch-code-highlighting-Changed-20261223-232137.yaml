@@ -1,0 +1,5 @@
+kind: Changed
+body: Dispatch highlights code without downloading a WebAssembly engine.
+time: 2026-12-23T23:21:37Z
+custom:
+  Issue: INFRA-5939

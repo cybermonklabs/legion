@@ -1,0 +1,44 @@
+// A lookup with an optional result.
+template <typename T>
+constexpr auto lookup_1(const std::vector<T>& rows) -> std::optional<T> {
+  for (const auto& row : rows) {
+    if (row == T{1}) return row;
+  }
+  return std::nullopt;
+}
+
+// A lookup with an optional result.
+template <typename T>
+constexpr auto lookup_2(const std::vector<T>& rows) -> std::optional<T> {
+  for (const auto& row : rows) {
+    if (row == T{2}) return row;
+  }
+  return std::nullopt;
+}
+
+// A lookup with an optional result.
+template <typename T>
+constexpr auto lookup_3(const std::vector<T>& rows) -> std::optional<T> {
+  for (const auto& row : rows) {
+    if (row == T{3}) return row;
+  }
+  return std::nullopt;
+}
+
+// A lookup with an optional result.
+template <typename T>
+constexpr auto lookup_4(const std::vector<T>& rows) -> std::optional<T> {
+  for (const auto& row : rows) {
+    if (row == T{4}) return row;
+  }
+  return std::nullopt;
+}
+
+// A lookup with an optional result.
+template <typename T>
+constexpr auto lookup_5(const std::vector<T>& rows) -> std::optional<T> {
+  for (const auto& row : rows) {
+    if (row == T{5}) return row;
+  }
+  return std::nullopt;
+}

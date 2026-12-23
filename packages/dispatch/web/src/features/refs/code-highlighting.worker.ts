@@ -1,6 +1,6 @@
 import type { CodeToken } from "@legion/proof-editor";
 import { createHighlighterCore, type HighlighterCore } from "shiki/core";
-import { createOnigurumaEngine } from "shiki/engine/oniguruma";
+import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
 import type { CodeLanguage } from "./code-languages";
 import type { WorkerReply } from "./worker-queue";
 
@@ -35,7 +35,7 @@ const grammars = {
 let engine: Promise<HighlighterCore> | undefined;
 function highlighter(): Promise<HighlighterCore> {
   engine ??= createHighlighterCore({
-    engine: createOnigurumaEngine(import("shiki/wasm")),
+    engine: createJavaScriptRegexEngine(),
     langs: [],
     themes: [
       import("shiki/themes/github-light-high-contrast.mjs"),
