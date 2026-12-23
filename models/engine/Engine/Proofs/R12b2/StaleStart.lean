@@ -594,7 +594,9 @@ private theorem finishNativeAfterDispositions (rules : Rules) {s : RuleRunner.St
     rw [typedEmpty]
     split
     · rfl
-    · rw [emptyDutyConclusion]
+    · change ({} : NativeDutyDrain.State).installWorkerNudges
+        (({} : NativeDutyDrain.State).conclude s.fleet 0 .a2 0 .a1 1) s.fleet 0 1 1 = {}
+      rw [emptyDutyConclusion]
       exact emptyWorkerNudgeInstall _ _ _ _
   have step := RuleRunner.Step.drain s rfl edge (fun i h => by rw [notAttached] at h; cases h)
     (Or.inr (Or.inr (by rw [notAttached]; intro h; cases h))) duties
@@ -682,7 +684,11 @@ private theorem allStaleDispositions (fault : Bool) (merge : OpaqueMerge.State) 
     let s := if fault then afterBadGrant merge else afterGoodGrant merge
     s.native.drain.coveredAtSwitch s.fleet 0 1 := by
   dsimp only
-  apply NativeDrain.State.coveredAtSwitchOfNoneHeld _ _ _ _ _ (noGrantLeftPending fault merge)
+  have workers : (if fault then afterBadGrant merge else afterGoodGrant merge).native.drain.workerCovered
+      (if fault then afterBadGrant merge else afterGoodGrant merge).fleet 0 := by
+    intro w found
+    cases fault <;> cases found
+  apply NativeDrain.State.coveredAtSwitchOfNoneHeld _ _ _ _ _ (noGrantLeftPending fault merge) workers
   intro addr effect found
   have known := effectsAreKnown fault merge addr effect found
   rcases known with rfl | rfl | ⟨rfl, rfl⟩
