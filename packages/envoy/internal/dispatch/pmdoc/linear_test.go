@@ -35,8 +35,12 @@ func runLinearRow(t *testing.T) {
 			}
 			runCountedLeaf(t, row, leaf)
 		})
+		if leaf.stepsFull != 0 {
+			t.Run(name+"/"+leaf.operation+" steps", func(t *testing.T) {
+				runCountedSteps(t, row, leaf)
+			})
+		}
 	}
-	runCountedSteps(t, row)
 }
 
 // linearReading records each leaf's own builder size and its measured bounds.
@@ -133,7 +137,7 @@ func renderGrowthShape(shape, unit string, body func(int) string, label string) 
 // each closer is quadratic, as is a renderer that searches the remaining text from each opener.
 // ParseRendering exercises shapes that the write's element limit would reject at large sizes.
 // Each shape runs at two sizes, and the a_b& render runs again in counted steps up to 512 KiB
-// (countedStepRows).
+// (stepsFull).
 func TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText(t *testing.T) {
 	runLinearRow(t)
 }
@@ -192,8 +196,11 @@ func delimiterAndOpenerShapes() []countedShape {
 		}
 	}
 	for _, repeat := range []string{"[a", "a_b&", "<a", "[^a"} {
-		shapes = append(shapes, renderGrowthShape(repeat, "repeat",
-			func(n int) string { return strings.Repeat(repeat, n) }, ""))
+		shape := renderGrowthShape(repeat, "repeat", func(n int) string { return strings.Repeat(repeat, n) }, "")
+		if repeat == "a_b&" {
+			shape.stepsFull = (512 << 10) / len(repeat)
+		}
+		shapes = append(shapes, shape)
 	}
 	return withLinearReadings(shapes, delimiterAndOpenerReadings)
 }

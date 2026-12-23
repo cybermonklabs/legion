@@ -1,25 +1,27 @@
-package main
+// Package genbytealg generates the overlay of GOROOT's internal/bytealg that pmdoc's counted test
+// build compiles (buildCounted, which generates it from the GOROOT it is about to compile with).
+// For each search internal/bytealg writes in assembly on amd64 and arm64, the overlay builds the Go
+// form instead, and each search it holds adds the bytes it read to one count, which the counted
+// build reads (SearchedBytes). It refuses an internal/bytealg with a file or a function it has no
+// rule for, such as a new assembly search: the count would not see a search there.
+package genbytealg
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/build/constraint"
 	"go/format"
 	"go/parser"
 	"go/printer"
 	"go/token"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 )
-
-// command runs this generator from the repository's root.
-const command = "go -C packages/envoy run ./internal/dispatch/pmdoc/genbytealg"
 
 // countedArchitectures are those the counted build runs on: CI's arm64 test legs and amd64
 // machines. On them the overlay builds the Go form of each search in place of its assembly;
@@ -34,27 +36,61 @@ var countedArchitectures = []string{"amd64", "arm64"}
 // never called.
 var searchFamilies = []string{"indexbyte", "count", "index"}
 
+// comparisonFamilies are laid out as searchFamilies are, and stay in assembly: they compare two
+// texts rather than search one, and the count leaves them out, as it leaves out the runtime's
+// copies.
+var comparisonFamilies = []string{"compare", "equal"}
+
+// goFiles hold searches written in Go on every architecture: Rabin-Karp's and the backward byte
+// search.
+var goFiles = []string{"bytealg.go", "lastindexbyte_generic.go"}
+
+// reading is how many bytes of its text a search read, which its answer gives.
+type reading int
+
+const (
+	// throughByte is a forward search for one byte: through its match, or every byte where there
+	// is none.
+	throughByte reading = iota
+	// throughSeparator is a forward search for its second argument: through the end of its match,
+	// or every byte where there is none.
+	throughSeparator
+	// backToMatch is a backward search: from the end back to its match, or every byte where there
+	// is none.
+	backToMatch
+	// everyByte is a count, which reads every byte.
+	everyByte
+)
+
 // wrapped are the searches the overlay counts, by the file of their Go form: each becomes
-// uncounted<name>, and <name> calls it and adds the bytes it read, which its answer gives. A
-// forward search reads through its match, or to the end where there is none; a backward one reads
-// from the end back to its match; and one that reads all reads every byte.
+// uncounted<name>, and <name> calls it and adds the bytes it read.
 var wrapped = []struct {
-	file, name, reads string
-	// matchArgument is the argument whose length is a forward search's match, or -1 for one byte.
-	matchArgument int
+	file, name string
+	reads      reading
 }{
-	{"indexbyte_generic.go", "IndexByte", "forward", -1},
-	{"indexbyte_generic.go", "IndexByteString", "forward", -1},
-	{"count_generic.go", "Count", "all", 0},
-	{"count_generic.go", "CountString", "all", 0},
-	{"lastindexbyte_generic.go", "LastIndexByte", "backward", 0},
-	{"lastindexbyte_generic.go", "LastIndexByteString", "backward", 0},
-	{"bytealg.go", "IndexRabinKarp", "forward", 1},
-	{"bytealg.go", "LastIndexRabinKarp", "backward", 0},
+	{"indexbyte_generic.go", "IndexByte", throughByte},
+	{"indexbyte_generic.go", "IndexByteString", throughByte},
+	{"count_generic.go", "Count", everyByte},
+	{"count_generic.go", "CountString", everyByte},
+	{"lastindexbyte_generic.go", "LastIndexByte", backToMatch},
+	{"lastindexbyte_generic.go", "LastIndexByteString", backToMatch},
+	{"bytealg.go", "IndexRabinKarp", throughSeparator},
+	{"bytealg.go", "LastIndexRabinKarp", backToMatch},
 }
 
-// countedFile is added to internal/bytealg: the count every wrapper adds to, and the function
-// pmdoc's counted build reads it by.
+// unwrapped are the other functions of the files the overlay knows, which it leaves uncounted:
+// the comparisons; the hashes of a separator; an allocation; the Go form of Index, which is never
+// called (searchFamilies); and the assembly's settings and Go backups, which it leaves out with
+// the assembly.
+var unwrapped = []string{
+	"Compare", "CompareString", "runtime_cmpstring", "abigen_runtime_cmpstring",
+	"Equal", "abigen_runtime_memequal", "abigen_runtime_memequal_varlen",
+	"hashStr", "hashStrRev", "MakeNoZero",
+	"Index", "IndexString", "Cutover", "init", "countGeneric", "countGenericString",
+}
+
+// countedFile is added to internal/bytealg: the count every wrapper adds to, and the function the
+// counted build reads it by.
 const countedFile = "counted.go"
 
 const countedSource = `package bytealg
@@ -90,59 +126,39 @@ func countAll(length int) {
 }
 `
 
-// testFile is added to pmdoc's test package in the counted build alone: it reads the count, which
-// no other build of pmdoc's tests has.
-const testFile = "counted_std_search_test.go"
-
-const testSource = `package pmdoc
-
-import _ "unsafe" // for go:linkname
-
-//go:linkname stdSearchedBytes internal/bytealg.SearchedBytes
-func stdSearchedBytes() uint64
-
-func init() { countedStdSearched = stdSearchedBytes }
-`
-
-// manifest is manifest.json: what the overlay was written from and what it holds, which the
-// counted build checks before it compiles.
-type manifest struct {
-	Go      string `json:"go"`
-	Command string `json:"command"`
-	// Sources is the SHA-256 of every file of GOROOT's internal/bytealg, by name.
-	Sources map[string]string `json:"sources"`
-	// Overlay is the SHA-256 of each file of this directory that the overlay puts in
-	// internal/bytealg under the same name.
-	Overlay map[string]string `json:"overlay"`
-	// Removed are the files of internal/bytealg the overlay takes out.
-	Removed []string `json:"removed"`
-	// Tests is the SHA-256 of each file of this directory the overlay adds to pmdoc's tests.
-	Tests map[string]string `json:"tests"`
+// Overlay is what the counted build compiles in place of GOROOT's internal/bytealg.
+type Overlay struct {
+	// Files are the overlay's files by name: each replaces the file of internal/bytealg of its
+	// name, or is added to it.
+	Files map[string][]byte
+	// Removed are the files of internal/bytealg the overlay leaves out.
+	Removed []string
 }
 
-// generate returns the files of the overlay of dir, GOROOT's internal/bytealg of Go version,
-// and its manifest.json, by name.
-func generate(dir, version string) (map[string][]byte, error) {
+// Generate returns the overlay of dir, a GOROOT's src/internal/bytealg.
+func Generate(dir string) (Overlay, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, err
+		return Overlay{}, err
 	}
-	m := manifest{Go: version, Command: command, Sources: map[string]string{}, Overlay: map[string]string{}, Tests: map[string]string{}}
 	sources := map[string][]byte{}
 	for _, entry := range entries {
 		if !entry.Type().IsRegular() {
-			return nil, fmt.Errorf("%s holds %s, which is not a regular file", dir, entry.Name())
+			return Overlay{}, fmt.Errorf("%s holds %s, which is not a regular file", dir, entry.Name())
 		}
 		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
 		if err != nil {
-			return nil, err
+			return Overlay{}, err
 		}
 		sources[entry.Name()] = data
-		m.Sources[entry.Name()] = digest(data)
 	}
 	if _, ok := sources[countedFile]; ok {
-		return nil, fmt.Errorf("%s already holds %s, the file the overlay adds", dir, countedFile)
+		return Overlay{}, fmt.Errorf("%s already holds %s, the file the overlay adds", dir, countedFile)
 	}
+	if err := checkLayout(dir, sources); err != nil {
+		return Overlay{}, fmt.Errorf("%s: %w", dir, err)
+	}
+	var overlay Overlay
 	edited := map[string][]byte{}
 	read := func(name string) ([]byte, error) {
 		if data, ok := edited[name]; ok {
@@ -160,63 +176,96 @@ func generate(dir, version string) (map[string][]byte, error) {
 		} {
 			data, err := read(name)
 			if err != nil {
-				return nil, err
+				return Overlay{}, err
 			}
 			if edited[name], err = retag(data, change); err != nil {
-				return nil, fmt.Errorf("%s: %w", name, err)
+				return Overlay{}, fmt.Errorf("%s: %w", name, err)
 			}
 		}
 		for _, arch := range countedArchitectures {
 			for _, extension := range []string{".s", ".go"} {
 				name := family + "_" + arch + extension
 				if _, ok := sources[name]; ok {
-					m.Removed = append(m.Removed, name)
+					overlay.Removed = append(overlay.Removed, name)
 				}
 			}
 		}
 	}
-	slices.Sort(m.Removed)
+	slices.Sort(overlay.Removed)
 	for _, search := range wrapped {
 		data, err := read(search.file)
 		if err != nil {
-			return nil, err
+			return Overlay{}, err
 		}
-		if edited[search.file], err = wrap(data, search.name, search.reads, search.matchArgument); err != nil {
-			return nil, fmt.Errorf("%s: %w", search.file, err)
+		if edited[search.file], err = wrap(data, search.name, search.reads); err != nil {
+			return Overlay{}, fmt.Errorf("%s: %w", search.file, err)
 		}
 	}
-	files := map[string][]byte{}
+	edited[countedFile] = []byte(countedSource)
+	overlay.Files = map[string][]byte{}
 	for name, data := range edited {
-		header := fmt.Sprintf("// Code generated by %s from %s's internal/bytealg/%s. DO NOT EDIT.\n\n", command, version, name)
+		header := "// Code generated by genbytealg. DO NOT EDIT.\n\n"
+		if _, ok := sources[name]; ok {
+			header = fmt.Sprintf("// Code generated by genbytealg from internal/bytealg/%s. DO NOT EDIT.\n\n", name)
+		}
 		formatted, err := format.Source(append([]byte(header), data...))
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", name, err)
+			return Overlay{}, fmt.Errorf("%s: %w", name, err)
 		}
-		files[name] = formatted
-		m.Overlay[name] = digest(formatted)
+		overlay.Files[name] = formatted
 	}
-	for _, added := range []struct {
-		name, source string
-		into         map[string]string
-	}{{countedFile, countedSource, m.Overlay}, {testFile, testSource, m.Tests}} {
-		formatted, err := format.Source([]byte(fmt.Sprintf("// Code generated by %s. DO NOT EDIT.\n\n%s", command, added.source)))
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", added.name, err)
-		}
-		files[added.name] = formatted
-		added.into[added.name] = digest(formatted)
-	}
-	encoded, err := json.MarshalIndent(m, "", "  ")
-	if err != nil {
-		return nil, err
-	}
-	files["manifest.json"] = append(encoded, '\n')
-	return files, nil
+	return overlay, nil
 }
 
-func digest(data []byte) string {
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
+// checkLayout refuses a file that builds on a counted architecture and a function that the
+// overlay has no rule for: either could hold a search the count would not see.
+func checkLayout(dir string, sources map[string][]byte) error {
+	known := map[string]bool{}
+	for _, name := range goFiles {
+		known[name] = true
+	}
+	for _, family := range slices.Concat(searchFamilies, comparisonFamilies) {
+		known[family+"_generic.go"], known[family+"_native.go"] = true, true
+		for _, arch := range countedArchitectures {
+			known[family+"_"+arch+".s"], known[family+"_"+arch+".go"] = true, true
+		}
+	}
+	functions := map[string]bool{}
+	for _, name := range unwrapped {
+		functions[name] = true
+	}
+	for _, search := range wrapped {
+		functions[search.name] = true
+	}
+	for _, name := range slices.Sorted(maps.Keys(sources)) {
+		if !known[name] {
+			for _, arch := range countedArchitectures {
+				context := build.Default
+				context.GOARCH = arch
+				builds, err := context.MatchFile(dir, name)
+				if err != nil {
+					return err
+				}
+				if builds {
+					return fmt.Errorf("%s builds on %s, and genbytealg has no rule for it: a search it holds would not be counted", name, arch)
+				}
+			}
+			continue
+		}
+		if filepath.Ext(name) != ".go" {
+			continue
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), name, sources[name], parser.SkipObjectResolution)
+		if err != nil {
+			return err
+		}
+		for _, decl := range file.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && !functions[fn.Name.Name] {
+				return fmt.Errorf("%s declares func %s, and genbytealg has no rule for it: were it a search, the count would not see it", name, fn.Name.Name)
+			}
+		}
+	}
+	return nil
 }
 
 // widen builds a Go form on the counted architectures too.
@@ -268,8 +317,9 @@ func retag(src []byte, change func(constraint.Expr) constraint.Expr) ([]byte, er
 }
 
 // wrap renames src's function name to uncounted<name> and adds name, which calls it and counts the
-// bytes it read. The function must answer one int and take the searched text first.
-func wrap(src []byte, name, reads string, matchArgument int) ([]byte, error) {
+// bytes it read. The function must take the searched text and what it searches for, and answer
+// one int.
+func wrap(src []byte, name string, reads reading) ([]byte, error) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "", src, parser.ParseComments)
 	if err != nil {
@@ -285,7 +335,10 @@ func wrap(src []byte, name, reads string, matchArgument int) ([]byte, error) {
 		return nil, fmt.Errorf("no func %s", name)
 	}
 	results := decl.Type.Results
-	if results == nil || len(results.List) != 1 || len(results.List[0].Names) != 0 || fmt.Sprint(results.List[0].Type) != "int" {
+	if results == nil || len(results.List) != 1 || len(results.List[0].Names) != 0 {
+		return nil, fmt.Errorf("func %s does not answer one int", name)
+	}
+	if result, ok := results.List[0].Type.(*ast.Ident); !ok || result.Name != "int" {
 		return nil, fmt.Errorf("func %s does not answer one int", name)
 	}
 	var params []string
@@ -294,7 +347,7 @@ func wrap(src []byte, name, reads string, matchArgument int) ([]byte, error) {
 			params = append(params, param.Name)
 		}
 	}
-	if len(params) == 0 || matchArgument >= len(params) {
+	if len(params) != 2 {
 		return nil, fmt.Errorf("func %s takes %d arguments, not the text and what it searches for", name, len(params))
 	}
 	var signature bytes.Buffer
@@ -308,18 +361,14 @@ func wrap(src []byte, name, reads string, matchArgument int) ([]byte, error) {
 	}
 	var count string
 	switch reads {
-	case "forward":
-		match := "1"
-		if matchArgument >= 0 {
-			match = "len(" + params[matchArgument] + ")"
-		}
-		count = fmt.Sprintf("countForward(len(%s), answer, %s)", params[0], match)
-	case "backward":
+	case throughByte:
+		count = fmt.Sprintf("countForward(len(%s), answer, 1)", params[0])
+	case throughSeparator:
+		count = fmt.Sprintf("countForward(len(%s), answer, len(%s))", params[0], params[1])
+	case backToMatch:
 		count = fmt.Sprintf("countBackward(len(%s), answer)", params[0])
-	case "all":
+	case everyByte:
 		count = fmt.Sprintf("countAll(len(%s))", params[0])
-	default:
-		return nil, fmt.Errorf("func %s reads %q", name, reads)
 	}
 	fmt.Fprintf(&out, "\n// %s is uncounted%s, and counts the bytes it read.\n%s {\n\tanswer := uncounted%s(%s)\n\t%s\n\treturn answer\n}\n",
 		name, name, signature.String(), name, strings.Join(params, ", "), count)

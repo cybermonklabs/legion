@@ -47,6 +47,8 @@ type countedShape struct {
 	prepare          func(t *testing.T, size int) (units, characters int, run func() countedResult)
 	// prepareWalks prepares the ygo comparison using the same input as prepare.
 	prepareWalks func(t *testing.T, size int) (units, characters int, run func() countedResult)
+	// stepsFull, when not zero, is the largest size of the leaf's counted steps (runCountedSteps).
+	stepsFull int
 }
 
 // countedResult holds the answer until the allocation measurement ends.
@@ -218,9 +220,10 @@ func countedCommand(t *testing.T, what string, env []string, dir, binary string,
 	return out, nil
 }
 
-// buildCounted instruments every non-standard dependency in count mode, and builds the standard
-// library's searches from bytealgCountDir (countedStdOverlay). The command-line -race=false
-// overrides GOFLAGS, including when cgo is disabled.
+// buildCounted instruments every non-standard dependency and countedStdPackages in count mode,
+// builds internal/bytealg from genbytealg's overlay (countedStdToolchain), and refuses a build
+// whose standard-library counts are dead (countedStdLive). The command-line -race=false overrides
+// GOFLAGS, including when cgo is disabled.
 func buildCounted(t *testing.T) error {
 	t.Helper()
 	// go runs in the checkout's copy of this package: under Bazel the test's working directory is
@@ -263,16 +266,17 @@ func buildCounted(t *testing.T) error {
 	}
 	countedBuild.dir = dir
 	countedBuild.binary = filepath.Join(dir, "pmdoc.test")
-	overlay, err := countedStdOverlay(t, checkout, dir)
+	toolchain, err := countedStdToolchain(t, checkout, dir)
 	if err != nil {
 		return err
 	}
-	if _, err := countedCommand(t, "build the counted pmdoc test binary", nil, checkout, "go", "test", "-c", "-race=false", "-overlay="+overlay,
-		"-cover", "-covermode=count", "-coverpkg="+strings.Join(packages, ","), "-o", countedBuild.binary, "."); err != nil {
+	if _, err := countedCommand(t, "build the counted pmdoc test binary", toolchain.env, checkout, toolchain.binary, "test", "-c", "-race=false",
+		"-overlay="+toolchain.overlay, "-cover", "-covermode=count", "-coverpkg="+strings.Join(slices.Concat(packages, countedStdPackages), ","),
+		"-o", countedBuild.binary, "."); err != nil {
 		return err
 	}
 	countedBuild.modules = modules
-	return nil
+	return countedStdLive(t, countedBuild.binary)
 }
 
 // readCountedProfile reads the text file that testing writes when the child finishes.
@@ -360,33 +364,48 @@ func runCountedLeaf(t *testing.T, row string, leaf countedShape) {
 	if err := countedBuildReady(t); err != nil {
 		t.Fatal(err)
 	}
-	var none *countedStatementRun
-	if leaf.heavyBody {
-		countedBuild.noneOnce.Do(func() { countedBuild.none, countedBuild.noneErr = readCountedNone(t) })
-		if countedBuild.noneErr != nil {
-			t.Fatal(countedBuild.noneErr)
-		}
-		none = &countedBuild.none
-	}
+	none := countedNone(t, leaf)
 	var samples [2]countedSample
 	for i, size := range leaf.sizes {
 		if leaf.fixedSize && i == 1 {
 			break
 		}
-		samples[i] = readCountedSample(t, row, leaf, size, none, false)
-		if leaf.prepareWalks != nil {
-			walks := readCountedSample(t, row, leaf, size, nil, true)
-			if walks.units != samples[i].units || walks.characters != samples[i].characters {
-				t.Fatalf("%s at %d: Update and its ygo comparison built different inputs", leaf.name, size)
-			}
-			samples[i].walks = &walks
-		}
+		samples[i] = readCountedLeafSample(t, row, leaf, size, none)
 	}
 	failures, readings := countedVerdict(leaf.countedLeaf, samples)
 	t.Log(readings)
 	for _, failure := range failures {
 		t.Error(failure)
 	}
+}
+
+// countedNone is the startup baseline a heavy-body leaf subtracts, read once for every leaf; nil for
+// any other leaf.
+func countedNone(t *testing.T, leaf countedShape) *countedStatementRun {
+	t.Helper()
+	if !leaf.heavyBody {
+		return nil
+	}
+	countedBuild.noneOnce.Do(func() { countedBuild.none, countedBuild.noneErr = readCountedNone(t) })
+	if countedBuild.noneErr != nil {
+		t.Fatal(countedBuild.noneErr)
+	}
+	return &countedBuild.none
+}
+
+// readCountedLeafSample reads the leaf at size, with its ygo comparison of the same input where it
+// has one.
+func readCountedLeafSample(t *testing.T, row string, leaf countedShape, size int, none *countedStatementRun) countedSample {
+	t.Helper()
+	sample := readCountedSample(t, row, leaf, size, none, false)
+	if leaf.prepareWalks != nil {
+		walks := readCountedSample(t, row, leaf, size, nil, true)
+		if walks.units != sample.units || walks.characters != sample.characters {
+			t.Fatalf("%s at %d: Update and its ygo comparison built different inputs", leaf.name, size)
+		}
+		sample.walks = &walks
+	}
+	return sample
 }
 
 // readCountedSample subtracts the prepare-only child's statement total from the whole child's
@@ -456,7 +475,7 @@ func readCountedSample(t *testing.T, row string, leaf countedShape, size int, no
 		units: measured.Units, characters: measured.Characters, operation: operation, withPreparation: withPreparation,
 		operationByModule: op.byModule, countedBytes: measured.Bytes, invokingBytes: plain.Bytes,
 		searchedBytes: measured.Stages.Parse + measured.Stages.Render, scanBytes: measured.Stages.Scan, stdBytes: measured.Stages.Std,
-		updateItems: measured.Stages.Update, busiest: op.busiest, busiestBlock: op.busiestBlock,
+		stdStatements: op.std, updateItems: measured.Stages.Update, busiest: op.busiest, busiestBlock: op.busiestBlock,
 	}
 }
 
@@ -606,23 +625,26 @@ func printCountedMeasurement(t *testing.T, result countedMeasurement) {
 	fmt.Printf("%s%s\n", countedMark, encoded)
 }
 
-// countedProfile keeps the weighted statement total and the blocks in the producer's order.
+// countedProfile keeps the weighted statement total of pmdoc and its modules, that of
+// countedStdPackages apart, and the blocks in the producer's order.
 type countedProfile struct {
-	total  uint64
-	blocks []countedProfileBlock
+	total, std uint64
+	blocks     []countedProfileBlock
 }
 
 type countedProfileBlock struct {
 	position, module  string
 	statements, count uint64
+	std               bool
 }
 
-// countedProfileDifference keeps the work after subtracting preparation, in all and by module.
-// It also keeps the block whose operation count is nearest to wrapping.
+// countedProfileDifference keeps the work after subtracting preparation, in all and by module, and
+// the statements of countedStdPackages apart. It also keeps the block whose operation count is
+// nearest to wrapping.
 type countedProfileDifference struct {
-	total, busiest uint64
-	byModule       map[string]uint64
-	busiestBlock   string
+	total, std, busiest uint64
+	byModule            map[string]uint64
+	busiestBlock        string
 }
 
 // countedWorkBetween compares profiles from the same binary. The testing package emits every
@@ -631,12 +653,24 @@ func countedWorkBetween(prepared, whole countedProfile) (countedProfileDifferenc
 	if len(prepared.blocks) != len(whole.blocks) {
 		return countedProfileDifference{}, fmt.Errorf("the prepare-only and whole profiles have %d and %d blocks", len(prepared.blocks), len(whole.blocks))
 	}
-	op := countedProfileDifference{byModule: make(map[string]uint64)}
+	if whole.std < prepared.std {
+		return countedProfileDifference{}, fmt.Errorf("the whole profile counts %d statements of %s, fewer than the prepare-only profile's %d",
+			whole.std, strings.Join(countedStdPackages, ", "), prepared.std)
+	}
+	op := countedProfileDifference{std: whole.std - prepared.std, byModule: make(map[string]uint64)}
 	for i, after := range whole.blocks {
 		before := prepared.blocks[i]
 		if before.position != after.position || before.statements != after.statements {
 			return countedProfileDifference{}, fmt.Errorf("the prepare-only profile has %s (%d statements), but the whole profile has %s (%d statements) at block %d",
 				before.position, before.statements, after.position, after.statements, i+1)
+		}
+		if after.std {
+			// Each child's work after the operation, the report of its measurement among it, runs
+			// these packages too, and need not run the same blocks in both: only their totals compare.
+			if after.count > before.count && after.count-before.count > op.busiest {
+				op.busiest, op.busiestBlock = after.count-before.count, after.position
+			}
+			continue
 		}
 		if after.count < before.count {
 			return countedProfileDifference{}, fmt.Errorf("the block %s has whole count %d below its prepare-only count %d", after.position, after.count, before.count)
@@ -656,8 +690,9 @@ func countedWorkBetween(prepared, whole countedProfile) (countedProfileDifferenc
 // countedPosition matches the start and end positions after a file name in a coverage profile.
 var countedPosition = regexp.MustCompile(`^[0-9]+\.[0-9]+,[0-9]+\.[0-9]+$`)
 
-// parseCountedProfile reads a count-mode coverage profile and sums statements times executions.
-// It refuses unknown packages and counts outside the nonnegative signed 64-bit range.
+// parseCountedProfile reads a count-mode coverage profile and sums statements times executions,
+// those of countedStdPackages apart. It refuses unknown packages and counts outside the
+// nonnegative signed 64-bit range.
 func parseCountedProfile(r io.Reader, modules map[string]string) (countedProfile, error) {
 	lines := bufio.NewScanner(r)
 	if !lines.Scan() && lines.Err() != nil {
@@ -680,7 +715,8 @@ func parseCountedProfile(r io.Reader, modules map[string]string) (countedProfile
 		}
 		pkg := path.Dir(file)
 		module, ok := modules[pkg]
-		if !ok {
+		std := slices.Contains(countedStdPackages, pkg)
+		if !ok && !std {
 			return countedProfile{}, fmt.Errorf("profile line %q: package %q is not counted", line, pkg)
 		}
 		readNumber := func(field, raw string) (uint64, error) {
@@ -698,12 +734,16 @@ func parseCountedProfile(r io.Reader, modules map[string]string) (countedProfile
 		if err != nil {
 			return countedProfile{}, err
 		}
+		sum := &result.total
+		if std {
+			sum = &result.std
+		}
 		hi, work := bits.Mul64(statements, count)
-		if hi != 0 || work > math.MaxUint64-result.total {
+		if hi != 0 || work > math.MaxUint64-*sum {
 			return countedProfile{}, fmt.Errorf("profile line %q: statement total overflows uint64", line)
 		}
-		result.total += work
-		result.blocks = append(result.blocks, countedProfileBlock{position: block, module: module, statements: statements, count: count})
+		*sum += work
+		result.blocks = append(result.blocks, countedProfileBlock{position: block, module: module, statements: statements, count: count, std: std})
 	}
 	if err := lines.Err(); err != nil {
 		return countedProfile{}, err

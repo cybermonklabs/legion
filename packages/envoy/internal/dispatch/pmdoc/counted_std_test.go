@@ -1,166 +1,132 @@
 package pmdoc
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/genbytealg"
 )
 
-// The counted build compiles GOROOT's internal/bytealg from bytealgCountDir, which genbytealg
-// writes: the Go form of each search the standard library writes in assembly, counting the bytes
-// it reads. The coverage counters see the loops of pmdoc and its modules, not the bytes a search
-// in the standard library reads, so this count is the one that sees such a search repeated over
-// the rest of a text.
-const (
-	bytealgCountDir     = "testdata/bytealgcount"
-	bytealgCountCommand = "go -C packages/envoy run ./internal/dispatch/pmdoc/genbytealg"
-)
+// The counted build counts the standard library's searches in two stages of their own, apart from
+// the statements of pmdoc and its modules, so no leaf's recorded ceiling moves with them:
+//   - Std, the bytes internal/bytealg's searches read. internal/bytealg writes them in assembly,
+//     which no coverage counter sees, so the build compiles it from genbytealg's overlay: the Go
+//     form of each search, which adds the bytes it read to one count.
+//   - The statements of countedStdPackages, whose searches are Go loops, which coverage counts.
+//
+// The runtime's copies and comparisons (memmove, memequal) and the loops of the standard library's
+// other packages stay uncounted.
+
+// countedStdPackages are the standard-library packages whose statements the counted build counts:
+// those pmdoc searches a text with.
+var countedStdPackages = []string{"bytes", "strings", "unicode/utf8"}
+
+// countedStdReader is the file the counted build adds to pmdoc's tests to read the overlay's count.
+// It is testdata, so no other build compiles it: no other has the function it links to.
+const countedStdReader = "testdata/bytealgcount/counted_std_search_test.go"
 
 // countedStdSearched reads the bytes the standard library's searches have read in this process.
-// The counted build's counted_std_search_test.go sets it; in any other build it reads none.
+// countedStdReader sets it in the counted build; in any other build it reads none.
 var countedStdSearched = func() uint64 { return 0 }
 
-// bytealgCountManifest is genbytealg's manifest.json.
-type bytealgCountManifest struct {
-	Go      string            `json:"go"`
-	Sources map[string]string `json:"sources"`
-	Overlay map[string]string `json:"overlay"`
-	Removed []string          `json:"removed"`
-	Tests   map[string]string `json:"tests"`
+// countedToolchain is the go command that builds the counted binary, and the overlay it builds
+// with.
+type countedToolchain struct {
+	binary, overlay string
+	env             []string
 }
 
-// countedStdOverlay writes, into dir, the overlay that puts bytealgCountDir into the build go runs
-// in checkout, and returns its path. It refuses a GOROOT whose internal/bytealg is not the one the
-// directory was generated from, and a directory that does not hold what genbytealg wrote: the
-// overlay replaces whole files of one Go release, so after an upgrade it would build an old search
-// or none.
-func countedStdOverlay(t *testing.T, checkout, dir string) (string, error) {
+// countedStdToolchain generates, into dir, genbytealg's overlay of the internal/bytealg of the
+// GOROOT that go reads in checkout, and returns that GOROOT's go command. go refuses an overlay of a
+// file beneath GOMODCACHE, where GOTOOLCHAIN=auto installs a toolchain it downloads, so the build
+// then names that GOROOT by a link in dir.
+func countedStdToolchain(t *testing.T, checkout, dir string) (countedToolchain, error) {
 	t.Helper()
-	env, err := countedCommand(t, "read the go command's GOROOT", nil, checkout, "go", "env", "GOROOT", "GOVERSION")
+	env, err := countedCommand(t, "read the go command's GOROOT", nil, checkout, "go", "env", "GOROOT", "GOVERSION", "GOMODCACHE")
 	if err != nil {
-		return "", err
+		return countedToolchain{}, err
 	}
-	lines := strings.Split(strings.TrimSpace(string(env)), "\n")
-	if len(lines) != 2 {
-		return "", fmt.Errorf("go env GOROOT GOVERSION printed %q, want two lines", env)
+	lines := strings.Split(strings.TrimSuffix(string(env), "\n"), "\n")
+	if len(lines) != 3 {
+		return countedToolchain{}, fmt.Errorf("go env GOROOT GOVERSION GOMODCACHE printed %q, want three lines", env)
 	}
-	bytealg, version := filepath.Join(lines[0], "src", "internal", "bytealg"), lines[1]
-	generated := filepath.Join(checkout, bytealgCountDir)
-	data, err := os.ReadFile(filepath.Join(generated, "manifest.json"))
+	goroot, version, modcache := lines[0], lines[1], lines[2]
+	overlay, err := genbytealg.Generate(filepath.Join(goroot, "src", "internal", "bytealg"))
 	if err != nil {
-		return "", err
+		return countedToolchain{}, fmt.Errorf("generate the counted build's internal/bytealg from %s's: %w", version, err)
 	}
-	var manifest bytealgCountManifest
-	if err := json.Unmarshal(data, &manifest); err != nil {
-		return "", fmt.Errorf("%s/manifest.json: %w", bytealgCountDir, err)
+	root := goroot
+	if within, err := filepath.Rel(modcache, goroot); err == nil && filepath.IsLocal(within) {
+		root = filepath.Join(dir, "goroot")
+		if err := os.Symlink(goroot, root); err != nil {
+			return countedToolchain{}, err
+		}
 	}
-	sources, err := fileDigests(bytealg)
-	if err != nil {
-		return "", err
+	generated := filepath.Join(dir, "bytealg")
+	if err := os.Mkdir(generated, 0o755); err != nil {
+		return countedToolchain{}, err
 	}
-	if differences := digestDifferences(manifest.Sources, sources); len(differences) != 0 {
-		return "", fmt.Errorf("GOROOT's internal/bytealg (%s, %s) differs from the one %s was generated from (%s): %s. Generate it again from the repository's root: %s",
-			version, bytealg, bytealgCountDir, manifest.Go, strings.Join(differences, "; "), bytealgCountCommand)
+	bytealg := filepath.Join(root, "src", "internal", "bytealg")
+	replace := map[string]string{filepath.Join(checkout, filepath.Base(countedStdReader)): filepath.Join(checkout, countedStdReader)}
+	for name, content := range overlay.Files {
+		path := filepath.Join(generated, name)
+		if err := os.WriteFile(path, content, 0o644); err != nil {
+			return countedToolchain{}, err
+		}
+		replace[filepath.Join(bytealg, name)] = path
 	}
-	written, err := fileDigests(generated)
-	if err != nil {
-		return "", err
-	}
-	delete(written, "manifest.json")
-	want := map[string]string{}
-	maps.Copy(want, manifest.Overlay)
-	maps.Copy(want, manifest.Tests)
-	if differences := digestDifferences(want, written); len(differences) != 0 {
-		return "", fmt.Errorf("%s does not hold what genbytealg wrote: %s. Generate it again from the repository's root: %s",
-			bytealgCountDir, strings.Join(differences, "; "), bytealgCountCommand)
-	}
-	replace := map[string]string{}
-	for name := range manifest.Overlay {
-		replace[filepath.Join(bytealg, name)] = filepath.Join(generated, name)
-	}
-	for _, name := range manifest.Removed {
+	for _, name := range overlay.Removed {
 		replace[filepath.Join(bytealg, name)] = ""
-	}
-	for name := range manifest.Tests {
-		replace[filepath.Join(checkout, name)] = filepath.Join(generated, name)
 	}
 	encoded, err := json.Marshal(map[string]any{"Replace": replace})
 	if err != nil {
-		return "", err
+		return countedToolchain{}, err
 	}
-	overlay := filepath.Join(dir, "overlay.json")
-	return overlay, os.WriteFile(overlay, encoded, 0o644)
+	path := filepath.Join(dir, "overlay.json")
+	if err := os.WriteFile(path, encoded, 0o644); err != nil {
+		return countedToolchain{}, err
+	}
+	return countedToolchain{binary: filepath.Join(root, "bin", "go"), overlay: path, env: []string{"GOROOT=" + root, "GOTOOLCHAIN=local"}}, nil
 }
 
-// fileDigests is the SHA-256 of each file in dir, by name.
-func fileDigests(dir string) (map[string]string, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, err
-	}
-	digests := map[string]string{}
-	for _, entry := range entries {
-		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
-		if err != nil {
-			return nil, err
-		}
-		sum := sha256.Sum256(data)
-		digests[entry.Name()] = hex.EncodeToString(sum[:])
-	}
-	return digests, nil
-}
-
-// digestDifferences names each file that was added, removed or changed from want to got.
-func digestDifferences(want, got map[string]string) []string {
-	var differences []string
-	for _, name := range slices.Sorted(maps.Keys(want)) {
-		switch digest, ok := got[name]; {
-		case !ok:
-			differences = append(differences, name+" is gone")
-		case digest != want[name]:
-			differences = append(differences, name+" changed")
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(got)) {
-		if _, ok := want[name]; !ok {
-			differences = append(differences, name+" was added")
-		}
-	}
-	return differences
-}
-
-// stdCheckMode is the counted child that reports the bytes one strings.IndexByte of
-// stdCheckBytes bytes reads.
+// stdCheckMode is the counted child that runs a strings.IndexByte and a strings.LastIndexAny over
+// stdCheckBytes bytes, and reports the bytes the first read.
 const (
 	stdCheckMode  = "std-check"
 	stdCheckBytes = 1001
 )
 
-// TestTheCountedBuildCountsTheBytesStandardLibrarySearchesRead holds the count beside the
-// counted build's statements: its GOROOT matches bytealgCountDir (countedStdOverlay, through
-// countedBuildReady), and in the counted build a strings.IndexByte that reaches its match at the
-// last of 1,001 bytes adds those bytes. A build the overlay did not reach would count none, and
-// every counted leaf would then pass a search the standard library repeats.
-func TestTheCountedBuildCountsTheBytesStandardLibrarySearchesRead(t *testing.T) {
-	t.Parallel()
-	if err := countedBuildReady(t); err != nil {
-		t.Fatal(err)
-	}
-	measured, err := runCountedChild(t, countedBuild.binary, "the counted build's standard-library search", "", countedModeEnv+"="+stdCheckMode)
+// countedStdLive refuses a counted build whose standard-library counts are dead: checkGrowth takes
+// two zero readings for no work, so every counted leaf would then pass a search the standard
+// library repeats. In binary, a strings.IndexByte that reaches its match at the last of
+// stdCheckBytes bytes adds them to Std, and a strings.LastIndexAny that finds nothing in them runs a
+// statement of strings for each, beside the statements of countedStdPackages the rest of the child
+// runs.
+func countedStdLive(t *testing.T, binary string) error {
+	t.Helper()
+	what := "the counted build's standard-library check"
+	profile := filepath.Join(t.TempDir(), "profile.txt")
+	measured, err := runCountedChild(t, binary, what, profile, countedModeEnv+"="+stdCheckMode)
 	if err != nil {
-		t.Fatal(err)
+		return err
+	}
+	counted, err := readCountedProfile(profile, what)
+	if err != nil {
+		return err
 	}
 	if measured.Stages.Std < stdCheckBytes {
-		t.Fatalf("the counted build counted %d bytes for a strings.IndexByte that read %d: its standard-library searches are not the ones %s holds", measured.Stages.Std, stdCheckBytes, bytealgCountDir)
+		return fmt.Errorf("the counted build counted %d bytes for a strings.IndexByte that read %d: its internal/bytealg is not genbytealg's overlay",
+			measured.Stages.Std, stdCheckBytes)
 	}
-	t.Logf("the counted build counted %d bytes for a strings.IndexByte that read %d", measured.Stages.Std, stdCheckBytes)
+	if counted.std < stdCheckBytes {
+		return fmt.Errorf("the counted build counted %d statements of %s in a child whose strings.LastIndexAny read %d bytes: coverage does not count them",
+			counted.std, strings.Join(countedStdPackages, ", "), stdCheckBytes)
+	}
+	return nil
 }
 
 // stdCheck is the counted child of stdCheckMode.
@@ -172,6 +138,9 @@ func stdCheck(t *testing.T) countedMeasurement {
 	end := readCountedStages()
 	if found != stdCheckBytes-1 {
 		t.Fatalf("strings.IndexByte found ';' at %d of %d bytes, want the last", found, len(text))
+	}
+	if found := strings.LastIndexAny(text, "#"); found >= 0 {
+		t.Fatalf("strings.LastIndexAny found '#' at %d of %d bytes that hold none", found, len(text))
 	}
 	return countedMeasurement{Stages: countedStages{Std: end.Std - start.Std}}
 }

@@ -90,15 +90,17 @@ type countedLeaf struct {
 }
 
 // countedSample keeps the builder's size apart from the body's length and the two builds' counts
-// apart. Searched bytes sum ParseWork and RenderWork; scan bytes count ScanWork alone; standard-
-// library search bytes count what internal/bytealg's searches read during the operation, which
-// only the counted build counts.
+// apart. Searched bytes sum ParseWork and RenderWork; scan bytes count ScanWork alone. Only the
+// counted build counts the standard library's searches: standard-library search bytes are those
+// internal/bytealg's searches read during the operation, and standard-library statements those of
+// countedStdPackages that the whole child ran past the prepare-only child's, the digest and report
+// of its answer among them.
 type countedSample struct {
 	units, characters           int
 	operation, withPreparation  uint64
 	countedBytes, invokingBytes uint64
 	searchedBytes, scanBytes    uint64
-	stdBytes                    uint64
+	stdBytes, stdStatements     uint64
 	busiest                     uint64
 	busiestBlock                string
 	operationByModule           map[string]uint64
@@ -107,8 +109,9 @@ type countedSample struct {
 }
 
 // countedVerdict returns one diagnostic per broken bound and the readings. A fixed budget
-// measures only the cap. Growth leaves judge the three search stages separately; the standard
-// library's searches by their growth alone, since no leaf records a ceiling for them.
+// measures only the cap. Growth leaves judge the three search stages and the standard library's
+// statements separately; the standard library's two by their growth alone, since no leaf records a
+// ceiling for them.
 func countedVerdict(leaf countedLeaf, samples [2]countedSample) (failures []string, readings string) {
 	small, large := samples[0], samples[1]
 	measured := samples[:]
@@ -117,8 +120,9 @@ func countedVerdict(leaf countedLeaf, samples [2]countedSample) (failures []stri
 	}
 	for _, sample := range measured {
 		readings += fmt.Sprintf("%d %ss (%d body characters): %d operation-only statements, %d bytes allocated in the counted build, "+
-			"%d searched bytes, %d scan bytes, %d standard-library search bytes, busiest block %q ran %d times; ", sample.units, leaf.unit, sample.characters,
-			sample.operation, sample.countedBytes, sample.searchedBytes, sample.scanBytes, sample.stdBytes, sample.busiestBlock, sample.busiest)
+			"%d searched bytes, %d scan bytes, %d standard-library search bytes, %d standard-library statements, busiest block %q ran %d times; ",
+			sample.units, leaf.unit, sample.characters, sample.operation, sample.countedBytes, sample.searchedBytes, sample.scanBytes,
+			sample.stdBytes, sample.stdStatements, sample.busiestBlock, sample.busiest)
 		if len(sample.operationByModule) != 0 {
 			readings += fmt.Sprintf("operation-only statements by module: %v; ", sample.operationByModule)
 		}
@@ -280,6 +284,7 @@ func countedVerdict(leaf countedLeaf, samples [2]countedSample) (failures []stri
 		checkCeiling(stage.name, stage.after, 1, stage.recorded)
 	}
 	checkGrowth("standard-library search bytes", small.stdBytes, large.stdBytes, true)
+	checkGrowth("standard-library statements", small.stdStatements, large.stdStatements, true)
 	if small.walks != nil || large.walks != nil {
 		if small.walks == nil || large.walks == nil {
 			failures = append(failures, leaf.name+": missing a ygo comparison")

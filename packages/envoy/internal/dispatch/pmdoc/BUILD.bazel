@@ -26,7 +26,6 @@ COUNTED = [
     "TestParseIsLinearInFootnoteReferences",
     "TestRenderIsLinearOnRunsFootnoteLabelsAndLineFeeds",
     "TestSearchSnippetIsLinearInItsSource",
-    "TestTheCountedBuildCountsTheBytesStandardLibrarySearchesRead",
     "TestUnclosedRawHTMLShapesParseAndRenderLinearly",
     "TestUpdateIsLinearInTheBlockCount",
 ]
@@ -324,6 +323,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/bytelru",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc/genbytealg",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted",
         "//packages/envoy/internal/dispatch/text",
@@ -383,10 +383,11 @@ go_test_part(
 # test -c), with the declared Go SDK and module proxy, in the tree of its declared files
 # (source_tree, testcheckout): the counted packages' sources (counted_go_srcs), this package's test
 # files, the schema they embed and their testdata and fixture, and the workspace and module files
-# (the go tool's //:go_work). The build takes the SDK's internal/bytealg from testdata/bytealgcount,
-# an overlay that counts the bytes the standard library's searches read (counted_std_test.go). A
-# file it does not declare is not in the tree, so it runs in the sandbox and Bazel can reuse its
-# result.
+# (the go tool's //:go_work). The build compiles the SDK's internal/bytealg from the overlay
+# genbytealg generates from that SDK's GOROOT, which counts the bytes the standard library's
+# searches read, and counts the statements of strings, bytes and unicode/utf8
+# (counted_std_test.go). A file it does not declare is not in the tree, so it runs in the sandbox
+# and Bazel can reuse its result.
 # keep
 go_test_part(
     name = "pmdoc_counted_test",
@@ -597,6 +598,7 @@ go_srcs(
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/dispatch/bytelru",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc/genbytealg",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted",
         "//packages/envoy/internal/dispatch/text",
