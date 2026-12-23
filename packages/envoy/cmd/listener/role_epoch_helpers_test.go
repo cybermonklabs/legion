@@ -64,9 +64,10 @@ func mustGrantEpochRole(t *testing.T, registry *store.Registry, sessionID, insta
 
 // openEpochListenerStore opens the store of another listener on client's account, the role bucket
 // the test's own listener serves among its buckets, with options after its replica count (a clock
-// of its own, say), and waits for its caches as a listener's start waits for them. A row grants
-// through it what another listener grants: a claim landing beside the test's listener, or one
-// stamped by a clock that is not the test listener's.
+// of its own, say), and waits as waitForRegistry does: for its caches, as a listener's start does,
+// and then until its interest copy is served (Servable), which a listener's start does not wait
+// for. A row grants through it what another listener grants: a claim landing beside the test's
+// listener, or one stamped by a clock that is not the test listener's.
 func openEpochListenerStore(t *testing.T, client *bus.Client, options ...store.OpenOption) *store.Registry {
 	t.Helper()
 	registry, err := store.Open(t.Context(), client.Conn, append([]store.OpenOption{store.WithReplicas(1)}, options...)...)

@@ -32,11 +32,11 @@ import (
 func TestHealthzIsDegradedOnceACachesReadsCannotCompleteForTheBound(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		cache    string
-		degraded bool
+		cache, watcher string
+		degraded       bool
 	}{
-		{cache: "session", degraded: true},
-		{cache: "role claim"},
+		{cache: "session", watcher: "session registry", degraded: true},
+		{cache: "role claim", watcher: "role claims"},
 	} {
 		t.Run(row.cache, func(t *testing.T) {
 			t.Parallel()
@@ -65,7 +65,7 @@ func TestHealthzIsDegradedOnceACachesReadsCannotCompleteForTheBound(t *testing.T
 			// their keys from the stream's leader fail, on a clock the test moves.
 			clock := &listenerClock{now: time.Now()}
 			waits := &kvwatchtest.HeldWaits{}
-			incomplete := incompleteReadWatcher(t, client, clock.Now, waits)
+			incomplete := incompleteReadWatcher(t, client, row.watcher, clock.Now, waits)
 			caches := listenerCaches(registry, sessions, nil, nil)
 			for i := range caches {
 				if caches[i].name == row.cache {
@@ -103,7 +103,7 @@ func TestHealthzIsDegradedOnceACachesReadsCannotCompleteForTheBound(t *testing.T
 			}
 			reported, _ := body["error"].(string)
 			if code != http.StatusOK || body["status"] != "degraded" ||
-				!strings.HasPrefix(reported, "session KV read unavailable: session registry (KV bucket healthz-incomplete-read): "+kvwatch.ErrReadIncomplete.Error()) ||
+				!strings.HasPrefix(reported, "session KV read unavailable: "+row.watcher+" (KV bucket healthz-incomplete-read): "+kvwatch.ErrReadIncomplete.Error()) ||
 				!strings.Contains(reported, natsgo.ErrConnectionClosed.Error()) {
 				t.Fatalf("/healthz past the stale bound = %d %v, want 200 degraded naming the session KV read and its watcher's bucket, %q and the reads' own %q",
 					code, body, kvwatch.ErrReadIncomplete, natsgo.ErrConnectionClosed)
@@ -211,8 +211,8 @@ func (c incompleteReads) ReadErr() error { return c.watcher.ReadErr() }
 // once its scan has ended finds the stream past what the read applied, and the read then reads the
 // newest record of its keys from the stream's leader (kvwatch's completeRead) on a closed
 // connection (kvwatchtest.ClosedLeaderReads), which fails, so no read completes. Its copy keeps
-// nothing. It measures on now and keeps its waits, unfired, on waits.
-func incompleteReadWatcher(t *testing.T, client *bus.Client, now func() time.Time, waits *kvwatchtest.HeldWaits) *kvwatch.Watcher {
+// nothing. It measures on now, keeps its waits, unfired, on waits, and is named name.
+func incompleteReadWatcher(t *testing.T, client *bus.Client, name string, now func() time.Time, waits *kvwatchtest.HeldWaits) *kvwatch.Watcher {
 	t.Helper()
 	const bucket = "healthz-incomplete-read"
 	kv, err := bus.EnsureKeyValue(t.Context(), client.Conn, client.JS(), &natsgo.KeyValueConfig{Bucket: bucket})
@@ -226,7 +226,7 @@ func incompleteReadWatcher(t *testing.T, client *bus.Client, now func() time.Tim
 		t.Fatalf("purge the bucket's stream: %v", err)
 	}
 	handle := bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), kvwatchtest.ClosedLeaderReads(t, kv.Streams()))
-	w := kvwatch.New("session registry", handle, discardingCache{}, kvwatch.WithNow(now), kvwatch.WithAfterFunc(waits.After),
+	w := kvwatch.New(name, handle, discardingCache{}, kvwatch.WithNow(now), kvwatch.WithAfterFunc(waits.After),
 		kvwatch.WithStreamProbeInterval(0))
 	t.Cleanup(w.Stop)
 	return w

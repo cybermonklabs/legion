@@ -178,10 +178,10 @@ func (p *pending) all() []*pendingWait {
 
 // pausedWatch is a first read's watch whose consumer the server holds paused from its creation
 // until resume (nats-server v2.11+ consumer pause, which stops delivery before the consumer
-// fetches its next record, v2.15.4 consumer.go:5608-5612): the watch creates its watcher on the
-// bucket, pauses the watcher's consumer, and holds the watcher, as heldCreate does, until the test
-// lets it go. Records written meanwhile are stored and not delivered, so the bucket can replace one
-// ahead of the consumer's cursor.
+// fetches its next record; consumer.go:5611-5615 of the fork go.mod pins): the watch creates its
+// watcher on the bucket, pauses the watcher's consumer, and holds the watcher, as heldCreate does,
+// until the test lets it go. Records written meanwhile are stored and not delivered, so the bucket
+// can replace one ahead of the consumer's cursor.
 type pausedWatch struct {
 	// ctx bounds the requests the test makes of the consumer, and lends its deadline to the
 	// pause's: the moment the test's waits give up (testwait.Context).

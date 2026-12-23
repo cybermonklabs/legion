@@ -669,7 +669,7 @@ func holdAReadPastTheLiveWindow(t *testing.T) heldRead {
 }
 
 // While a read of the bucket is under way, a listing and the live count with AtStaleEpisodeStart
-// drop no row for age: a row that read live when the
+// drop no row for age, and Lookup answers the record the copy holds: a row that read live when the
 // read began is still listed and counted live, with or without the ids filter, inside the stale
 // bound, since the copy cannot see the heartbeats that renewed its session meanwhile. A row that
 // already read unresponsive then still reads unresponsive: the read moves no row's state either
