@@ -90,7 +90,7 @@ def State.answer (s : State) (r : Reservation) : Reply × World :=
 
 inductive Action where
   | eligibility (issue : IssueId) | reserve (id : Nat) | reply (id : Nat) | release (id : Nat)
-  | stopWaiting (issue : IssueId) | world (event : Event) | reboot
+  | stopWaiting (issue : IssueId) | world (event : Event) | external | reboot
   deriving DecidableEq, Repr
 
 inductive Step : State → Part → Action → State → Prop where
@@ -102,6 +102,7 @@ inductive Step : State → Part → Action → State → Prop where
       (fresh : s.requests id = none)
       (rank : ∀ j y other, s.candidate j y other → s.precedesOrTies i route j other) :
       Step s .daemon (.reserve id) { s with
+        world := { s.world with daemon := { s.world.daemon with slots := i :: s.world.daemon.slots } }
         occupied := ⟨id, x.key i, x.row.basis, route⟩ :: s.occupied
         requests := put s.requests id (some ⟨id, x.key i, x.row.basis, route⟩) }
   | answer (s : State) (id : Nat) (r : Reservation)
@@ -114,7 +115,10 @@ inductive Step : State → Part → Action → State → Prop where
         ∃ x, s.world.dispatch.issues r.key.issue = some x ∧
           (x.key r.key.issue ≠ r.key ∨ x.row.status = .done ∨ x.row.status = .backlog ∨
             x.row.status = .icebox ∨ x.row.status = .triage)) :
-      Step s .daemon (.release r.id) { s with occupied := s.occupied.filter (fun q => q.id != r.id) }
+      Step s .daemon (.release r.id) { s with
+        world := { s.world with daemon := { s.world.daemon with
+          slots := s.world.daemon.slots.filter (· != r.key.issue) } }
+        occupied := s.occupied.filter (fun q => q.key.issue != r.key.issue) }
   | stopWaiting (s : State) (i : IssueId) (x : Issue) (actor : StopActor)
       (found : s.world.dispatch.issues i = some x) (todo : x.row.status = .todo)
       (authorized : x.custody.authorizesStop actor) :
@@ -126,6 +130,9 @@ inductive Step : State → Part → Action → State → Prop where
       (move : Move s.world p act after)
       (allowed : match act with | .admit _ | .reserve _ | .release _ | .intent .. => False | _ => True) :
       Step s p (.world act) { s with world := after }
+  | external (s : State) (p : Part) (after : World)
+      (frame : ∀ f : Fact, p ≠ f.owner → after.read f = s.world.read f) :
+      Step s p .external { s with world := after }
   | reboot (s : State) : Step s .daemon .reboot s
 
 private theorem answerFramesWorld (s : State) (r : Reservation) (f : Fact)
@@ -145,6 +152,7 @@ theorem admissionPreservesOtherOwners {s t : State} {p : Part} {e : Action}
   cases move <;> refine ⟨?_, ?_, ?_⟩
   all_goals first
   | intro f other; exact everyWriteUsesFactOwner (by assumption) f other
+  | intro f other; solve | exact (by apply_assumption; exact other)
   | intro f other; exact answerFramesWorld _ _ f other
   | intro f other; cases f <;> first | rfl | exact (other rfl).elim
   | intro other; exact (other rfl).elim
@@ -211,6 +219,7 @@ private def single (testIssue : Issue) (eligible : Bool) : State := {
   eligibility := put (fun _ => none) 0 (some ⟨testIssue.row.basis, eligible⟩) }
 private def reserved (route : Route) (testIssue : Issue) (eligible : Bool) : State :=
   { single testIssue eligible with
+    world := { (single testIssue eligible).world with daemon := { slots := [0] } }
     occupied := [hold route testIssue]
     requests := put (fun _ => none) 4 (some (hold route testIssue)) }
 
@@ -243,7 +252,7 @@ private theorem oneCandidate (x : Issue) (route : Route) (localRoute : Issue.rou
 
 theorem alreadyWorkingReservesWithoutStatusWrite :
     Step (single active true) .daemon (.reserve 4) (reserved .alreadyWorking active true) ∧
-    (reserved .alreadyWorking active true).world = (single active true).world ∧
+    (reserved .alreadyWorking active true).world.dispatch.issues = (single active true).world.dispatch.issues ∧
     (reserved .alreadyWorking active true).wanted key := by
   exact ⟨oneCandidate active .alreadyWorking (Or.inl rfl) rfl, rfl,
     active, hold .alreadyWorking active, by simp [reserved], rfl, rfl, rfl,
@@ -252,7 +261,9 @@ theorem alreadyWorkingReservesWithoutStatusWrite :
 private def unanswered : State := reserved .needsGrant todo true
 private def blocked : State := { unanswered with eligibility := put unanswered.eligibility 0 (some ⟨todo.row.basis, false⟩) }
 private def refused : State := { blocked with replies := put blocked.replies 4 (some (.refused .noCurrentEligibility)) }
-private def freed : State := { refused with occupied := [] }
+private def freed : State := { refused with
+  world := { refused.world with daemon := { refused.world.daemon with slots := [] } }
+  occupied := [] }
 
 theorem todoReservationStaysHeldUntilGrantDisposition :
     Step (single todo true) .daemon (.reserve 4) unanswered ∧

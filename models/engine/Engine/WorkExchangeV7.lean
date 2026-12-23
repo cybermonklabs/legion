@@ -21,7 +21,7 @@ structure WorkState where
   replies : Table Nat WorkReply := fun _ => none
 
 inductive WorkAction where
-  | engine (action : Action) | enqueue (id : Nat) | answer (id : Nat)
+  | engine (action : Action) | external | enqueue (id : Nat) | answer (id : Nat)
   deriving DecidableEq, Repr
 
 -- Request ID is a durable sender identity. A transport retry cannot overwrite
@@ -29,6 +29,8 @@ inductive WorkAction where
 inductive WorkStep : WorkState → Part → WorkAction → WorkState → Prop where
   | engine (s : WorkState) (p : Part) (e : Action) (t : State) (step : Step s.engine p e t) :
       WorkStep s p (.engine e) { s with engine := t }
+  | external (s : WorkState) (p : Part) (next : State) :
+      WorkStep s p .external { s with engine := next }
   | enqueue (s : WorkState) (id : Nat) (duty : DispatchDuty)
       (ready : duty.effect.ready s.engine.world) (unused : s.requests id = none) :
       WorkStep s .daemon (.enqueue id) { s with requests := put s.requests id (some duty) }

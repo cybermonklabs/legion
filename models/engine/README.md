@@ -12,6 +12,8 @@ Dispatch owns the issue, current run epoch, custody, committed rank, check and d
 
 `AdmissionV19` models the two approved admission routes. Dispatch publishes whether blockers hold at the current issue revision. A `todo` issue reserves a slot before its grant is sent and starts no architect until the grant commits; refusal is a distinct answer and permits releasing that reservation. An already-working issue reserves a slot and gets a wanted architect without a redundant status write. The state projection passes the wanted architect and held slot into the v7 session model. Capacity waiting before reservation is not engine stranding.
 
+`Engine.V7.Fleet.Step` composes admission, sessions, project release, work replies and terminal replies over one shared world. `stepProjectsAdmission`, `stepProjectsWork`, `stepProjectsTerminal`, and `reachabilityProjects` preserve steps and reachability; the corresponding fairness transfer proves the three correlated reply results for a fair fleet run. `admissionReachesArchitectAttempt` starts from the empty fleet and creates, admits and records an architect attempt in one trace. `reachableSlotsAgree` ties the session slot list to the reservations, and `staleReleaseCannotReopen` checks the release episode. The separate runtime, delivery and issue progress proofs have not been lifted merely by proving these projections.
+
 ## R9: what the proof checks
 
 | Result | Model theorem and assumptions |

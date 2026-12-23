@@ -3,6 +3,7 @@ import Engine.ControlsV7
 import Engine.WorkExchangeV7
 import Engine.AdmissionV19
 import Engine.V6Controls
+import Engine.FleetAdmissionWitness
 
 #print axioms Engine.V6.everyWriteUsesFactOwner
 #print axioms Engine.V6.onlyAuthorizedCloseWritesDone
@@ -51,3 +52,13 @@ import Engine.V6Controls
 #print axioms Engine.V7.Admission.stopRacingGrantRefusesAndReleases
 #print axioms Engine.V6.fairRecordedStartWitness
 #print axioms Engine.V7.fairRecordedReportWitness
+#print axioms Engine.V7.Fleet.stepProjectsAdmission
+#print axioms Engine.V7.Fleet.stepProjectsWork
+#print axioms Engine.V7.Fleet.stepProjectsTerminal
+#print axioms Engine.V7.Fleet.reachabilityProjects
+#print axioms Engine.V7.Fleet.reachableSlotsAgree
+#print axioms Engine.V7.Fleet.admissionReachesArchitectAttempt
+#print axioms Engine.V7.Fleet.staleReleaseCannotReopen
+#print axioms Engine.V7.Fleet.r9A_fleetAdmissionAnswered
+#print axioms Engine.V7.Fleet.r9A_fleetWorkAnswered
+#print axioms Engine.V7.Fleet.r9A_fleetTerminalAnswered

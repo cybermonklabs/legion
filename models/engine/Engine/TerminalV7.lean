@@ -15,13 +15,15 @@ structure TerminalState where
   architectNext : Table Nat IssueId := fun _ => none
 
 inductive TerminalAction where
-  | engine (action : Action) | submit (id : Nat) | answer (id : Nat)
+  | engine (action : Action) | external | submit (id : Nat) | answer (id : Nat)
   deriving DecidableEq, Repr
 
 inductive TerminalStep : TerminalState → Part → TerminalAction → TerminalState → Prop where
   | engine (s : TerminalState) (owner : Part) (action : Action) (next : State)
       (step : Step s.engine owner action next) :
       TerminalStep s owner (.engine action) { s with engine := next }
+  | external (s : TerminalState) (p : Part) (next : State) :
+      TerminalStep s p .external { s with engine := next }
   | submit (s : TerminalState) (id : Nat) (req : TerminalRequest) (fresh : s.outbox id = none) :
       TerminalStep s .agent (.submit id) { s with outbox := put s.outbox id (some req) }
   | accept (s : TerminalState) (id : Nat) (req : TerminalRequest) (after : World)
