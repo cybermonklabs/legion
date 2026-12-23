@@ -20,6 +20,9 @@ import (
 type Log interface {
 	// Create records a new session with no events and no lease, or returns a session with the same key.
 	Create(ctx context.Context, creator event.Actor, s SessionSpec) (uuid.UUID, error)
+	// CreateTaskChild commits a child and the input waking it together while the parent's
+	// lease is live. The specification must name a parent and a stable task key.
+	CreateTaskChild(ctx context.Context, s SessionSpec, parentEpoch int64, task string) (uuid.UUID, error)
 	// Children are the children of parent that its close reaches: those not started detached, in
 	// the order they were created.
 	Children(ctx context.Context, parent uuid.UUID) ([]uuid.UUID, error)

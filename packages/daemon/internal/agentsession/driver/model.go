@@ -44,8 +44,11 @@ func (s *session) callModel(e core.CallModel) error {
 	if !s.stillCalling(e) {
 		return nil
 	}
+	if e.Step > int64(s.d.cfg.MaxModelSteps) {
+		return s.failReply(e, event.CodeStepLimit, fmt.Errorf("the turn used its %d model steps", s.d.cfg.MaxModelSteps))
+	}
 	if s.setupErr != nil {
-		return s.failReply(e, s.setupErr)
+		return s.failReply(e, event.CodeProviderError, s.setupErr)
 	}
 	if err := s.compactIfFull(); err != nil {
 		return err
@@ -55,17 +58,28 @@ func (s *session) callModel(e core.CallModel) error {
 		// cancel_applied is not written yet. No model call is made after the core read either.
 		return nil
 	}
+	if s.setupErr != nil {
+		return s.failReply(e, event.CodeProviderError, s.setupErr)
+	}
 	// Every route's request is built from the window as it stands now, so the one request_seq
 	// recorded on each attempt names what each was sent.
 	requestSeq := s.fed
 	var current event.WindowHead
-	if s.window.Checkpoint == nil || s.window.Checkpoint.WindowHead == nil {
-		current = reqctx.WindowHead(s.reqHead, s.d.tools.Specs(s.allowed))
+	if s.policyHead != nil {
+		current = *s.policyHead
+	} else {
+		current = reqctx.WindowHead(s.reqHead, s.d.tools.Specs(s.base))
+		current.WorkspaceAtOpen = s.workspace != nil
+		current.WorkspaceTools = s.workspaceTools(s.base)
 	}
 	sid, turn, step := s.id, int(e.Turn), int(e.Step)
 	live := s.d.live
-	configure := func(req modelcall.Request) modelcall.Request {
+	workspaceChanges := s.window.WorkspaceChanges
+	configure := func(req modelcall.Request, route modelcall.Route) modelcall.Request {
 		req.Time, req.OutputTokens = s.d.cfg.ModelTime, s.d.cfg.OutputTokens
+		if route.Model.ToolChanges {
+			req.ToolChanges = workspaceChanges(current, req)
+		}
 		req.OnText = func(text string) error {
 			live.Delta(sid, turn, step, false, text)
 			return nil
@@ -78,11 +92,11 @@ func (s *session) callModel(e core.CallModel) error {
 	firstRoute := s.routes[0]
 	firstReq, err := s.window.Build(current, reqctx.Target{API: firstRoute.Model.Endpoint.Kind, Model: firstRoute.Model.ID})
 	if err != nil {
-		return s.failReply(e, fmt.Errorf("build the request: %w", err))
+		return s.failReply(e, event.CodeProviderError, fmt.Errorf("build the request: %w", err))
 	}
 	// The active call owns projection builds until modelFinished.
 	window := s.window
-	firstReq = configure(firstReq)
+	firstReq = configure(firstReq, firstRoute)
 	ctx, cancel := context.WithCancel(s.ctx())
 	run := &modelRun{turn: e.Turn, step: e.Step, cancel: cancel}
 	s.model = run
@@ -95,7 +109,7 @@ func (s *session) callModel(e core.CallModel) error {
 				return firstReq, nil
 			}
 			req, err := window.Build(current, reqctx.Target{API: route.Model.Endpoint.Kind, Model: route.Model.ID})
-			return configure(req), err
+			return configure(req, route), err
 		}
 		defer cancel()
 		var written []int64
@@ -144,11 +158,11 @@ func (s *session) modelFinished(r modelResult) error {
 	}
 	e := core.CallModel{Turn: r.run.turn, Step: r.run.step}
 	failed := r.out.Answer == nil && !r.run.cancelled.Load() && s.ctx().Err() == nil
-	if failed && len(r.seqs) == 0 {
-		return s.failReply(e, errors.New("the model call recorded no attempt"))
+	if failed && len(r.seqs) == 0 && r.out.Code != event.CodeCostLimit {
+		return s.failReply(e, event.CodeProviderError, errors.New("the model call recorded no attempt"))
 	}
-	retry := failed && tooLarge(r.out) && s.retried != e
-	if failed && !retry {
+	retry := failed && r.out.Code == event.CodeContextOverflow && s.retried != e
+	if failed && !retry && r.out.Code != event.CodeCostLimit {
 		s.terminal[r.seqs[len(r.seqs)-1]] = faultOf(r.out.Code)
 	}
 	if err := s.catchUp(); err != nil {
@@ -170,21 +184,9 @@ func (s *session) modelFinished(r modelResult) error {
 	return s.callModel(e)
 }
 
-// tooLarge says whether a route of a call was too small for the request: the context window cut
-// it, or the route was skipped for its known window.
-func tooLarge(out modelcall.Outcome) bool {
-	for _, a := range out.Attempts {
-		if a.Code == event.CodeContextOverflow {
-			return true
-		}
-	}
-	return false
-}
-
-// failReply records a model call that could not be made, as a failed attempt that ends its turn
-// with provider_error.
-func (s *session) failReply(e core.CallModel, cause error) error {
-	a := modelcall.Attempt{Err: cause, Code: event.CodeProviderError}
+// failReply records a model call that could not be made and the reason it ends the turn.
+func (s *session) failReply(e core.CallModel, code event.TurnCode, cause error) error {
+	a := modelcall.Attempt{Err: cause, Code: code}
 	if len(s.routes) > 0 {
 		a.Route = s.routes[0]
 	}
@@ -196,13 +198,19 @@ func (s *session) failReply(e core.CallModel, cause error) error {
 	if err != nil {
 		return err
 	}
-	s.terminal[seq] = core.FaultProviderError
+	s.terminal[seq] = faultOf(code)
 	return s.catchUp()
 }
 
 func (s *session) client() modelcall.Client {
-	return modelcall.Client{Model: s.d.cfg.Model, Tracer: s.d.cfg.Tracer,
+	c := modelcall.Client{Model: s.d.cfg.Model, Tracer: s.d.cfg.Tracer,
 		Session: modelcall.Session{ID: s.id, Root: s.head.Spec.Root, Agent: s.head.Spec.Agent}}
+	// A pending cancellation runs ahead of queued work. After that stop is recorded, a
+	// compaction can still answer the session's request, outside the stopped turn's budget.
+	if s.state.Phase == core.Running && s.state.Cancel == core.CancelNone {
+		c.CostLimit, c.Spent = s.d.cfg.CostLimit, s.facts.turn.Usage.CostUSD
+	}
+	return c
 }
 
 // compactIfFull tells Step the context is full when the next request would pass the compaction
@@ -300,6 +308,7 @@ func (s *session) compact(e core.Compact) error {
 			return err
 		}
 		cp.Attempts, cp.Usage, cp.Totals = attempts, best.usage, f.totals
+		cp.ChildEnd = f.childEnd
 		if cp.Totals.ChangedFiles == nil {
 			cp.Totals.ChangedFiles = []string{}
 		}
@@ -346,6 +355,7 @@ func (s *session) windowItems(method event.Method, coversTo int64) ([]event.Item
 		input := max(0, window-output)
 		items, err := reqctx.Soft(s.ctx(), s.window, coversTo, input, func(ctx context.Context, req modelcall.Request) (string, error) {
 			req.OutputTokens = output
+			req.MaxOutputTokens = output
 			summary, usage, err := s.summarize(ctx, req)
 			spent = addUsage(spent, usage)
 			return summary, err
@@ -375,6 +385,9 @@ func (s *session) summarize(ctx context.Context, req modelcall.Request) (string,
 	}
 	if out.Answer == nil {
 		return "", spent, fmt.Errorf("no model wrote the summary: %s", out.Code)
+	}
+	if out.Answer.Code == event.CodeOutputLimit {
+		return "", spent, errors.New("the model cut the compaction summary at its output limit")
 	}
 	var b strings.Builder
 	for _, block := range out.Answer.Result.Step.Blocks {

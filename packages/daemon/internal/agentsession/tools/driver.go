@@ -46,8 +46,8 @@ func (a historyArgs) Missing() string {
 
 // Session is what the driver-side tools need of the driver that runs them for one session.
 type Session interface {
-	// StartChild creates the child session and answers its id at once.
-	StartChild(ctx context.Context, c Child) (uuid.UUID, error)
+	// StartChild validates the child, calls start, then creates the session and returns its id.
+	StartChild(ctx context.Context, c Child, start func() error) (uuid.UUID, error)
 	// SaveNotes writes a revision of the session's notes document, fenced by the driver's lease.
 	SaveNotes(ctx context.Context, text string) error
 	// Range reads the session's events from <= seq <= to, in order.
@@ -93,11 +93,14 @@ type DriverResult struct {
 // RunDriver runs a log tool or calls a compiled-in tool's Run. Only a refusal
 // by the harness sets Refused; a tool that ran can still return IsError.
 // A Go error is a session failure, such as a lost lease.
-func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, callID, name string, args json.RawMessage) (DriverResult, error) {
+func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, start func() error, callID, name string, args json.RawMessage) (DriverResult, error) {
 	refuse := func(err error) (DriverResult, error) {
 		return DriverResult{CallToolResult: event.TextResult(fmt.Sprintf("%s: %v", name, err), true), Refused: true}, nil
 	}
 	if t, ok := r.Lookup(name); ok && t.Run != nil {
+		if err := start(); err != nil {
+			return DriverResult{}, err
+		}
 		result, err := t.Run(ctx, args)
 		return DriverResult{CallToolResult: result}, err
 	}
@@ -114,7 +117,7 @@ func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, callID, na
 		if err != nil {
 			return refuse(err)
 		}
-		id, err := s.StartChild(ctx, Child{Key: callID, Agent: a.Agent, Task: a.Task, Tools: granted, Depth: env.Depth - 1, Detached: a.Detached})
+		id, err := s.StartChild(ctx, Child{Key: callID, Agent: a.Agent, Task: a.Task, Tools: granted, Depth: env.Depth - 1, Detached: a.Detached}, start)
 		if err != nil {
 			return DriverResult{}, err
 		}
@@ -124,6 +127,9 @@ func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, callID, na
 		if err != nil {
 			return refuse(err)
 		}
+		if err := start(); err != nil {
+			return DriverResult{}, err
+		}
 		if err := s.SaveNotes(ctx, *a.Text); err != nil {
 			return DriverResult{}, err
 		}
@@ -132,6 +138,9 @@ func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, callID, na
 		a, err := toolargs.Decode[historyArgs](args)
 		if err != nil {
 			return refuse(err)
+		}
+		if err := start(); err != nil {
+			return DriverResult{}, err
 		}
 		if a.CallID != "" {
 			to := min(a.ToChunk, a.FromChunk+historyChunks)

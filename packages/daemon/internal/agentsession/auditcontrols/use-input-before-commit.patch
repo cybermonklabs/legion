@@ -14,9 +14,9 @@ index 09d13010eb8..c4b3cb6941b 100644
  	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
  	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
  	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
-@@ -32,8 +34,9 @@ func (r *refusal) Error() string { return r.err.Error() }
- // child as its first input, which wakes it.
- func (s *session) StartChild(ctx context.Context, c tools.Child) (uuid.UUID, error) {
+@@ -28,8 +30,9 @@
+ // commits the child, its pinned agent definition reference and its first wake input together.
+ func (s *session) StartChild(ctx context.Context, c tools.Child, start func() error) (uuid.UUID, error) {
  	body, path, err := s.d.cfg.Agents(c.Agent)
 +	var def agentdef.Definition
  	if err == nil {
@@ -25,8 +25,8 @@ index 09d13010eb8..c4b3cb6941b 100644
  	}
  	if err != nil {
  		return uuid.Nil, &refusal{fmt.Errorf("agent %q: %w", c.Agent, err)}
-@@ -63,6 +66,17 @@ func (s *session) StartChild(ctx context.Context, c tools.Child) (uuid.UUID, err
- 	if err != nil {
+@@ -47,6 +50,17 @@
+ 	if err := start(); err != nil {
  		return uuid.Nil, err
  	}
 +	if routes, err := modelcall.Routes(s.d.cfg.Deployment, def); err == nil && len(routes) != 0 {
@@ -40,6 +40,6 @@ index 09d13010eb8..c4b3cb6941b 100644
 +			OutputTokens: s.d.cfg.OutputTokens, Time: s.d.cfg.ModelTime,
 +		})
 +	}
- 	if _, _, err := s.log().AppendInput(ctx, child, actor, task, sessionlog.AppendOpts{}); err != nil {
- 		return uuid.Nil, fmt.Errorf("give the child %s its task: %w", child, err)
- 	}
+ 	child, err := s.log().CreateTaskChild(ctx, spec, s.lease.epoch, c.Task)
+ 	if err != nil {
+ 		err = fmt.Errorf("create the child: %w", err)

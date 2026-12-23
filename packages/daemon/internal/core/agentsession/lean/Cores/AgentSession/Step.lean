@@ -92,20 +92,25 @@ def addCalls (turn q : Int64) : List Call → List ToolCall → List Call × Lis
         .planTool tc.id tc.placement ::
           (addCalls turn q (calls ++ [⟨tc.id, tc.placement, turn, .planning, q, 0, false⟩]) rest).2)
 
-/-- The state a reply leaves before its branch: no model call, and the inputs its request held
-moved from `joined` to `taken`, so the turn's end lists them. -/
-def replied (s : State) : State :=
-  { s with calling := false, taken := s.taken ++ s.joined, joined := [] }
+/-- The reply takes the joined inputs and the prefix of waiting inputs that arrived before
+the request was built. -/
+def replied (s : State) (requestSeq : Int64) (fault : Fault) : State :=
+  let seen := fun q : Int64 => fault.answered && decide (0 < requestSeq ∧ q ≤ requestSeq)
+  { s with
+    calling := false
+    taken := s.taken ++ s.joined ++ s.waiting.takeWhile seen
+    joined := []
+    waiting := s.waiting.dropWhile seen }
 
-def reply (s : State) (q t k : Int64) (calls : List ToolCall) (final : Bool) (fault : Fault) :
+def reply (s : State) (q t k r : Int64) (calls : List ToolCall) (final : Bool) (fault : Fault) :
     State × List Effect :=
   if s.phase == .running && s.calling && t == s.turn && k == s.step then
-    if fault != .none then endTurn (replied s) fault.code
+    if fault != .none then endTurn (replied s r fault) fault.code
     else if (addCalls s.turn q s.calls calls).2 != [] then
-      ({ replied s with calls := (addCalls s.turn q s.calls calls).1 },
+      ({ replied s r fault with calls := (addCalls s.turn q s.calls calls).1 },
         (addCalls s.turn q s.calls calls).2)
-    else if !final || s.waiting != [] then callModel (replied s)
-    else endTurn (replied s) .done
+    else if !final || (replied s r fault).waiting != [] then callModel (replied s r fault)
+    else endTurn (replied s r fault) .done
   else (s, [])
 
 def toolPlanned (s : State) (id : String) (endsTurn : Bool) : State × List Effect :=
@@ -142,11 +147,12 @@ def afterClose (s : State) : State × List Effect :=
       | none => callModel s
   else (s, [])
 
-def toolResult (s : State) (id : String) (q : Int64) : State × List Effect :=
+def toolResult (s : State) (id : String) (q : Int64) (r : ResultStatus) : State × List Effect :=
   if !known s.calls id then ({ s with calls := s.calls ++ [tombstone s id q] }, [])
   else if !hasOpen s.calls id then (s, [])
   else afterClose { s with calls := s.calls.map fun c =>
-    if c.id == id && c.status != .done then { c with status := .done, closed := q } else c }
+    if c.id == id && c.status != .done then
+      { c with status := .done, closed := q, endsTurn := c.endsTurn && r == .ok } else c }
 
 /-- Each call that never started, closed at seq `q`. -/
 def closeUnstarted (calls : List Call) (q : Int64) : List Call :=
@@ -336,10 +342,10 @@ def step (s : State) (e : Event) : State × List Effect :=
     | .opened p => ({ s with parent := p }, [])
     | .input q wake => seqOfFresh s q (input · q wake)
     | .turnStarted q t => seqOfFresh s q (turnStarted · t)
-    | .reply q t k calls final fault => seqOfFresh s q (reply · q t k calls final fault)
+    | .reply q t k r calls final fault => seqOfFresh s q (reply · q t k r calls final fault)
     | .toolPlanned q id ends => seqOfFresh s q (toolPlanned · id ends)
     | .toolStarted q id => (toolStarted (advance s q) id q, [])
-    | .toolResult q id _ => toolResult (advance s q) id q
+    | .toolResult q id r => toolResult (advance s q) id q r
     | .cancelRequested q => seqOfFresh s q cancelRequested
     | .closeRequested q => seqOfFresh s q closeRequested
     | .limitReached t => limitReached s t

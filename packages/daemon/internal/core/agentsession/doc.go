@@ -50,13 +50,12 @@
 //
 // Turns. A wake Input starts a turn when none runs, and otherwise waits: it joins the running turn
 // at its next model call, or starts the next turn. A quiet Input changes nothing; the model sees it
-// at its next call. A Reply with calls plans them; one with none ends the turn when Final, unless
-// a wake input waits, which takes another model call; a Reply that is not Final and has no calls
-// takes another model call (a paused turn, or a Stop hook that continues the run: the driver feeds
-// that reply with Final false). A Reply with a Fault ends the turn with the fault's code. When the
-// last open call of a step gets its result, the turn ends done when one of the step's calls ends
-// the turn (ToolPlanned with EndsTurn; EndTurn names it in EndedBy), and calls the model again
-// otherwise.
+// at its next call. A Reply takes any waiting wake inputs through its recorded request sequence.
+// A final reply with no calls ends the turn only when no wake input still waits. A paused reply
+// asks for another step. A Reply with a Fault ends the turn with the fault's code, including a
+// partial reply cut by the model's output limit. When the last open tool call gets its result, the
+// turn ends done only if an ending tool succeeded (EndTurn names it in EndedBy). Otherwise the
+// model sees the results in its next step.
 //
 // A turn's inputs. EndTurn lists the inputs that started the turn (State.Started) and those a
 // recorded model reply's request held (State.Taken), whatever the end code. An input a later model
@@ -69,9 +68,9 @@
 // close that commits in between changes neither the record nor the state.
 //
 // Calls. RunTool is emitted only once tool_planned is in, and never for a call the state knows as
-// started, marked may-have-run or done. A call a before-tool hook refused ends with its
-// tool_result (status not_started) after RunTool and never starts. Step reads no result's status:
-// any tool_result closes its call. A ToolStarted or ToolResult for a call the state does not
+// started, marked may-have-run or done. A refused call can get a tool_result without starting.
+// Any result closes its call, but only an OK result can make an ending tool end the turn.
+// A ToolStarted or ToolResult for a call the state does not
 // know is remembered as done, so no later reply runs that id. The state remembers each call until
 // the checkpoint that covers its result.
 //
