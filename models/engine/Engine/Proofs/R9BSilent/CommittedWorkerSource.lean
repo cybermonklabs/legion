@@ -147,6 +147,9 @@ private theorem stepWorkerCapture {s t : RuleRunner.State} {p e}
     case gap =>
       cases ‹GapControls.Event› <;> try solve | cases captured
       all_goals simpa only [RuleRunner.NativeState.captureGap, configured, RuleRunner.NativeState.afterFleet] using present
+    case drain =>
+      expose_names
+      cases move <;> try solve | exact present | cases identified
     case releaseEndInput => unfold RuleRunner.NativeState.recordReleaseEnd at present; split at present <;> exact present
     case ingress => cases ‹RuleRunner.Ingress› <;> exact present
 

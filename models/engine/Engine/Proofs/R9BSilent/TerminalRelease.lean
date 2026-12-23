@@ -117,7 +117,10 @@ private theorem nativeReleaseFrame {s t : RuleRunner.State} {p e} (step : RuleRu
       exact liftReleaseFrame (timedReleaseFrame (by assumption)) (fun _ same => by cases same <;> rfl)
   case workerClock => expose_names; cases move <;> exact includesSlots rfl
   case workerDueSource => expose_names; cases move <;> exact includesSlots rfl
-  case drain => expose_names; cases move <;> first | exact includesSlots rfl | cases identified
+  case drain =>
+    expose_names
+    cases move <;> try solve | exact includesSlots rfl | cases identified
+    case cancelWorkerReservation => expose_names; cases successor <;> exact includesSlots rfl
   case dutyInput => expose_names; cases move <;> first | exact includesSlots rfl | exact includesSlots (typedPreservesSlots (by assumption))
   case trainInput => expose_names; cases move <;> first | exact includesSlots rfl | exact includesSlots (finalizationPreservesSlots (by assumption))
   case duties => exact includesSlots (typedPreservesSlots (by assumption))
