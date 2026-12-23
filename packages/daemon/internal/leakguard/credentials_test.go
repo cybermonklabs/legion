@@ -46,7 +46,7 @@ func credentialRules(t *testing.T) *RuleSet {
 // gitleaks' default rule set refuses a credential and a private key, naming each one's rule and
 // the line its match starts on, and passes what the deployment's private-name rules and the shared
 // public check refuse beside a credential: a customer's name in prose and a machine of the
-// invented tailnet, which the fixture's private-name rules refuse (TestTheFixtureRulesMatchWhatTheyAreWrittenFor).
+// invented tailnet, which the fixture's private-name rules refuse.
 // The control row runs the same token through a rule set without gitleaks' default rules, the
 // private-name fixture's: it passes there, so the refusal is the default set's own.
 func TestCredentialRulesRefuseACredentialAndPassANameInProse(t *testing.T) {
