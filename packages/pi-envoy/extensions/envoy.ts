@@ -1122,6 +1122,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const publishedInterface = publishEnvoyPluginInterface(import.meta.url);
   const isController = (id: string): boolean =>
     id !== "" && publishedInterface?.controllerSession === id;
+  const omitsBrokerWake = (id: string): boolean =>
+    isController(id) || publishedInterface?.roleClaim.controllerProcess === true;
   const controllerPromptFor = (id: string): boolean =>
     isController(id) ||
     (publishedInterface?.roleClaim.controllerProcess === true && id === hostSessionID());
@@ -6277,10 +6279,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           // Read at every registration: the heartbeat re-registers, which picks up
           // titles assigned after session_start and later renames.
           title: activeSessionContext?.sessionManager.getSessionName?.() ?? "",
-          capabilities:
-            publishedInterface?.roleClaim.controllerProcess === true
-              ? [...capabilities, NO_SECRET_REQUEST_WAKE]
-              : capabilities,
+          capabilities: omitsBrokerWake(registeringFor)
+            ? [...capabilities, NO_SECRET_REQUEST_WAKE]
+            : capabilities,
           driving: false,
           selfSubscribed: true,
           plugin: { name: packageName, version: packageVersion },
@@ -7315,8 +7316,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // heartbeat, which can be minutes away. The pass that claimed registered before its claim,
   // since the listener takes no claim from a session it does not know. A registration that fails
   // here leaves them followed, and every later registration carries them.
-  const registerRoleTopics = async (handle: TaskHandle, host: string): Promise<void> => {
-    if (roleTopicFollows.owed()) await registerAgain(handle, host, "the held role's topics");
+  const registerRoleTopics = async (
+    handle: TaskHandle,
+    host: string,
+    brokerWakeChanged = false
+  ): Promise<void> => {
+    if (brokerWakeChanged) {
+      await registerAgain(handle, host, "topics and broker wake preference");
+    } else if (roleTopicFollows.owed()) {
+      await registerAgain(handle, host, "the held role's topics");
+    }
   };
   // Registers `host` again as a step of the pass. A registration that fails is warned, naming
   // `what` it was meant to carry, and left to the next heartbeat, which registers every subject
@@ -7550,12 +7559,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       async (handle) => {
         handle.actFor(targetSessionID);
         const isControllerClaim = role === controllerRole;
+        const wakeWasOmitted = omitsBrokerWake(targetSessionID);
         await handle.claimRole(role, {
           previousSessionID: replaces,
           ...(isControllerClaim && { controllerClaim: true }),
           ...(retryState ? { retryUnansweredConditionally: true, retryState } : {}),
         });
-        await registerRoleTopics(handle, targetSessionID);
+        await registerRoleTopics(
+          handle,
+          targetSessionID,
+          wakeWasOmitted !== omitsBrokerWake(targetSessionID)
+        );
         return true;
       },
       (refusal) => {
@@ -9277,8 +9291,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                   `This session holds role ${held}, and ${bound.join(", ")} lasts only while it does; envoy_role_set does not move it to ${role}`
                 );
               }
+              const wakeWasOmitted = omitsBrokerWake(target);
               const claimed = await handle.claimRole(role);
-              await registerRoleTopics(handle, target);
+              await registerRoleTopics(handle, target, wakeWasOmitted !== omitsBrokerWake(target));
               return {
                 released: moving ? held : undefined,
                 warnings: claimed.claimed ? claimed.warnings : [],

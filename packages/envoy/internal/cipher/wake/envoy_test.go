@@ -121,6 +121,64 @@ func TestNotifyPresentsTheAccountToken(t *testing.T) {
 	}
 }
 
+func TestNotifyReadsTheLatestRegistrationAfterAControllerHandsBackItsRole(t *testing.T) {
+	const session = "ses_reused"
+	registrations := make(chan any, 2)
+	registrations <- listenerwire.StoppedSessionInfo{
+		SessionID: session, State: "stopped", Capabilities: []string{"aside", "no-secret-request-wake"},
+	}
+	registrations <- listenerwire.SessionInfo{
+		SessionID: session, Roles: []string{"legion-acme-acme-9-reviewer"}, Capabilities: []string{"aside"},
+	}
+	sends := make(chan listenerwire.SendRequest, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer broker-account" {
+			t.Errorf("broker call has no account token: %s %s", r.Method, r.URL.Path)
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/"+session:
+			if r.URL.Query().Get("include") != "unresponsive,stopped" {
+				t.Errorf("registry lookup omits the stopped session: %s", r.URL)
+			}
+			select {
+			case row := <-registrations:
+				if err := json.NewEncoder(w).Encode(row); err != nil {
+					t.Error(err)
+				}
+			default:
+				t.Error("unexpected extra registry lookup")
+				w.WriteHeader(http.StatusNotFound)
+			}
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+			var sent listenerwire.SendRequest
+			if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			sends <- sent
+		default:
+			t.Errorf("unexpected broker call: %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	notifier := Envoy{URL: srv.URL, Account: staticAccount("broker-account"), HTTP: srv.Client()}
+	notifier.Notify(context.Background(), session, "released-controller-request", "expired")
+	if len(registrations) != 1 || len(sends) != 0 {
+		t.Errorf("released controller: registrations left = %d, receipts sent = %d, want 1 and 0", len(registrations), len(sends))
+	}
+	notifier.Notify(context.Background(), session, "worker-request", "expired")
+	if len(registrations) != 0 || len(sends) != 1 {
+		t.Fatalf("reused worker: registrations left = %d, receipts sent = %d, want 0 and 1", len(registrations), len(sends))
+	}
+	sent := <-sends
+	if sent.TargetSession != session || sent.Message != "secret request expired" || sent.Payload == nil ||
+		*sent.Payload != `{"type":"secret-request","request_id":"worker-request","state":"expired"}` {
+		t.Errorf("reused worker receipt = %+v", sent)
+	}
+}
+
 func TestNotifySwallowsServerErrorAndLogsIt(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {

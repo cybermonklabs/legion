@@ -468,6 +468,83 @@ test(
 );
 
 test(
+  "only the confirmed controller session registers the broker wake preference",
+  inRow(async () => {
+    const restore = captureEnvironment(["LEGION_PROJECT", "ENVOY_TOKEN"]);
+    process.env.LEGION_PROJECT = "demo";
+    process.env.ENVOY_TOKEN = "fixture-listener-token";
+    const registrations: { session_id: string; capabilities: string[] }[] = [];
+    let refuse = true;
+    const released: unknown[] = [];
+    const respond = (url: URL, init?: RequestInit) => {
+      if (url.pathname === "/v1/interests/subscribe") {
+        expect(new Headers(init?.headers).get("authorization")).toBe(
+          "Bearer fixture-listener-token"
+        );
+        registrations.push(JSON.parse(String(init?.body)));
+      }
+      if (url.pathname === "/v1/roles/set") {
+        const body = JSON.parse(String(init?.body));
+        if (refuse) {
+          return Response.json({ error: "role held", role: ROLE, holder: OTHER }, { status: 409 });
+        }
+        return response({
+          session_id: body.session_id,
+          machine_id: "test",
+          dir: "/tmp",
+          topics: [`notifications.role.${body.role}`],
+        });
+      }
+      if (url.pathname === "/v1/interests/unsubscribe") {
+        released.push(...JSON.parse(String(init?.body)).topics);
+      }
+      return undefined;
+    };
+    try {
+      const controller = await bootConsumer("broker-wake-hand-claim", { respond });
+      const iface = envoyPluginInterface();
+      const host = iface.roleClaim.instances[0];
+      if (host === undefined) throw new Error("Envoy did not publish the claim bridge");
+      const preference = "no-secret-request-wake";
+      await expect(host.claim(SESSION, ROLE)).rejects.toThrow("the claim was refused");
+      expect(iface.controllerSession).toBeUndefined();
+      await controller.tick();
+      expect(registrations.every((row) => !row.capabilities.includes(preference))).toBe(true);
+
+      refuse = false;
+      await host.claim(SESSION, ROLE);
+      expect(iface.controllerSession).toBe(SESSION);
+      await host.claim(SESSION, "legion-demo-demo-9-reviewer");
+      expect(iface.controllerSession).toBeUndefined();
+      expect(registrations.at(-1)?.capabilities).not.toContain(preference);
+      await host.claim(SESSION, ROLE);
+      const confirmed = registrations.at(-1);
+      const beforeStop = released.length;
+      await controller.stop();
+      expect(released.slice(beforeStop)).toContain(`notifications.role.${ROLE}`);
+      expect(iface.controllerSession).toBeUndefined();
+
+      const worker = await bootConsumer("broker-wake-reuses-session", { respond });
+      const workerHost = envoyPluginInterface().roleClaim.instances.at(-1);
+      if (workerHost === undefined)
+        throw new Error("Envoy did not publish the worker claim bridge");
+      await workerHost.claim(SESSION, "legion-demo-demo-9-reviewer");
+      const ordinary = registrations.at(-1);
+      await worker.stop();
+      expect(confirmed).toMatchObject({
+        session_id: SESSION,
+        capabilities: expect.arrayContaining([preference, "aside"]),
+      });
+      expect(ordinary?.session_id).toBe(SESSION);
+      expect(ordinary?.capabilities).toContain("aside");
+      expect(ordinary?.capabilities).not.toContain(preference);
+    } finally {
+      restore();
+    }
+  })
+);
+
+test(
   "a controller leaves its retired topic out of restored interests",
   inRow(async () => {
     const old = "notifications.legion.demo.controller";
