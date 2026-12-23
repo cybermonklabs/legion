@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -uo pipefail
+mkdir -p /work/out
+cd packages/envoy
+GOWORK=off go test -count=1 -v -timeout 60m -run '^(TestAJudgedRouteStatusListingWhoseClientLeftWhileItWaitedIsLoggedClosed|TestARouteStatusPageInTheOneOrderHoldsExactlyTheIssuesInThatState|TestARouteStatusPageReadsOnlyTheIssuesItsRosterKeeps|TestEachV2IssueFilterReadsOnlyItsOwnRows|TestEveryFlushingWriterPassesTheFlushErrorUp|TestEveryV2FormsTotalIsTheCountOfItsReadableIssues|TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead|TestEveryV2WalkReadsEachChildByItsParent|TestNoListingRequestReadsMoreOnTheGenericPlan|TestNoV2PageStatementReadsAnIssueOutsideItsPage|TestRouteStatusFilterListsOnlyOpenIssuesInThatState|TestTheAncestorFilterAnswersEveryIssueBelowTheAnchorThatTheReaderMayRead|TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor|TestTheKeyFilterAnswersExactlyTheReadableIssuesItNames|TestTheV2IssueListServesNoReadAtACut|TestTheV2PageAnswersWhatTheGatheringTextAnswered|TestTheV2PageReadsItsKeysThroughTheListOrderIndex|TestV2RouteTour|TestEachReaderResolvesPriorityAndAdvancesByItsCutChain|TestPriorityAndAdvancesReadEachKeySetOnceNotOncePerIssue|TestEachRouteStatusPageAnswersOneSnapshotOfItsIssues|TestAV2IssueListTextNobodyBuiltAnswersAnError|TestTheCountReadsAgreeWithTheInbox)$' ./internal/dispatch/api > /work/out/api.log 2>&1; rc=$?
+echo "TESTS_RC=$rc"
+grep -E '^--- (PASS|FAIL|SKIP)|^    --- (FAIL|SKIP)|^(ok|FAIL)\s' /work/out/api.log | head -40
+exit $rc
