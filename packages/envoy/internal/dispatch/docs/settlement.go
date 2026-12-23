@@ -137,6 +137,11 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 		return settle.stoppedShort(fmt.Errorf("begin document transaction: %w", err))
 	}
 	defer tx.Rollback(ctx)
+	defer func() {
+		if hook := zzAfterSettleTransaction.Load(); hook != nil {
+			(*hook)(room)
+		}
+	}()
 	if s.hooks != nil {
 		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, SettlementApplicationName); err != nil {
 			return settle.stoppedShort(fmt.Errorf("name the settlement transaction: %w", err))
