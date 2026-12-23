@@ -173,7 +173,7 @@ private theorem workFrameAt (r : Runner Original) (n : Nat) :
     rw [same, label]
     exact unchanged rfl rfl (fun _ _ impossible => by cases impossible)
 
-private theorem freshWorkId (r : Runner Original) (boot : Boots r) (n : Nat) :
+theorem freshWorkId (r : Runner Original) (boot : Boots r) (n : Nat) :
     ∃ id, (fleet (r.state n)).workRequests id = none ∧ (fleet (r.state n)).workReplies id = none := by
   have finite : ∃ cap, ∀ id ≥ cap, (fleet (r.state n)).workRequests id = none ∧ (fleet (r.state n)).workReplies id = none := by
     induction n with
@@ -277,6 +277,7 @@ theorem workSubmission (r : Runner Original) (boot : Boots r) (temporal : Tempor
   have written := (workFrameAt r m).enqueued id duty fired
   exact stranded ⟨m + 1, Nat.le_trans later (Nat.le_succ m), Or.inl ⟨id, written⟩⟩
 
+#print axioms freshWorkId
 #print axioms workSubmission
 
 end Engine.V7.Contracts.Proofs.R9A

@@ -1,4 +1,6 @@
 import Engine.Proofs.R9ARecovery.DecisionEffect
+import Engine.Proofs.R9A.DrainBootService
+import Engine.Proofs.R9A.WorkSubmission
 
 namespace Engine.V7.Contracts.Proofs.R9ARecovery
 
@@ -205,5 +207,80 @@ theorem queuedDecisionAnswerRecordsOutcome (r : Runner Original) (n id transport
   exact effect s.fleet t.fleet (r.owner n) timedMove queued authored current native
 
 #print axioms queuedDecisionAnswerRecordsOutcome
+
+private theorem rejectionEnabled (s : RuleRunner.State) (limits : Limits) (id transport : Nat)
+    (d : AuthoredDecision)
+    (configured : s.native.limits = some limits) (quiet : s.native.pendingInput = none)
+    (coherent : s.keepsMode s.fleet) (valid : (fleet s).work.mayRejectDecision id d)
+    (fresh : (fleet s).workRequests transport = none) (pending : (fleet s).workReplies transport = none)
+    (owns : RuleRunner.nativeDeciderOwns s.native.drain s.fleet d.key)
+    (live : (s.native.drain.ledger s.fleet d.key.issue).process ≠ .crashed)
+    (unsettled : (s.native.drain.rows d.key.issue).dispositions (.workDecision, id) = none) :
+    ∃ event t, DecisionRejectionSelects id d s event ∧
+      RuleRunner.Step Original s .dispatch event t ∧ RuleRunner.NativeUrgency.permits Original s event := by
+  let next := (fleet s).work.rejectDecision id transport d
+  let f := s.fleet.afterBase (.work (.rejectDecision id transport)) ((fleet s).applyWork next)
+  have step : TimedFleet.Step s.fleet .dispatch (rejection id transport) f :=
+    .base _ _ _ _ (.work _ _ _ _ (.rejectDecision _ id transport d valid fresh pending) trivial) trivial trivial
+  have kept : s.keepsMode f := coherent
+  have normal : Original.allowsNormal s.native := by simp [RuleRunner.Rules.allowsNormal, quiet]
+  have native : Original.permitsNativeFleet s (rejection id transport) f := by
+    simp only [RuleRunner.Rules.permitsNativeFleet, configured, rejection]
+    exact ⟨normal, d, valid.2.1, owns, live, unsettled⟩
+  have drain : Original.permitsDrainFleet s (rejection id transport) f := by
+    simp only [RuleRunner.Rules.permitsDrainFleet, configured]
+    refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ impossible
+      cases kind <;> cases impossible
+    · rintro _ ⟨kind, _⟩ impossible
+      cases kind <;> cases impossible
+  have urgent : ∀ e, RuleRunner.NativeUrgency.permits Original s e := fun _ => Or.inr (Or.inl normal)
+  cases route : s.gap with
+  | none =>
+    exact ⟨.fleet (rejection id transport), _, ⟨valid, transport, rfl⟩,
+      .fleet s (.native step) (RuleRunner.State.keepsModeAtOfKeepsMode kept) route
+        trivial (Or.inl rfl) native drain, urgent _⟩
+  | some cursor =>
+    have edge : GapControls.Step Original.gap (cursor.withFleet s.fleet) .dispatch
+        (.fleet (rejection id transport)) ((cursor.withFleet s.fleet).afterFleet .dispatch f) :=
+      .native _ step (Or.inl (by decide)) (Or.inl trivial)
+    have nativeGap : Original.permitsNativeGap s (.fleet (rejection id transport)) f :=
+      by simpa [RuleRunner.Rules.permitsNativeGap, configured] using native
+    have drainGap : Original.permitsDrainGap s (.fleet (rejection id transport)) f :=
+      by simpa [RuleRunner.Rules.permitsDrainGap, configured] using drain
+    exact ⟨.gap (.fleet (rejection id transport)), _, ⟨valid, transport, rfl⟩,
+      .gap s route edge (RuleRunner.State.keepsModeAtOfKeepsMode kept)
+        (Or.inl rfl) nativeGap drainGap, urgent _⟩
+
+/-- A deterministically rejected exact decision does not need a successful
+enqueue or a synthetic sender request. After the current drain is up,
+Dispatch can choose a fresh reply address at a quiet sample. -/
+theorem stableNativeInvalidDecisionGetsRefused (r : Runner Original) (boot : Boots r)
+    (service : DispatchService r) (limits : Limits) (cfg : (r.state 0).native.limits = some limits)
+    (n id : Nat) (d : AuthoredDecision)
+    (kept : ∀ m ≥ n,
+      let s := r.state m
+      s.keepsMode s.fleet ∧ (fleet s).work.mayRejectDecision id d ∧
+        RuleRunner.nativeDeciderOwns s.native.drain s.fleet d.key ∧
+        (s.native.drain.rows d.key.issue).dispositions (.workDecision, id) = none) :
+    ∃ m ≥ n, ∃ transport owed,
+      (world (r.state (m+1))).agents.decisions id = some d ∧
+      (world (r.state (m+1))).dispatch.workRejections id = some ⟨transport, d⟩ ∧
+      (fleet (r.state (m+1))).workReplies transport = some .preconditionFailed ∧
+      (timed (r.state (m+1))).refusalDuties (.work transport) = some owed ∧ owed.key = d.key := by
+  apply recurringInvalidDecisionGetsExactRefusal r service n id d
+  intro k after
+  obtain ⟨m, later, quiet, live⟩ :=
+    R9A.eventuallyQuietLiveDrain r boot service cfg k d.key.issue
+      (fun j since => (kept j (Nat.le_trans after since)).1)
+  obtain ⟨coherent, invalid, owns, unsettled⟩ := kept m (Nat.le_trans after later)
+  obtain ⟨transport, fresh, pending⟩ := R9A.freshWorkId r boot m
+  have configured := (r.configurationIsImmutable m).trans cfg
+  obtain ⟨event, next, select, step, urgent⟩ :=
+    rejectionEnabled (r.state m) limits id transport d configured quiet coherent invalid fresh pending owns live unsettled
+  have policy : r.policy m = Original := by simp [Runner.policy]
+  exact ⟨m, later, event, next, select, by simpa only [policy] using step, by simpa only [policy] using urgent⟩
+
+#print axioms stableNativeInvalidDecisionGetsRefused
 
 end Engine.V7.Contracts.Proofs.R9ARecovery
