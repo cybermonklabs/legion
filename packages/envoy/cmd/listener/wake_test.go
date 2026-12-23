@@ -152,14 +152,14 @@ func TestEveryWakeReportCrossesTheBusAsAValidEnvelope(t *testing.T) {
 				now := time.Now()
 				report.At = now.UnixMilli()
 				key = followedWakeID(report.Session, report.Topic, now)
-				stored = wakeStore{}.storeKeyedWake(context.Background(), reportClock, client, logger, report, key, project)
+				stored = storeKeyedWake(context.Background(), reportClock, client, logger, report, key, project)
 				return
 			case wakeKindAgent:
 				key = agentWakeID(report.Session, id.New())
 			default:
 				key = freshWakeID()
 			}
-			wakeStore{}.publishWakeReport(context.Background(), reportClock, client, logger, report, key, project)
+			publishWakeReport(context.Background(), reportClock, client, logger, report, key, project)
 		})
 		if stored != nil {
 			t.Fatalf("store the followed-topic wake: %v", stored)
@@ -240,7 +240,7 @@ func TestAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T) {
 	reported := make(chan struct{})
 	go func() {
 		defer close(reported)
-		wakeStore{}.publishWakeReport(lifetime, reportClock, client, logging.NewWithWriter("test", logs),
+		publishWakeReport(lifetime, reportClock, client, logging.NewWithWriter("test", logs),
 			wakeReport{Kind: wakeKindAgent, Session: "session-released"}, agentWakeID("session-released", id.New()), wakeProject{})
 	}()
 
@@ -317,7 +317,7 @@ func TestAWakeReportTheGrantRefusesIsGivenUpAtOnce(t *testing.T) {
 	t.Cleanup(stopListener)
 	started := time.Now()
 	testwait.Returns(t, "the refused report to be given up", func() {
-		wakeStore{}.publishWakeReport(lifetime, clocktest.New(time.Unix(0, 0)), client, logging.NewWithWriter("test", logs),
+		publishWakeReport(lifetime, clocktest.New(time.Unix(0, 0)), client, logging.NewWithWriter("test", logs),
 			wakeReport{Kind: wakeKindAgent, Session: "session-denied"}, agentWakeID("session-denied", id.New()), wakeProject{})
 	})
 	elapsed := time.Since(started)

@@ -1960,8 +1960,8 @@ stream captures its lane. Exception topics do not produce further exception even
 For each wake of a released Legion pod, a non-host listener stores a report on the shared wake subject, `notifications.legion.wake` (`bus.LegionWakeTopic`), which every Legion daemon reads.
 If the report names a known project, the non-host listener also stores it on `notifications.legion.<project token>.wake`.
 Under `ENVOY_LISTENER_ROLE=host`, the listener drops every role, agent, and followed-topic wake, whatever messaging user it runs as.
-The first host deployment must choose how it reads a synced private-project listing.
 It counts those drops on `envoy_listener_host_wakes_dropped_total{kind}` and acknowledges any original delivery without storing its wake.
+Before deploying a host listener, decide how that deployment reads a synced private-project listing.
 The shared copy goes first, under the report's key as its stream message id and its dedupe key.
 When the listener stores a project copy, it goes second, with stream message ID `<key>:<project subject>` (`bus.ForwardMsgID`).
 The two copies are one envelope but for its topic, which names the subject that stores the copy, so both carry one event id.

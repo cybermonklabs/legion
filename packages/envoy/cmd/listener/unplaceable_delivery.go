@@ -355,14 +355,19 @@ func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 	}
 	if cfg.wakeStore.countHostDrop(wakeKindAgent) {
 		const status = "wake_dropped_by_host"
-		cfg.messagesDelivered.Inc([2]string{"delivery_status", status})
-		cfg.logger.DeliveryLog(slog.LevelInfo, "host listener dropped the agent wake", sessionID, item.Topic, item.EventID, status)
+		applyDeliveryOutcome(cfg, item, deliveryOutcome{
+			sessionID:    sessionID,
+			metricStatus: status,
+			log: func(logger *logging.Logger) {
+				logger.DeliveryLog(slog.LevelInfo, "host listener dropped the agent wake", sessionID, item.Topic, item.EventID, status)
+			},
+		})
 		message.finalize(false)
 		return
 	}
 	project := agentWakeProject(context.Background(), cfg.clk(), cfg.handoff, sessionID, read)
 	project.count(cfg.wakesWithoutProject, wakeKindAgent)
-	err := cfg.wakeStore.storeAgentWake(cfg.clk(), cfg.client, cfg.logger, sessionID, item.DedupeKey, project)
+	err := storeAgentWake(cfg.clk(), cfg.client, cfg.logger, sessionID, item.DedupeKey, project)
 	if err == nil {
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			sessionID:    sessionID,

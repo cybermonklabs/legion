@@ -6,4 +6,4 @@ body: >-
   No daemon receives project wakes from a host listener.
 time: 2026-12-23T12:25:21Z
 custom:
-    Issue: INFRA-9380
+    Issue: pr12761

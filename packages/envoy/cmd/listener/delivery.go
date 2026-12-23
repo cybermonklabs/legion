@@ -700,7 +700,10 @@ type deliveryOutcome struct {
 // which holds the role's keep guard, runs a report that publishes off that
 // guard (keptCopyVerdict.publishes, keptRoleGuard.owe).
 func applyDeliveryOutcome(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, outcome deliveryOutcome) bool {
-	key := bus.MsgIDKey(item)
+	var key bus.MsgKey
+	if outcome.recordAttempt || outcome.clearAttempt || outcome.recordDedupe || outcome.exceptionFailureClearsAttempt {
+		key = bus.MsgIDKey(item)
+	}
 	if outcome.recordAttempt {
 		cfg.attemptCache.Record(key, outcome.sessionID)
 	}
