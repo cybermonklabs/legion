@@ -50,7 +50,7 @@ export function countHeldRefreshes(queryClient: QueryClient, holds: () => number
  * scheduler (`api/query-refresh.ts`): a batch of events waiting out its window, and a whole-cache
  * refresh waiting out its throttle. Each asks for reads with no further event.
  */
-export function heldEventRefreshes(queryClient: QueryClient): number {
+function heldEventRefreshes(queryClient: QueryClient): number {
   let held = 0;
   for (const holds of feedsOf.get(queryClient) ?? []) held += holds();
   return held;

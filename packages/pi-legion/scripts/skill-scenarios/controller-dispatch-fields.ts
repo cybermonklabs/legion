@@ -125,6 +125,10 @@ const SCOPED_BODY = [
         "the attesting run's step record id and its handoff id, references to other records",
       ],
       ["source_head read_head", "commit ids, references to code"],
+      [
+        "task_block_id attester_block_id",
+        "the block identities of the attested and the attesting task in the plan, references to plan blocks",
+      ],
       ["verdict", "pass, fail or read, a state tag the daemon writes, not person-written prose"]
     ),
   },
@@ -133,10 +137,13 @@ const SCOPED_BODY = [
       ["PUT", "/api/v1/issues/{key}/plans/{id}"],
       ["PUT", "/api/v2/issues/{key}/plans/{id}"],
     ]),
-    fields: exclusions([
-      "tasks.[].attesters.[].task",
-      "the id of a plan task that attests another, a task identifier",
-    ]),
+    fields: exclusions(
+      [
+        "tasks.[].attesters.[].task",
+        "the id of a plan task that attests another, a task identifier",
+      ],
+      ["tasks.[].block_id", "the task's block identity in the plan, a reference to a plan block"]
+    ),
   },
   {
     match: routes([
@@ -274,6 +281,16 @@ const SCOPED_BODY = [
       ["POST", "/api/v2/delivery-rank"],
     ]),
     fields: exclusions(["issues.[]", "issue keys of a read-only rank request"]),
+  },
+  {
+    match: routes([
+      ["PUT", "/api/v1/settings/new-issue"],
+      ["PUT", "/api/v2/settings/new-issue"],
+    ]),
+    fields: exclusions([
+      "label",
+      "the label the search bar's new issues carry, a deployment configuration selector",
+    ]),
   },
   {
     match: routes([

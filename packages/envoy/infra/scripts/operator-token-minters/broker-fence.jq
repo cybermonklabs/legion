@@ -1,20 +1,11 @@
 include "rec";
 
-# A field the API server fills in by default reads as one left out: null, [] and {} alike.
 def fence_strip: with_entries(select(.value != null and .value != [] and .value != {}));
-# fence_selects($ns): whether a label selector picks the namespace $ns by kubernetes.io/metadata.name
-# alone, the label the API server sets to a namespace's name and no one can change. A requirement on
-# any other label can stop matching when that label changes, so it never selects here.
 def fence_selects($ns):
   ((.matchLabels // {}) | to_entries | all(.key == "kubernetes.io/metadata.name" and .value == $ns))
   and ((.matchExpressions // []) | all(.key == "kubernetes.io/metadata.name"
     and ((.operator == "In" and any(.values[]?; . == $ns)) or (.operator == "NotIn" and all(.values[]?; . != $ns))
          or .operator == "Exists")));
-# A policy's matchConstraints or a binding's matchResources less its defaults: a rule's scope "*",
-# matchPolicy Equivalent and empty selectors. A policy's own namespaceSelector that picks $ns is left
-# out too: GKE writes into every admission policy a selector that skips kube-system and its
-# gke-managed-* namespaces (read on the dispatch cluster on 2026-11-23), and the binding is what
-# holds the fence to $ns.
 def fence_match($ns; $policy):
   def rule: (if .scope == "*" then del(.scope) else . end) | fence_strip;
   (. // {})
@@ -23,20 +14,12 @@ def fence_match($ns; $policy):
   | (if .matchPolicy == "Equivalent" then del(.matchPolicy) else . end)
   | (if $policy and .namespaceSelector != null and (.namespaceSelector | fence_selects($ns)) then del(.namespaceSelector) else . end)
   | fence_strip;
-# fence_canon($ns): an admission policy's or binding's spec less its defaults; a policy's
-# failurePolicy, Fail by default, is written out.
 def fence_canon($ns):
   (.spec // {}) as $spec
   | if .kind == "ValidatingAdmissionPolicy" then
       $spec | .failurePolicy = (.failurePolicy // "Fail") | .matchConstraints = (.matchConstraints | fence_match($ns; true))
       | .validations = [(.validations // [])[] | fence_strip] | fence_strip
     else $spec | .matchResources = (.matchResources | fence_match($ns; false)) | fence_strip end;
-# fence_shape($kind; $ns; $name): what keeps a canonical policy or binding spec of kind $kind named
-# $name from refusing what its rules say, to every request in $ns alone, or "": a policy must fail
-# closed and be narrowed by nothing beside its rules (no selector, match condition or parameter); a
-# binding must name its policy, deny, select $ns alone by its name, and take no parameter. It
-# decides only an object broker-fence.json holds by its digest, whose spec this repository does not
-# hold; for every other object it says why a spec that differs from the contract's does.
 def fence_shape($kind; $ns; $name):
   if $kind == "ValidatingAdmissionPolicy" then
     ([((.matchConstraints // {}) | keys - ["resourceRules"])[], (keys - ["failurePolicy", "matchConstraints", "validations"])[]]) as $beside
@@ -71,19 +54,11 @@ def fence_read($contract):
          end]
   | {state: (if all(.[]; .state == "read") then "read" elif all(.[]; .state == "absent") then "absent" else "mismatch" end), objects: .};
 def fence_digest: [.objects[] | {kind, name, spec}];
-# fence_secrets: the Secrets a pod takes, by a volume (a secret or a projected one) or by an env or
-# envFrom of any of its containers, ephemeral ones included; an image pull Secret gives no container
-# its data.
 def fence_secrets:
   [(.spec.volumes // [])[] | (.secret.secretName // empty), ((.projected.sources // [])[] | .secret.name // empty)]
   + [((.spec.containers // []) + (.spec.initContainers // []) + (.spec.ephemeralContainers // []))[]
      | ((.env // [])[] | .valueFrom.secretKeyRef.name // empty), ((.envFrom // [])[] | .secretRef.name // empty)]
   | unique;
-# fence_pods($prefix; $account; $secrets): a namespace's pod list read for the account's shape, as
-# one record: the pods outside the fence's names ($prefix*) that run as $account or take a Secret of
-# the broker's, each written with what it runs as and takes; and how many witness pods there are,
-# those named $prefix* that run as $account. The broker's Secrets are $secrets (--db-secret and the
-# namespace's token Secrets) and every Secret a witness pod takes.
 def fence_pods($prefix; $account; $secrets):
   [objs | {name: .metadata.name, account: (.spec.serviceAccountName // .spec.serviceAccount // "default"), secrets: fence_secrets}] as $pods
   | [$pods[] | select((.name | startswith($prefix)) and .account == $account)] as $witness
@@ -93,30 +68,13 @@ def fence_pods($prefix; $account; $secrets):
      | select(.account == $account or (.takes | length) > 0)
      | "\(.name) (runs as \(.account)\(if (.takes | length) > 0 then ", takes \(.takes | join(", "))" else "" end))"] as $outside
   | [($outside | join("; ")), ($witness | length)] | rec;
-# fence_of($direct): the fence fence_refuses and fence_fields read, {namespace, account, direct},
-# from broker-fence.json's contract; $direct is broker-fence.sh's FENCE_DIRECT.
 def fence_of($direct): {namespace, account, direct: $direct};
-# fence_refuses($fence; $r): the policy that refuses $r's use on the broker's pods, $r a right as
-# RIGHTS_DB holds it, while $fence ({namespace, account, direct}) is credited; nothing for any
-# other right. Only entry into a pod (exec, attach and port forward, by create or get, which the API
-# server admits as CONNECT) in the fence's namespace, which broker-pod-connect refuses on every pod
-# named $prefix* with no exception. A change of a pod (patch or update) is never credited:
-# broker-pod-update admits a change of any pod's metadata, and a pod not the broker's that is given
-# the broker's label app=envoy-broker takes the broker's Services' traffic; nor is an ephemeral
-# container: on a pod not the broker's it can take any Secret of the namespace by an env or
-# envFrom. A right with `targets` (a become right, become-rights.jq) is credited only when each
-# target is the fence's account; one without, only when the fence's account is the one guarded pair
-# in its namespace ($fence.direct).
 def fence_refuses($fence; $r):
   if $fence == null or ($r.group // "") != "" or $r.resource != "pods" or ($r.ns // "") != $fence.namespace then empty
   elif (if $r.targets then ($r.targets | length) > 0 and all($r.targets[]; . == "\($fence.namespace):\($fence.account)")
         else $fence.direct end) | not then empty
   elif ($r.verb == "create" or $r.verb == "get") and ($r.sub == "exec" or $r.sub == "attach" or $r.sub == "portforward") then "broker-pod-connect"
   else empty end;
-# fence_fields($fence; $r): a record's two last fields for the right $r: the policy fence_refuses
-# names, or ""; and `residual` for a credited right without `targets`, whose use on the namespace's
-# other pods the fence does not refuse (broker-fence.json's residual, which credit reads), or "". A
-# become right's use there is the same grant's as the right without targets, which carries it.
 def fence_fields($fence; $r):
   ([fence_refuses($fence; $r)] | first // "") as $policy
   | [$policy, (if $policy != "" and ($r.targets | not) then "residual" else "" end)];

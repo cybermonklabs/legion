@@ -387,15 +387,6 @@ bun_script_test(
 )
 
 filegroup(
-    name = "reads_pi_shared",
-    srcs = glob([
-        "extensions/**",
-        "src/**",
-    ]),
-    visibility = ["//packages/pi-shared:__pkg__"],
-)
-
-filegroup(
     name = "reads_scripts_e2e_lib",
     srcs = [
         "scripts/skill-scenarios/daemon-pane.ts",
@@ -412,18 +403,6 @@ filegroup(
     name = "reads_claude_envoy",
     srcs = glob(["agents/**"]),
     visibility = ["//packages/claude-envoy:__pkg__"],
-)
-
-filegroup(
-    name = "reads_pi_shared_community",
-    srcs = ["package.json"] + glob(
-        [
-            "agents/**",
-            "profiles/*/agents/**",
-        ],
-        allow_empty = True,
-    ),
-    visibility = ["//packages/pi-shared:__pkg__"],
 )
 
 exports_files(

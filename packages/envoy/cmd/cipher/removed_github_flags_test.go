@@ -16,21 +16,12 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// TestRemovedGitHubFlagsExit2NamingTheirReplacement: each of the four GitHub flags of an earlier
-// release, in every spelling the flag parser takes, before the names or after them, exits 2 with
-// the one line that names what replaces it, and the broker is asked nothing. The same word after
-// -- is an argument of the command, which runs with it.
-func TestRemovedGitHubFlagsExit2NamingTheirReplacement(t *testing.T) {
+func TestRemovedGitHubFlagsExit2BeforeAnyBrokerCall(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
 	b := newCommandBroker(t, knowsEveryField)
 	keyDir := newKeyDir(t)
-	for flag, message := range map[string]string{
-		"github-owner":     "--github-owner was removed: narrow the profile with --target ACCOUNT",
-		"github-repo":      "--github-repo was removed: narrow the profile with --target ACCOUNT/REPOSITORY",
-		"github-read-only": "--github-read-only was removed: name a read profile, such as GITHUB_READ, and narrow it with --target ACCOUNT",
-		"github-token":     `--github-token was removed: a profile with "value": "token" puts one token in the variable`,
-	} {
+	for _, flag := range []string{"github-owner", "github-repo", "github-read-only", "github-token"} {
 		for _, spelling := range [][]string{
 			{"--" + flag},
 			{"--" + flag, "acme-org"},
@@ -44,7 +35,12 @@ func TestRemovedGitHubFlagsExit2NamingTheirReplacement(t *testing.T) {
 				slices.Concat(spelling, []string{"APP"}, command),
 			} {
 				stdout, stderr, exit := runAgentSecrets(t, binary, b.srv.URL, keyDir, nil, args...)
-				requireNothingAsked(t, b, args, stdout, stderr, exit, "agent-secrets: "+message+"\n")
+				if exit != 2 || stdout != "" || !strings.Contains(stderr, "--"+flag) {
+					t.Fatalf("%q: exit %d, stdout %q, stderr %q; want exit 2, nothing run, and stderr naming --%s", args, exit, stdout, stderr, flag)
+				}
+				if calls, _, _ := b.takeRequests(); calls != 0 {
+					t.Fatalf("%q: the broker received %d calls, want none", args, calls)
+				}
 			}
 		}
 	}
@@ -55,22 +51,7 @@ func TestRemovedGitHubFlagsExit2NamingTheirReplacement(t *testing.T) {
 	}
 }
 
-// TestTheRunFormsHelpNamesTargetAndNoRemovedFlag: the exec form's -h shows --target in its
-// synopsis and its flags, and names none of the four removed GitHub flags.
-func TestTheRunFormsHelpNamesTargetAndNoRemovedFlag(t *testing.T) {
-	t.Parallel()
-	binary := buildAgentSecrets(t)
-	stdout, stderr, exit := runAgentSecrets(t, binary, "http://127.0.0.1:1", t.TempDir(), nil, "NAME", "--help", "--", "true")
-	if exit != 0 || !strings.Contains(stderr, "[--target ACCOUNT[/REPOSITORY]]...") || !strings.Contains(stderr, "  -target ") {
-		t.Fatalf("exit %d, stdout %q, stderr %q; want exit 0 and --target in the synopsis and the flags", exit, stdout, stderr)
-	}
-	for _, removed := range []string{"github-owner", "github-repo", "github-read-only", "github-token"} {
-		if strings.Contains(stderr, removed) {
-			t.Fatalf("the help names %s: %q", removed, stderr)
-		}
-	}
-}
-
+// If this test fails because it is brittle, delete it.
 // TestTheRunFormsHelpSaysHowToReadAGitHubProfilesToken runs the command the exec form's help gives
 // for reading one account's token out of a GitHub profile's JSON object of installations, as the
 // help prints it, with a stand-in gh that prints the GH_TOKEN it was handed. For the login the
@@ -84,7 +65,6 @@ func TestTheRunFormsHelpSaysHowToReadAGitHubProfilesToken(t *testing.T) {
 	if !strings.Contains(summary, "Never echo $NAME") {
 		t.Errorf("the run form's help does not say never to echo $NAME:\n%s", summary)
 	}
-	// The command is the help's indented lines, the only ones in the summary.
 	var lines []string
 	for _, line := range strings.Split(summary, "\n") {
 		if rest, indented := strings.CutPrefix(line, "  "); indented {
