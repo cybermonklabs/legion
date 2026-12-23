@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
@@ -16,22 +18,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// R10's limits: the top-ranked 10% of the window's ready pull requests wait at most
-// goalMedianLimit at the median, and the oldest of them ready and not merged at most
-// goalOldestLimit at each hourly reading. goalWeek is the week before the cutover whose merges a
-// day the window's are compared with.
 const (
 	goalMedianLimit = 2 * time.Hour
 	goalOldestLimit = 4 * time.Hour
 	goalWeek        = 7 * 24 * time.Hour
 )
 
-// goalRank is a delivery rank as Dispatch's groups and staging reads answer it (mergeBotRankV2).
-// Ranked holds the inputs mergewindow.CompareRank orders by; Dispatch answers none for a rank with
-// no issue, not read, redacted, or recorded before ranks carried them.
 type goalRank struct {
 	Known            bool        `json:"known"`
 	Unread           string      `json:"unread"`
@@ -43,7 +39,6 @@ type goalRank struct {
 	Ranked           *goalRanked `json:"ranked"`
 }
 
-// goalRanked is an issue's own rank and its effective rank (deliveryrank.Ranked).
 type goalRanked struct {
 	Own       goalRankBase `json:"own"`
 	Effective goalRankBase `json:"effective"`
@@ -68,15 +63,12 @@ func (r goalRank) delivery() mergewindow.DeliveryRank {
 	return rank
 }
 
-// goalMember is a pull request a recorded group or staging holds, at a head, with its rank.
 type goalMember struct {
 	Number int       `json:"number"`
 	Head   string    `json:"head"`
 	Rank   *goalRank `json:"rank,omitempty"`
 }
 
-// goalLeftOut is a pull request a recorded group leaves out. Rank is nil in a record made before the
-// groups read answered a left-out pull request's rank.
 type goalLeftOut struct {
 	Number       int       `json:"number"`
 	Head         string    `json:"head"`
@@ -85,9 +77,6 @@ type goalLeftOut struct {
 	OwnReadiness string    `json:"own_readiness,omitempty"`
 }
 
-// goalJobMinutesDoc is the file job-minutes.sh writes and goal reads with --job-minutes-file: for
-// each of goal's two windows, its distinct ci.yaml runs and their job-minutes from the spend
-// dataset, and whether the dataset loaded each UTC day of the window whole.
 type goalJobMinutesDoc struct {
 	Repo    string                 `json:"repo"`
 	Windows []goalJobMinutesWindow `json:"windows"`
@@ -108,8 +97,6 @@ type goalJobMinutesDay struct {
 	Reason   string `json:"reason"`
 }
 
-// goalReadJobMinutes reads --job-minutes-file whole, for goal's record: the file as it is, or why it
-// could not be read, and neither where no file is named.
 func goalReadJobMinutes(path string) (json.RawMessage, string) {
 	if path == "" {
 		return nil, ""
@@ -128,10 +115,6 @@ func goalReadJobMinutes(path string) (json.RawMessage, string) {
 	return b, ""
 }
 
-// goalJobMinutes is the runner job-minutes of goal's window name, from from to to, as the recorded
-// job-minutes file gives them, or UNKNOWN with the reason: no file, a file not read, not in
-// job-minutes.sh's form or for another repository, no window of exactly those times, a UTC day the
-// window touches missing from the file or not loaded whole, or no run in it.
 func goalJobMinutes(r *goalRecord, name string, from, to time.Time) string {
 	switch {
 	case r.JobMinutesError != "":
@@ -178,26 +161,8 @@ func goalJobMinutes(r *goalRecord, name string, from, to time.Time) string {
 	return fmt.Sprintf("%d over %d runs", *w.JobMinutes, *w.Runs)
 }
 
-// end is the window's end: Days whole days after From, the cutover's time.
 func (r *goalRecord) end() time.Time { return r.From.Add(time.Duration(r.Days) * 24 * time.Hour) }
 
-// collectGoal reads what goal's rules need for the window of o.days days from o.from, the cutover's
-// time: main's first-parent history at --main-ref, read with git in the checkout it runs in at no
-// GitHub cost (goalMainHistory), and down it, newest first, GitHub's GET
-// /repos/{repo}/commits/{sha}/pulls answer for each commit, one core call each, to the boundary, the
-// first whose pull request merged more than goalBoundarySlack before the week before's start
-// (goalBoundary); GitHub's merged pull requests of the window and of the week before, whatever
-// their base; the bot's recorded
-// groups, stagings and merge journal from the day before the window through its end, and back to
-// the day before the earliest creation among the pull requests merged in the window or ready in
-// it; GitHub's facts of each of those pull requests, and through GraphQL the stack of each based
-// off main whose merge commit main's history does not hold (pullStack); the window's group
-// runs; and, for each landing the merge journal links (goalLandings), its staging's exact-tree
-// evidence and the main record at its last merge. It records --job-minutes-file, job-minutes.sh's
-// file of each week's runner job-minutes from the spend dataset, as it is (goalReadJobMinutes); it
-// reads no job from GitHub. Every GitHub read keeps to the shared rate budgets (goalBudget): a core
-// read waits for the core budget's reset while the budget is at its floor. A commit whose
-// commits/pulls read fails records the failure, which the check names.
 func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) error {
 	r.Repo = o.repo
 	from, err := time.Parse(time.RFC3339, o.from)
@@ -207,8 +172,6 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	r.From, r.Days = from.UTC(), o.days
 	r.JobMinutes, r.JobMinutesError = goalReadJobMinutes(o.jobMinutesFile)
 	end := r.end()
-	// Under `bazel run` the working directory is the binary's runfiles, and the checkout is
-	// BUILD_WORKSPACE_DIRECTORY.
 	r.MainHistory = goalMainHistory(ctx, os.Getenv("BUILD_WORKSPACE_DIRECTORY"), o.mainRef, end)
 	c.budget = &goalBudget{remaining: -1}
 	if o.githubTokenCommand != "" {
@@ -217,8 +180,6 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 			return err
 		}
 	}
-	// The walk ends at the boundary, or with none at a commit committed goalWalkFloor before the week
-	// before's start; the commits below it are not recorded.
 	floor := r.From.Add(-goalWeek - goalWalkFloor)
 	for i := range r.MainHistory.Commits {
 		commit := &r.MainHistory.Commits[i]
@@ -289,8 +250,6 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 		}
 		return nil
 	}
-	// Without a group at or before a pull request's creation, its first ready record cannot be
-	// proved and the check reports UNKNOWN, so the reads reach the day before each creation.
 	utcDay := func(at time.Time) time.Time { return at.UTC().Truncate(24 * time.Hour) }
 	first := utcDay(r.From).AddDate(0, 0, -1)
 	if err := readDispatchDays(first, utcDay(end)); err != nil {
@@ -302,7 +261,6 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 		}
 		earliest := first
 		for _, pr := range r.PullRequests {
-			// An unreadable creation time widens nothing: the check reports it UNKNOWN.
 			if day := utcDay(pr.CreatedAt).AddDate(0, 0, -1); !pr.CreatedAt.IsZero() && day.Before(earliest) {
 				earliest = day
 			}
@@ -316,9 +274,6 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 		first = earliest
 	}
 	slices.SortFunc(r.PullRequests, func(a, b pullRequest) int { return cmp.Compare(a.Number, b.Number) })
-	// A pull request based off main whose merge commit is not on main's history merges into main
-	// only as a layer of a stack whose trunk is main: its stack is read through GraphQL, as
-	// Dispatch's merge window reads it.
 	onMain := goalOnMain(r)
 	for i := range r.PullRequests {
 		pr := &r.PullRequests[i]
@@ -342,24 +297,14 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	if err != nil {
 		return err
 	}
-	// A failure to read the main records, or a landing's evidence, is recorded on each landing it
-	// leaves unread, and the collection goes on: checkGoal reads that landing's failed-test rule
-	// UNKNOWN and judges the rest.
-	publications, pubErr := c.recordPublications(ctx, o.repo)
-	if pubErr != nil && ctx.Err() != nil {
-		return ctx.Err()
-	}
-	// Each landing the merge journal links gets its evidence: the last merge's commit and tree, its
-	// staging's exact-tree evidence run and that run's tree, and the main record at the last merge.
-	// A pull request the journal does not link is left to checkGoal, which names it UNKNOWN.
+	var publications []recordPublication
+	var pubErr error
+	publicationsRead := false
 	recordBytes := map[int64][]byte{}
 	landings, _, _ := goalLandings(r)
 	for _, landing := range landings {
 		land := landedRecord{Staging: landing.staging.ID, Commit: landing.last.MergeCommitSHA, MergedAt: *landing.last.MergedAt}
 		readLandingEvidence := func() error {
-			if pubErr != nil {
-				return fmt.Errorf("the main records cannot be read: %w", pubErr)
-			}
 			var err error
 			if land.Tree, err = c.tree(ctx, o.repo, land.Commit); err != nil {
 				return err
@@ -368,11 +313,25 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 			if err != nil {
 				return err
 			}
-			if land.Evidence, err = c.evidence(ctx, o.repo, run); err != nil {
-				return err
+			land.Evidence, err = c.evidence(ctx, o.repo, run)
+			if err != nil {
+				if ctx.Err() != nil || !knownFailedCI(land.Evidence) {
+					return err
+				}
+				land.Evidence.BazelReadError = err.Error()
 			}
 			if land.EvidenceTree, err = c.tree(ctx, o.repo, land.Evidence.Run.HeadSHA); err != nil {
 				return err
+			}
+			if runVerdictJob(land.Evidence.Jobs) == mergebot.CICheck {
+				return nil
+			}
+			if !publicationsRead {
+				publications, pubErr = c.recordPublications(ctx, o.repo)
+				publicationsRead = true
+			}
+			if pubErr != nil {
+				return fmt.Errorf("the main records cannot be read: %w", pubErr)
 			}
 			land.Publications = make([]recordPublication, len(publications))
 			copy(land.Publications, publications)
@@ -433,9 +392,6 @@ func (c *apiClient) pullRequest(ctx context.Context, repo string, number int) (p
 		CreatedAt: raw.CreatedAt, MergedAt: raw.MergedAt, MergeCommitSHA: raw.MergeCommitSHA}, err
 }
 
-// pullStack reads GitHub's stack object on pull request number through GraphQL, as Dispatch's
-// merge window reads it: the stack's number and its trunk (baseRefName), nil for a pull request in
-// no stack. GraphQL answers null for no stack, so null is a read, never a missing one.
 func (c *apiClient) pullStack(ctx context.Context, repo string, number int) (*goalStack, error) {
 	owner, name, _ := strings.Cut(repo, "/")
 	var data struct {
@@ -464,9 +420,6 @@ func (c *apiClient) pullStack(ctx context.Context, repo string, number int) (*go
 	}
 }
 
-// commitPulls reads the merged pull requests GitHub's GET /repos/{repo}/commits/{sha}/pulls
-// answers for sha, a first-parent commit of main: for a commit on the default branch, the pull
-// request that merged it. A full page of 100 is refused rather than read as the whole answer.
 func (c *apiClient) commitPulls(ctx context.Context, repo, sha string) ([]goalCommitPull, error) {
 	var raw []struct {
 		Number         int        `json:"number"`
@@ -519,15 +472,134 @@ func (c *apiClient) recordPublications(ctx context.Context, repo string) ([]reco
 	return publications, err
 }
 
-func verdictJob(name string) bool {
-	return name == "ci-ok"
+func unrecognizedCILayout(e runEvidence, verdict string) bool {
+	return verdict == "" && slices.ContainsFunc(e.Jobs, func(j job) bool { return j.Name == mergebot.CICheck })
 }
 
-// evidence reads the attempt of the staging push run that the bot judged, attempt 1: its jobs and
-// the failed-target file of each failed job, found among the run's artifacts by the job's own check
-// run. The bot judges its staging push run at attempt 1 alone. A run whose run_attempt (GET
-// /actions/runs/<run>) is not 1 is an error naming its latest attempt: GitHub deletes a re-run
-// job's earlier artifacts, so attempt 1's failed-target files may be gone.
+func knownFailedCI(e runEvidence) bool {
+	if runVerdictJob(e.Jobs) != mergebot.CICheck || e.Run.Path != ciWorkflowPath ||
+		e.Run.Status != "completed" || !cievidence.Conclusion(e.Run.Conclusion).IsExactFailure() {
+		return false
+	}
+	j := e.Jobs[0]
+	return j.ID > 0 && j.Status == "completed" && cievidence.Conclusion(j.Conclusion).IsExactFailure()
+}
+
+func (c *apiClient) mainBazelContext(ctx context.Context, repo string, staged workflowRun, targets []mergebot.FailedTarget) (*mainBazelContext, error) {
+	var listing struct {
+		Runs []workflowRun `json:"workflow_runs"`
+	}
+	path := fmt.Sprintf("/repos/%s/actions/workflows/ci.yaml/runs?branch=main&event=push&per_page=10&created=%s", repo,
+		url.QueryEscape("<="+staged.CreatedAt.UTC().Format(time.RFC3339)))
+	if err := c.get(ctx, path, &listing); err != nil {
+		return nil, err
+	}
+	slices.SortFunc(listing.Runs, func(a, b workflowRun) int {
+		return cmp.Or(b.CreatedAt.Compare(a.CreatedAt), cmp.Compare(b.ID, a.ID))
+	})
+	for _, run := range listing.Runs {
+		if run.ID <= 0 || run.HeadSHA == "" || run.Path != ciWorkflowPath || run.HeadRepository.FullName != repo ||
+			run.Event != "push" || run.HeadBranch != "main" || run.Attempt != 1 || run.Status != "completed" ||
+			run.UpdatedAt.IsZero() || run.UpdatedAt.After(staged.CreatedAt) || !cievidence.Conclusion(run.Conclusion).IsExactFailure() {
+			continue
+		}
+		jobs, err := c.jobs(ctx, repo, run.ID)
+		if err != nil {
+			return nil, err
+		}
+		if !knownFailedCI(runEvidence{Run: run, Jobs: jobs}) {
+			continue
+		}
+		file, err := c.goalBazelEvidence(ctx, repo, run)
+		if err != nil {
+			return nil, err
+		}
+		match := &mainBazelContext{Run: run.ID}
+		for _, target := range file.Targets {
+			if slices.ContainsFunc(targets, func(staged mergebot.FailedTarget) bool { return staged.Label == target.Label }) {
+				match.Targets = append(match.Targets, target)
+			}
+		}
+		return match, nil
+	}
+	return nil, nil
+}
+
+func goalCIFailure(e runEvidence) (bool, error) {
+	j := e.Jobs[0]
+	if j.ID <= 0 || j.Status != "completed" || j.Conclusion == "" {
+		return false, fmt.Errorf("job %s is not completed with a readable ID and conclusion", j.Name)
+	}
+	if e.Run.Conclusion != j.Conclusion {
+		return false, fmt.Errorf("job %s concluded %s but its run concluded %q", j.Name, j.Conclusion, e.Run.Conclusion)
+	}
+	switch {
+	case cievidence.Conclusion(j.Conclusion).IsExactFailure():
+		buildFailed := false
+		for _, step := range j.Steps {
+			if step.Name != runner.BazelBuildStep {
+				continue
+			}
+			if buildFailed || step.Status != "completed" || step.Conclusion == nil || !cievidence.Conclusion(*step.Conclusion).IsExactFailure() {
+				return false, fmt.Errorf("job %s does not have one failed %q step", j.Name, runner.BazelBuildStep)
+			}
+			buildFailed = true
+		}
+		if !buildFailed {
+			return false, fmt.Errorf("job %s has no %q step", j.Name, runner.BazelBuildStep)
+		}
+		return true, nil
+	case cievidence.Conclusion(j.Conclusion).Class() == cievidence.ClassPass:
+		return false, nil
+	default:
+		return false, fmt.Errorf("job %s concluded %s without a test verdict", j.Name, j.Conclusion)
+	}
+}
+
+func (c *apiClient) goalBazelEvidence(ctx context.Context, repo string, run workflowRun) (*mergebot.FailedTargetsFile, error) {
+	artifacts, err := c.artifacts(ctx, repo, run.ID)
+	if err != nil {
+		return nil, err
+	}
+	var found *artifact
+	for i := range artifacts {
+		a := &artifacts[i]
+		if a.Name != runner.BazelBEPArtifact {
+			continue
+		}
+		if found != nil {
+			return nil, fmt.Errorf("multiple %s artifacts", a.Name)
+		}
+		found = a
+	}
+	if found == nil {
+		return nil, fmt.Errorf("no %s artifact", runner.BazelBEPArtifact)
+	}
+	if found.WorkflowRun.ID != run.ID || run.HeadSHA == "" || found.WorkflowRun.HeadSHA != run.HeadSHA {
+		return nil, fmt.Errorf("artifact %s belongs to run %d at head %q, not run %d at head %q", found.Name, found.WorkflowRun.ID, found.WorkflowRun.HeadSHA, run.ID, run.HeadSHA)
+	}
+	var file *mergebot.FailedTargetsFile
+	err = c.visitBazelBEP(ctx, repo, *found, func(reader io.Reader) error {
+		var err error
+		file, err = mergebot.FailedTargetsFromBEP(reader)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%s/%s: %w", found.Name, runner.BazelBEPFile, err)
+	}
+	if file == nil {
+		return nil, fmt.Errorf("%s/%s names no failed Bazel test", found.Name, runner.BazelBEPFile)
+	}
+	var latest workflowRun
+	if err := c.get(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d", repo, run.ID), &latest); err != nil {
+		return nil, err
+	}
+	if latest.Attempt != run.Attempt {
+		return nil, fmt.Errorf("attempt %d was current after reading %s; need attempt %d", latest.Attempt, found.Name, run.Attempt)
+	}
+	return file, nil
+}
+
 func (c *apiClient) evidence(ctx context.Context, repo string, run int64) (runEvidence, error) {
 	var e runEvidence
 	var latest workflowRun
@@ -552,10 +624,37 @@ func (c *apiClient) evidence(ctx context.Context, repo string, run int64) (runEv
 		return e, fmt.Errorf("evidence run %d enumerated no jobs", run)
 	}
 	e.FailedTargets = map[string]*mergebot.FailedTargetsFile{}
+	verdict := runVerdictJob(e.Jobs)
+	switch {
+	case unrecognizedCILayout(e, verdict):
+		return e, fmt.Errorf("evidence run %d includes job %s but it is not the only job and has no %s verdict", run, mergebot.CICheck, mergebot.CIOKCheck)
+	case verdict == mergebot.CICheck:
+		if e.Run.ID != run || e.Run.Path != ciWorkflowPath || e.Run.Status != "completed" || e.Run.Attempt != 1 {
+			return e, fmt.Errorf("evidence run %d job %s has no completed attempt 1 of %s", run, verdict, ciWorkflowPath)
+		}
+		failed, err := goalCIFailure(e)
+		if err != nil {
+			return e, fmt.Errorf("evidence run %d: %w", run, err)
+		}
+		if failed {
+			file, err := c.goalBazelEvidence(ctx, repo, e.Run)
+			if err != nil {
+				return e, fmt.Errorf("evidence run %d job %s: %w", run, verdict, err)
+			}
+			e.FailedTargets[strconv.FormatInt(e.Jobs[0].ID, 10)] = file
+			if e.Run.Event == "push" && stagingRef.MatchString(e.Run.HeadBranch) && !e.Run.CreatedAt.IsZero() {
+				e.MainCI, err = c.mainBazelContext(ctx, repo, e.Run, file.Targets)
+				if err != nil {
+					e.MainCIError = err.Error()
+				}
+			}
+		}
+		return e, nil
+	}
 	var artifacts []artifact
 	for _, j := range e.Jobs {
 		class := cievidence.Conclusion(j.Conclusion).Class()
-		if class == cievidence.ClassPass || class == cievidence.ClassNoResult || verdictJob(j.Name) {
+		if class == cievidence.ClassPass || class == cievidence.ClassNoResult || j.Name == mergebot.CIOKCheck {
 			continue
 		}
 		if artifacts == nil {
@@ -604,8 +703,6 @@ func selectRecordedMain(ctx context.Context, repo string, at time.Time, records 
 	return mergebotgithub.SelectMainRecord(ctx, repo, publications, at, load)
 }
 
-// goalCheckRepeats makes a number a merged search lists more than once UNKNOWN, naming it: the live
-// searches refuse a repeat, and a repeat in a recorded file would count one merge twice.
 func goalCheckRepeats(numbers []int, search string, out *result) {
 	seen := make(map[int]bool, len(numbers))
 	for _, number := range numbers {
@@ -616,7 +713,6 @@ func goalCheckRepeats(numbers []int, search string, out *result) {
 	}
 }
 
-// listed names pull requests as a report line does: "#1, #2".
 func listed(numbers []int) string {
 	parts := make([]string, len(numbers))
 	for i, n := range numbers {
@@ -625,20 +721,6 @@ func listed(numbers []int) string {
 	return strings.Join(parts, ", ")
 }
 
-// goalCheckMerged holds GitHub's merged search of the window to the pull requests' own facts and to
-// main's first-parent history. Each pull request the search lists has a merged_at inside the
-// window, and each whose merged_at is inside it is in the search and carries its merge commit
-// (merge_commit_sha). Where the history can place merges (onMain not nil), a first-parent commit
-// belongs to the one merged pull request its commits/pulls answer names with a matching
-// merge_commit_sha (goalCommit.merge): another whose merge_commit_sha is that commit, a
-// fast-forward onto it into another base, did not merge into main and is listed outside the count,
-// while one whose facts merge it into main, base main or not read, is UNKNOWN. A merge into main by
-// its facts whose merge commit main's history does not hold is UNKNOWN; and a merge into another
-// branch, whose merge commit main does not hold, is listed in the report and outside the count.
-// Anything UNKNOWN names the pull request, never a merge dropped from merges a day or a merged pull
-// request read as still waiting; so is a number the search lists more than once. It reports whether
-// every merge time the waits read is known: false where the window's search was not read or a merge
-// time is unreadable, which could leave a merged pull request read as still waiting.
 func goalCheckMerged(r *goalRecord, onMain map[string]int, out *result) (mergeTimesKnown bool) {
 	if r.Merged == nil {
 		out.unread("the window's merged pull requests were not read")
@@ -679,12 +761,8 @@ func goalCheckMerged(r *goalRecord, onMain map[string]int, out *result) (mergeTi
 		case pr.MergeCommitSHA == "":
 			out.unread("#%d merged at %s in the window with no merge_commit_sha in its GitHub facts", pr.Number, merged)
 		case onMain == nil:
-			// goalCheckHistory names why main's history cannot place merges.
 		case onHistory && number == 0:
-			// goalCheckHistory names the commit whose pull request cannot be read.
 		case onHistory && number != pr.Number && (pr.Base == goalMainBranch || pr.Base == ""):
-			// A merge into main by its facts must own its commit; the listing below is for a
-			// fast-forward into another base.
 			out.unread("#%d merged at %s in the window into main by its GitHub facts, and GitHub's commits/pulls answer gives its merge commit %.12s to #%d", pr.Number, merged, pr.MergeCommitSHA, number)
 		case onHistory && number != pr.Number:
 			fastForwards = append(fastForwards, fmt.Sprintf("#%d into %s (commit %.12s, #%d's merge)", pr.Number, pr.Base, pr.MergeCommitSHA, number))
@@ -706,15 +784,6 @@ func goalCheckMerged(r *goalRecord, onMain map[string]int, out *result) (mergeTi
 	return mergeTimesKnown
 }
 
-// checkGoal judges R10 over the window: the population of pull requests ready at any time in it
-// (goalPopulation), R10's rules on it (goalJudgePopulation), the share of group runs cancelled, and
-// each landing the merge journal links, its staging's exact-tree evidence against the main record
-// at its last merge (goalCheckLandings). A window with no ready pull request is UNKNOWN. An UNKNOWN
-// of the readiness records, the population or a merge time leaves R10's population rules unjudged;
-// one of the count of merges into main (the merged searches and main's history) leaves only the
-// floor unjudged, and the waits and the backlog, which do not read the count, are judged still.
-// The report also gives the runner job-minutes of both weeks from the recorded job-minutes file
-// (goalJobMinutes), which gate nothing.
 func checkGoal(r *goalRecord, _ options) result {
 	var out result
 	if r.From.IsZero() || r.Days < 1 {

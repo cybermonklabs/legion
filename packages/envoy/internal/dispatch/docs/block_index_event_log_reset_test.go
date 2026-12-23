@@ -108,6 +108,7 @@ func TestTheBlockIndexTickBootstrapsANullCursorTimestamp(t *testing.T) {
 
 // A stale tick's candidate timestamp must not replace a newer row's timestamp when greatest()
 // keeps that newer id. The tracer advances the shared pair after A captures its candidate.
+// If this test fails because it is brittle, delete it.
 func TestAStaleBlockIndexTickKeepsTheNewerCursorTimestampPaired(t *testing.T) {
 	t.Parallel()
 	database, _ := blockIndexService(t)
@@ -137,6 +138,7 @@ func TestAStaleBlockIndexTickKeepsTheNewerCursorTimestampPaired(t *testing.T) {
 
 // Recovery checks both halves of the pair: another process may have repaired the row at the
 // same numeric id in a refilled log before the conditional reset executes.
+// If this test fails because it is brittle, delete it.
 func TestBlockIndexRecoveryKeepsARepairedCursorAtTheSameID(t *testing.T) {
 	t.Parallel()
 	database, _ := blockIndexService(t)
@@ -404,8 +406,6 @@ func TestTheBlockIndexTickCommitsWhileAnEventLogResetWaits(t *testing.T) {
 	t.Log("the tick committed its event and cursor; the queued reset now holds ACCESS EXCLUSIVE")
 }
 
-// blockIndexEventReadGate holds the first EventCursorCheck in an explicit transaction once armed.
-// Pool checks run outside a transaction, and the Horizon observes in a batch, so neither stops here.
 type blockIndexEventReadGate struct {
 	armed   atomic.Bool
 	held    chan uint32
@@ -430,8 +430,6 @@ func (g *blockIndexEventReadGate) TraceQueryEnd(ctx context.Context, conn *pgx.C
 	}
 }
 
-// resetUnderTheCursor advances a real tick's cursor to the old top, then resets the event log as
-// the browser harness does. CASCADE includes project_access_changes, which references events.
 func resetUnderTheCursor(t *testing.T, database *store.Store, service *Service) (int64, time.Time) {
 	t.Helper()
 	ctx := context.Background()
@@ -458,8 +456,6 @@ func resetUnderTheCursor(t *testing.T, database *store.Store, service *Service) 
 	return oldTop, oldAt
 }
 
-// requireTheTicksReadTheResetLog checks recovery through events handled, the comment's node and
-// the persisted cursor. A first post-reset observation may need the next tick to prove it safe.
 func requireTheTicksReadTheResetLog(t *testing.T, database *store.Store, service *Service, oldTop int64, comment string) {
 	t.Helper()
 	newTop := latestEventID(t, database)

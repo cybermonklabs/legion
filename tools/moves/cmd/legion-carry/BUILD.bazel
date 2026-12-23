@@ -39,10 +39,6 @@ go_test(
         "patch_test.go",
         "specifiers_test.go",
     ],
-    # TestASignalEndsTheCommandThroughItsDeferredCalls and TestApplyMakesTheMoveAndTakesMainForward
-    # run the command Bazel built, from their runfiles (testrepo.LegionCarry), and
-    # TestSpecifiersPrintsTheFixturesResolutions copies the specifier pass's fixture from
-    # ../../internal/transform/testdata/specifiers.
     data = [
         ":legion-carry",  # keep
         "//tools/moves/internal/transform:files_testdata_specifiers_all",  # keep
@@ -50,8 +46,6 @@ go_test(
     deadline = 300,  # keep
     embed = [":legion-carry_lib"],
     env = {"LEGION_CARRY_BINARY": "$(rlocationpath :legion-carry)"},  # keep
-    # Its TypeScript tests start a bridge in Bun, which installs the bridge's TypeScript with
-    # `bun install --frozen-lockfile` from npm's registry.
     tags = [
         "no-sandbox",
         "requires-network",

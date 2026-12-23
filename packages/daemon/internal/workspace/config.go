@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1"
 )
 
 // CommandTimeout is the slow-command budget both runtimes' provisioning gives every command it
@@ -188,6 +189,11 @@ type Request struct {
 	// provision sets it, and logs its lines through its own log; the tmux runtime leaves it
 	// unset, and nothing is timed or logged, so a pane's provision gains no step line.
 	Steps Steps
+	// WorkspaceRoot is the directory ProvisionVirtual mounts the issue's workspace under (LocationIn),
+	// VirtualRoot when empty; Listing is how vwsd lists the mounted commit's tree, WHOLE when
+	// unspecified. Provision reads neither.
+	WorkspaceRoot string
+	Listing       vwsv1.Listing
 }
 
 // checkoutPlace waits for one of request's checkout places (CheckoutSlot) and returns its release;
@@ -1144,7 +1150,7 @@ func ensureFetchConfiguration(ctx context.Context, run Runner, cloneDir string, 
 		if source.issue.fetched {
 			return nil
 		}
-		bytes, refs, defaults, err := fetchIssuePod(ctx, run, cloneDir, source, false)
+		bytes, refs, defaults, err := fetchIssuePod(ctx, run, cloneDir, source, false, 0)
 		if err != nil {
 			return err
 		}

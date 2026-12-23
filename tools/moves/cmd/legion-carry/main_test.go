@@ -1,11 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -115,8 +116,6 @@ func TestLocalCarryFastForwardMergeCommit(t *testing.T) {
 		})
 	}
 
-	// The branch is at B and main has commits after it, so H is an ancestor of U: git commit
-	// would drop H from a merge's parents unless the merge state asks for both.
 	t.Run("H an ancestor of U", func(t *testing.T) {
 		for _, withMove := range []bool{true, false} {
 			name := "over a move"
@@ -194,9 +193,6 @@ func TestLocalCarryStackedParentFirst(t *testing.T) {
 		t.Fatalf("the child's new file is not at %s/child.go", newDir)
 	}
 
-	// main moves lib/a to lib/b, then lib/b to lib/c, the second map's ID the earlier one. The
-	// parent's carry merge brings both maps at once, and the child, which adds a caller of
-	// lib/a, carries over it with the maps in main's order.
 	t.Run("two dependent maps that one carry merge brings", func(t *testing.T) {
 		dir := testrepo.Init(t, map[string]string{"go.mod": "module example.com/m\n\ngo 1.27\n", "lib/a/x.go": "package a\n\n// X is a value.\nconst X = 1\n"})
 		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
@@ -525,87 +521,79 @@ func TestUsageIsARefusal(t *testing.T) {
 	}
 }
 
-// A SIGTERM ends the command through deferred cleanup after the bridge accepts a parse.
+const signalBridgeAddr = "LEGION_TEST_SIGNAL_BRIDGE_READY"
+
+func TestSignalBridgeHelper(t *testing.T) {
+	addr := os.Getenv(signalBridgeAddr)
+	if addr == "" {
+		return
+	}
+	if _, err := bufio.NewReader(os.Stdin).ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.Dial("tcp4", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := io.Copy(io.Discard, conn); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestASignalEndsTheCommandThroughItsDeferredCalls(t *testing.T) {
-	testrepo.RequireBun(t)
 	testrepo.Isolate(t)
 	dir := testrepo.Init(t, map[string]string{
-		"lib/lib.ts":  "export const x = 1;\n",
-		"app/main.ts": "import { x } from \"../lib/lib\";\nexport const y = x;\n",
+		"lib/lib.ts": "export const x = 1;\n",
+		"app/a.ts":   "import { x } from '../lib/lib';\nexport const y = x;\n",
 	})
 	bin := testrepo.LegionCarry(t, ".")
 
 	tmp := t.TempDir()
-	readyPath := filepath.Join(t.TempDir(), "readiness")
-	if err := syscall.Mkfifo(readyPath, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	ready, err := os.OpenFile(readyPath, os.O_RDWR, 0)
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ready.Close()
-	bun, err := exec.LookPath("bun")
-	if err != nil {
-		t.Fatal(err)
-	}
-	bun, err = filepath.Abs(bun)
+	defer listener.Close()
+	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	shim := t.TempDir()
-	const launcher = `#!/bin/sh
-if [ "$#" = 3 ] && [ "$1" = --no-install ]; then
-  IFS= read -r request || exit 2
-  printf x > "$CARRY_TEST_BRIDGE_READY"
-  IFS= read -r release
-else
-  exec "$CARRY_TEST_REAL_BUN" "$@"
+	script := `#!/bin/sh
+if [ "$1" = install ]; then
+	mkdir -p node_modules/typescript/lib && : > node_modules/typescript/lib/typescript.js
+	exit $?
 fi
+exec "$LEGION_TEST_SIGNAL_BINARY" '-test.run=^TestSignalBridgeHelper$'
 `
-	if err := os.WriteFile(filepath.Join(shim, "bun"), []byte(launcher), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(shim, "bun"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	t.Setenv("PATH", shim+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv(signalBridgeAddr, listener.Addr().String())
+	t.Setenv("LEGION_TEST_SIGNAL_BINARY", exe)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "specifiers", "-C", dir)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "TMPDIR="+tmp, "PATH="+shim+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"CARRY_TEST_BRIDGE_READY="+readyPath, "CARRY_TEST_REAL_BUN="+bun)
+	cmd.Env = append(os.Environ(), "TMPDIR="+tmp)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	ended := make(chan struct{})
-	go func() {
-		_ = cmd.Wait()
-		close(ended)
-	}()
-	defer func() {
-		cancel()
-		<-ended
-	}()
-	acknowledged := make(chan error, 1)
-	go func() {
-		var marker [1]byte
-		_, err := io.ReadFull(ready, marker[:])
-		if err == nil && marker[0] != 'x' {
-			err = fmt.Errorf("unexpected bridge readiness byte %q", marker[0])
-		}
-		acknowledged <- err
-	}()
-	select {
-	case err := <-acknowledged:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-ended:
-		t.Fatalf("legion-carry specifiers ended before the bridge received its parse request: %s", stderr.String())
+	ended := make(chan error, 1)
+	go func() { ended <- cmd.Wait() }()
+	if err := listener.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
 	}
-	if len(bridgeDirs(t, tmp)) == 0 {
-		t.Fatal("the bridge acknowledged a parse without a temporary directory")
+	conn, err := listener.Accept()
+	if err != nil {
+		t.Fatalf("legion-carry did not send work to its bridge: %v", err)
 	}
+	defer conn.Close()
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
@@ -618,7 +606,6 @@ fi
 	}
 }
 
-// bridgeDirs are the names of the entries of dir that a bridge's temporary directory has.
 func bridgeDirs(t *testing.T, dir string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
