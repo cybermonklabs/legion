@@ -47,17 +47,16 @@ COPY packages/envoy/internal/dispatch/pmdoc/gen/package.json packages/envoy/inte
 COPY docs/site/package.json docs/site/package.json
 COPY scripts/package.json scripts/package.json
 # What this stage installs, because the SPA build and the contract codegen that follow read no
-# more: packages/dispatch, packages/contracts, packages/proof-editor, packages/design, the root
-# workspace and the scripts workspace, which together supply what scripts/third-party-notices.ts
-# imports (that script is imported by packages/dispatch/web/vite.config.ts): zod from
-# scripts/package.json, the spdx packages from the root's. Every manifest is still copied above:
-# the lockfile resolves against all of them. packages/design, a workspace dependency of
-# packages/dispatch, has a filter of its own: the SPA compiles its ui components
-# (@legion/design/ui/button, @legion/design/ui/popover), which import @base-ui/react, a
-# dependency of packages/design alone. Each pattern begins with ./ because Bun reads a pattern
-# without one as a package name, and the four packages are named @legion/dispatch-web,
-# @legion/contracts, @legion/proof-editor and @legion/design. Remove `--filter './'` and
-# `bun run build:web` below fails with `Cannot find package 'spdx-expression-parse'`.
+# more: packages/dispatch, packages/contracts, packages/proof-editor, the root workspace and the
+# scripts workspace, which together supply what scripts/third-party-notices.ts imports (that script
+# is imported by packages/dispatch/web/vite.config.ts): zod from scripts/package.json, the spdx
+# packages from the root's. Every manifest is still copied above: the lockfile
+# resolves against all of them. packages/design, a workspace dependency of packages/dispatch, is
+# linked with no filter of its own: the SPA reads only its theme stylesheet, which imports
+# nothing. Each pattern begins with ./ because Bun reads a pattern without one as a package name,
+# and the three packages are named @legion/dispatch-web, @legion/contracts and
+# @legion/proof-editor. Remove `--filter './'` and `bun run build:web` below fails with
+# `Cannot find package 'spdx-expression-parse'`.
 # --frozen-lockfile stays immediately after install:
 # .github/scripts/check-bun-workspace-manifests.sh matches `bun install --frozen-lockfile`, and a
 # flag written between the two takes this install out of that check's sight, silently.
@@ -71,18 +70,16 @@ RUN bun install --frozen-lockfile --ignore-scripts \
     --filter './packages/dispatch' \
     --filter './packages/contracts' \
     --filter './packages/proof-editor' \
-    --filter './packages/design' \
     --filter './scripts'
 
 COPY packages/contracts packages/contracts
 COPY packages/dispatch packages/dispatch
 COPY packages/proof-editor packages/proof-editor
-# The SPA reads packages/design's sources: its stylesheet imports the design language's theme
-# (packages/dispatch/web/src/styles.css, `@import "@legion/design/theme.css"`), and its components
-# import the design language's ui components (@legion/design/ui/button, @legion/design/ui/popover).
-# The manifest that resolves the names is copied above. The package's checks and its consumer page
-# are no input of this image.
-COPY packages/design/src packages/design/src
+# The SPA's stylesheet imports the design language's theme (packages/dispatch/web/src/styles.css,
+# `@import "@legion/design/theme.css"`), the one file of packages/design the build reads; the
+# manifest that resolves the name is copied above. The rest of the package, its checks and its
+# consumer page, is no input of this image.
+COPY packages/design/src/theme.css packages/design/src/theme.css
 # The SPA compiles in the document schema manifest the server embeds (web/src/features/doc/schema.ts).
 COPY packages/envoy/internal/dispatch/pmdoc/schema/blocks.json packages/envoy/internal/dispatch/pmdoc/schema/blocks.json
 # The SPA build writes dist/THIRD_PARTY_NOTICES.txt with this (packages/dispatch/web/vite.config.ts).
