@@ -23,7 +23,7 @@ const runtime = `<script id="dispatch-rum-config" type="application/json">${JSON
 
 interface GivenResponse {
   readonly bytes?: Buffer;
-  readonly expected?: null;
+  readonly withoutDigest?: true;
   readonly document?: boolean;
   readonly runtimeRum?: boolean;
   readonly upstream?: DispatchProcess;
@@ -52,7 +52,7 @@ async function measured(given: GivenResponse = {}) {
     },
     {
       component: given.document ? "web/index.html" : `web${entry}`,
-      sha256: given.expected === null ? undefined : digest(given.document ? html : script),
+      sha256: given.withoutDigest ? undefined : digest(given.document ? html : script),
       process: "b",
       runtimeRum: given.runtimeRum ?? false,
     },
@@ -82,7 +82,7 @@ test("an entry with the right filename but other bytes fails", async () => {
 });
 
 test("a missing expected component digest cannot pass on a filename", async () => {
-  const { problems } = await measured({ expected: null });
+  const { problems } = await measured({ withoutDigest: true });
   expect(problems.some((problem) => problem.includes("component sha256"))).toBe(true);
 });
 
