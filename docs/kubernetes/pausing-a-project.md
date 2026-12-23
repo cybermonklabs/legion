@@ -3,7 +3,7 @@
 A project can be paused and resumed as a whole.
 While it is paused, its daemon admits no issue, and it launches no session and hands none a task, except the controller's.
 Every other session stops with its conversation kept, and its pod stays.
-Each task, notice, start and wake that arrives meanwhile waits, and a resume lets the held work out through the wake pacing, so a resume starts no wave of sessions that each read their whole context again.
+Each task, notice, start and wake that arrives meanwhile waits for the resume. The daemon spreads the released work out only when a positive wake rate is configured.
 A pause is not a drain: it cuts off no turn that runs when it begins.
 `legion claims suspend --claim <token>` stops one claim at its stop timeout.
 
@@ -79,7 +79,7 @@ It writes the claim and the stop's record, and with them:
 
 - the hold of the role's pod (below);
 
-- for a role that is owed a launch, a held `start` row, which the resume launches through the wake pacing.
+- for a role that is owed a launch, a held `start` row, which the resume releases.
   A role is owed a launch when it holds a task that no turn has taken, or when the stop met a launch of it: a wake parked in the pacing, a start that the stop cancelled, a launch held until its agent was ready, a relaunch waiting for its retry, or a launch that the gate held.
   An operator's spawn, whose issue the daemon keeps no record of, gets no `start` row, and the resume launches it itself (below).
   A record of the issue that another project's daemon keeps on the same database is no record of this daemon's, because its project is another: every read of an issue record by its key goes through the daemon's project-scoped records (`projectRecords.Issue`, `internal/daemon/daemon_records.go`), so the pause, its stop, a wake, the resume, a launch's ready and each failure after it read no such record.
@@ -141,7 +141,7 @@ These rules pass over a held pod:
   A failed read can open another round after an hour, and the end of a later pause can make the earlier decline stale (`podHolds.keptForWaitingLaunch`, `internal/daemon/podupdate.go`).
   If the read found work, push that work before requesting another round with `replace_pod`.
   If the disk remains unreadable to the launcher, use [Carrying unpushed work out of an issue's pod](carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod) instead of repeating the same request.
-  The round's bound moves later by the time the pod was held, and a hold that ended at the resume or at a role's ready counts on until the wake pacing lets out the last launch that the pause held for a role of the pod (`roundBound` and `heldUntil`, `internal/daemon/podupdate.go`).
+  The round's bound moves later by the time the pod was held, and a hold that ended at the resume or at a role's ready counts on until any configured pacing releases the last launch that the pause held for a role of the pod (`roundBound` and `heldUntil`, `internal/daemon/podupdate.go`).
   So a round replaces no pod while a role of it whose launch the pause held still waits its turn in the pacing, and the roles get what was left of the round's grace from that let-out.
   The round's own ask (`update_ask`) is queued only for a role that is ready (`askRound`, `internal/daemon/podupdate.go`), so it brings back no role that the pause stopped before the ask was queued.
   An ask that was queued before the pause and that the pause held runs after the resume, and where the role it asks is still stopped, the claim's machine refuses the ask before any publish (`UpdateAskSuspended`, `supervise.Machine.PublishUpdateAsk`), so the ask wakes nothing and the round asks that role again once its agent is ready.
@@ -288,13 +288,13 @@ Its wake is not: the role still launches at the resume, and its task names the r
 **The resume.**
 A resume is one transaction and then the daemon's own steps (`store.Resume`, and `projectPause.Resumed` in `internal/daemon/pause.go`).
 The transaction ends the pause, deletes its `pause_stop` rows that have not run, and cancels each stop that still waits for a turn to end, so that role runs on.
-Then the daemon clears its flag and tells each claim that the pause has ended, which lets a launch that the gate held into the wake pacing and sends a task that the claim held.
+Then the daemon clears its flag and tells each claim that the pause has ended. This releases the claim's held launch and sends any held task.
 It resumes each operator's spawn that the pause stopped with a launch owed, ends the hold of each pod in which a role is live, wakes every outbox lane of the project, and applies one admission pass.
 A `pause_stop` row that read its pause open before the resume, and whose stop the claim decides after the flag is cleared, stops nothing and finishes.
-A stop that the claim decided before the flag was cleared, and that ends after the resume commits, still ends: the role stops, and since the role was live when the resume ended the pause, it is owed a launch whatever it held, and its `start` row runs at once, through the pacing.
-Each held row runs, and the first row to run for a role launches it with a token from the wake pacing (`worker_wakes_per_minute`, 8 by default, and `worker_wake_burst`, 1 by default).
+A stop that the claim decided before the flag was cleared, and that ends after the resume commits, still ends: the role stops, and since the role was live when the resume ended the pause, it is owed a launch whatever it held, and its `start` row runs at once.
+Each held row runs, and the first row to run for a role launches it, subject to any configured wake rate.
 The role's other held rows find it launching or live and are delivered to it.
-A held role message launches nothing itself: its row publishes the message, and the Envoy listener's report of that publish is the role's wake (`wakeReleased`, `internal/workflow/wake.go`), whose `start` row launches the role through the same pacing.
+A held role message launches nothing itself: its row publishes the message, and the Envoy listener's report of that publish is the role's wake (`wakeReleased`, `internal/workflow/wake.go`), whose `start` row launches the role.
 The daemon's own role message to a role whose claim is released finishes undelivered and wakes nothing (`outbox.roleMessage`, [Idle release](idle-release.md#idle-release)), but not a row that a pause held for a role that a pause stopped: one with a stop that ended `stopped` after the issue's newest pod release, recorded or given up on its record (`StoppedByAPause`, `internal/store/pause_stops.go`, read by `heldMessageOwed`, `internal/daemon/outbox.go`).
 Such a row waits until the role is back and its session holds the role's topic: at its launch's turn where the pacing holds that launch, and through the moment between the woken agent's ready and its plugin's claim of the role, when the listener still answers that the role has no live holder.
 Then it reaches the role's session, once.
@@ -304,16 +304,18 @@ A later stop that stops the role carries the debt itself: the row is then owed u
 A role message that a pause held for a role that no pause stopped, such as one that an idle release had released before the pause, finishes undelivered and wakes nothing, as on main.
 A row that a pause held for a role that a pause stopped ends undelivered on these events alone: a pod release of the issue recorded, or given up on its record, after that stop, any suspension of the role but a release (a park, a close, a linger, a suspension by the operator or the controller, or a root's own exit), a failure, a retirement, and the issue leaving the workflow or its tree lingering while the role is released.
 An operator's spawn, a claim of an issue the daemon keeps no record of, has no `start` row to carry the launch it is owed, because the `start` row needs the issue's record.
-The resume launches such a claim itself, with the daemon's resume by rule, which takes a token from the same pacing, and a stop of one that ends after the resume launches it the same way.
-So a resume launches each session that the pause held something for once, and never all of them at once.
+The resume launches such a claim itself, with the daemon's resume by rule, and a stop of one that ends after the resume launches it the same way.
+Each session with work held by the pause launches once.
+By default, no wake waits for a pacing turn. To spread those starts out, set a positive `worker_wakes_per_minute` and restart the daemon before resuming.
+`worker_wake_burst` defaults to 1.
 `wakesWaiting` on `GET /legion/v1/state` lists the launches that still wait in the pacing.
 `legion state` prints them as its `wakes waiting:` line, and the summary of the controller's `read_state` counts them in its `wakes waiting <n>` line, with the moment the next one is due.
 Every other session that the pause stopped stays stopped until its next wake, which launches it in its own pod.
 No wake launches an operator's spawn that the pause stopped owing nothing, whether its issue has no record or a record that another project's daemon keeps on the same database (`projectRecords.Issue`, `internal/daemon/daemon_records.go`, read by `wakeReleased`, `internal/workflow/wake.go`): such a session stays stopped until the operator resumes it or gives it a task (`legion claims resume`, `legion claims deliver`).
-The admission pass promotes issues again, and each launch that it causes takes the same pacing.
+The admission pass promotes issues again, and each launch that it causes follows the same rule.
 
 A long queue at the resume is not reported as stuck.
-A woken role's stuck clock (`pod_resumes.clock_at`) starts when the pacing lets its launch out, and the resume starts it again for each wake that the pause held.
+A woken role's stuck clock (`pod_resumes.clock_at`) starts at its wake, or when the pacing lets its launch out if it waits for a turn. The resume starts it again for each wake that the pause held.
 The stuck warning and the stranded-claim report read that clock, and both pass over a project that is paused.
 The architect-stalled wake reads none of its arms while the project is paused, and after a pause each arm counts its time from no earlier than the end of the latest pause (`stallFloor`, `internal/admit/architect_stall.go`).
 Its took-nothing arm counts nothing while the architect's launch waits in the pacing, and its slow-before-gate arm counts from no earlier than the let-out of the launch that the pause held for the architect and, once the architect has confirmed its entry's task, than that confirmation (`tookNothingSince` and `architectSlowBeforeGate`), so the resume's queue counts against that arm only while an architect's entry stays unconfirmed.
@@ -361,8 +363,8 @@ The daemon logs four messages, each with the claim it is about where it has one:
 - A resume of a project that runs answers 409 `PROJECT_NOT_PAUSED`, with the project's last pause where one has ended.
 
 - A daemon that cannot hold a pause answers 409 `PAUSE_UNAVAILABLE`, with the setting that turns the pause off.
-  There are three: `runtime: tmux`, `runtime.kubernetes.idle_release.idle_minutes: 0` and `worker_wakes_per_minute: 0`.
-  The pause stops and wakes roles as the idle release does, and the resume lets the held work out through the wake pacing, so a daemon without either cannot hold a pause.
+  There are two: `runtime: tmux` and `runtime.kubernetes.idle_release.idle_minutes: 0`.
+  The pause stops and wakes roles as the idle release does, so a daemon without idle release cannot hold a pause.
   `legion config check` prints `pause unavailable: <setting>` for such a file, and still exits 0.
   A daemon that runs no workflow, because its `legion.yaml` names no `dispatch_url`, answers both a pause and a resume with the same code and no setting (`refuseWithoutPause`, `internal/api/pause.go`).
   On every other daemon, a resume is never refused for the configuration.

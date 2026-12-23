@@ -265,7 +265,7 @@ func TestTheArchitectStalledArmsCountNoTimeAPauseHeldTheProject(t *testing.T) {
 }
 
 // The took-nothing arm counts no time before the architect's let-out from the wake pacing. The
-// resume lets each held launch out through the pacing, one every 7.5 seconds at the default 8 a
+// resume lets each held launch out through the pacing, one every 7.5 seconds at a configured 8 a
 // minute with a burst of 1, so an architect about ninety launches back is let out about eleven
 // minutes after the pause's end, and its claim stands launching until then (supervise's
 // waitOnMachine). An agent that is not up can take no task, so the arm counts nothing while the

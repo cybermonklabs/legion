@@ -251,7 +251,7 @@ func defaultsFor(port int) Config {
 		LaunchFailureLimit:                      3,
 		PromptFailureLimit:                      3,
 		PromptRetireLimit:                       2,
-		WorkerWakesPerMinute:                    8,
+		WorkerWakesPerMinute:                    0,
 		FactScope:                               FactScopeTree,
 		WorkerWakeBurst:                         1,
 		GitHubGraphQLShare:                      0.5,

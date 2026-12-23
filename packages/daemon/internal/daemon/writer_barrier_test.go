@@ -307,13 +307,12 @@ func noReaderRecord(t *testing.T, write func(context.Context, *testing.T, *noRea
 }
 
 // pauseThroughTheService is the row of the project's pause as the operator's route makes it, through
-// the pause service (pause.Service.Pause), built with runtime: kubernetes, the idle release on and
-// a wake pacing, which a pause needs (pause.Unavailable).
+// the pause service (pause.Service.Pause), built with runtime: kubernetes and the idle release on
+// (pause.Unavailable).
 func pauseThroughTheService(t *testing.T) (*store.Pool, func(context.Context) error) {
 	t.Helper()
 	r := newPauseRig(t, claim.RoleArchitect)
-	capable := config.Config{Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{IdleRelease: config.DefaultIdleRelease()}},
-		WorkerWakesPerMinute: 8}
+	capable := config.Config{Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{IdleRelease: config.DefaultIdleRelease()}}}
 	service, err := pause.New(pause.Options{Store: r.st, Records: record.NewStore(), Project: "LEGION", Config: capable, Log: quietLogger()})
 	if err != nil {
 		t.Fatal(err)

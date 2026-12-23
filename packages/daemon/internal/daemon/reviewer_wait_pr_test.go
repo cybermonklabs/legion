@@ -396,7 +396,7 @@ func TestAClosedTreeRetiresAReviewerWaitingForItsPullRequest(t *testing.T) {
 // first launch takes its one paced wake; ten retries, five minutes of waiting, each log their try
 // and take no wake; the retry after the pull request is recorded takes one wake and starts the
 // reviewer. Where each retry went through the wake gate, the same five minutes took eleven paced
-// wakes, two of the shipped eight a minute for as long as the reviewer waited.
+// wakes, two of the eight wakes configured per minute for as long as the reviewer waited.
 func TestAWaitingReviewerTakesNoPacedWake(t *testing.T) {
 	t.Parallel()
 	_, sup, pool := runnerIn(t, phase.Implementing, "in_progress", &holderPublisher{}, quietLogger())

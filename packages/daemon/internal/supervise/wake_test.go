@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	// wakeRate is the shipped default, eight wakes a minute, and wakeInterval what one costs at it.
+	// wakeRate is eight wakes a minute, and wakeInterval what one costs at it.
 	wakeRate     = 8
 	wakeInterval = time.Minute / wakeRate
 	// wakePart is the jitter every paced release of these tests draws: half an interval, so a

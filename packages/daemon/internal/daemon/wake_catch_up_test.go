@@ -30,7 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The pace these tests hold the daemon to: the shipped eight wakes a minute in bursts of one
+// The pace these tests hold the daemon to: eight wakes a minute in bursts of one
 // (config.Config.WorkerWakesPerMinute, WorkerWakeBurst), whose interval is what one wake costs.
 const (
 	testWakeRate     = 8
@@ -42,7 +42,7 @@ const (
 // offset from it and no test needs a wall clock.
 var wakeOrigin = time.Date(2026, 11, 5, 9, 0, 0, 0, time.UTC)
 
-// pacedWakes is the daemon's own wake limiter at the shipped pace, with the jitter the daemon
+// pacedWakes is the daemon's own wake limiter at the test rate, with the jitter the daemon
 // spreads its paced releases by (openSupervision's rand.N): a test that reads the schedule reads
 // the production one, gaps and all.
 func pacedWakes() *wakepace.Limiter {
