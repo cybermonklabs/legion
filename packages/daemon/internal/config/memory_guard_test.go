@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// memoryGuardKinds are the two pod kinds runtime.kubernetes.memory_guard is keyed by, each with
-// the settled block of its own (block), so a test sets one kind's block of an expected
-// configuration and holds the other kind's at what it was.
 var memoryGuardKinds = []struct {
 	name  string
 	block func(*MemoryGuardConfig) *MemoryGuardPodConfig
@@ -19,13 +16,10 @@ var memoryGuardKinds = []struct {
 	{"controller_pod", func(c *MemoryGuardConfig) *MemoryGuardPodConfig { return &c.ControllerPod }},
 }
 
-// memoryGuardBlock is a runtime.kubernetes.memory_guard block holding one pod kind's members as
-// one flow mapping, appended to kubernetesFile as its last member.
 func memoryGuardBlock(kind, members string) string {
 	return "    memory_guard: {" + kind + ": {" + members + "}}\n"
 }
 
-// loadMemoryGuard is the settled memory_guard of kubernetesFile with block appended.
 func loadMemoryGuard(t *testing.T, block string) MemoryGuardConfig {
 	t.Helper()
 	cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+block), noEnv)
@@ -35,16 +29,6 @@ func loadMemoryGuard(t *testing.T, block string) MemoryGuardConfig {
 	return cfg.Runtime.Kubernetes.MemoryGuard
 }
 
-// A Kubernetes deployment that says nothing about the memory guard gets it anyway, on for issue
-// pods and for the controller's pod alike, each at the wire's own defaults: the defaults are the
-// shimwire constants themselves, which a launcher's guard runs by before any acknowledgement
-// reaches it, so the two never differ. Issue pods act at 75% of the limit and the controller's pod
-// at 85%, each its own default (shimwire.MemoryGuardIssueActDefault,
-// shimwire.MemoryGuardControllerActDefault); the controller's pod waits 1 second after a kill, its
-// own default (shimwire.MemoryGuardControllerWaitDefault), and issue pods the wire's 5. The file
-// sets no issue pods' act share (IssuePodsActPercentSet false), so an issue pod launcher whose
-// hello does not say that it acts again after a give-up is sent 85, the wire's
-// shimwire.MemoryGuardIssueEarlierActDefault.
 func TestMemoryGuardIsOnAtTheDefaultsWhenTheFileSetsNoBlock(t *testing.T) {
 	issue := MemoryGuardPodConfig{
 		Enabled: true, ActPercent: shimwire.MemoryGuardIssueActDefault, FloorPercent: shimwire.MemoryGuardFloorDefault,
@@ -69,7 +53,6 @@ func TestMemoryGuardIsOnAtTheDefaultsWhenTheFileSetsNoBlock(t *testing.T) {
 	if DefaultMemoryGuard() != want {
 		t.Fatalf("DefaultMemoryGuard() = %+v, want %+v", DefaultMemoryGuard(), want)
 	}
-	// An empty block, and an empty block of either kind or of both, are the defaults as well.
 	for _, block := range []string{
 		"    memory_guard: {}\n",
 		memoryGuardBlock("issue_pods", ""),
@@ -82,8 +65,6 @@ func TestMemoryGuardIsOnAtTheDefaultsWhenTheFileSetsNoBlock(t *testing.T) {
 	}
 }
 
-// A null block of either pod kind is unset, as every sibling block's null is, and loads as the
-// defaults: in flow style and in block style, written with no value or as null.
 func TestMemoryGuardANullPodKindBlockIsTheDefaults(t *testing.T) {
 	for _, kind := range memoryGuardKinds {
 		for _, block := range []string{
@@ -99,11 +80,6 @@ func TestMemoryGuardANullPodKindBlockIsTheDefaults(t *testing.T) {
 	}
 }
 
-// Each key of either pod kind takes its value from the file and leaves the kind's other keys at
-// their defaults, a file that sets every key gets every one, and the other kind stays at its
-// defaults throughout. An act share issue_pods sets is recorded as set (issueActSet), so it is
-// sent to every issue pod launcher, one whose hello does not say that it acts again after a
-// give-up too; controller_pod's moves no issue pod launcher's.
 func TestMemoryGuardTakesEachKeyFromTheFile(t *testing.T) {
 	for _, kind := range memoryGuardKinds {
 		for _, tc := range []struct {
@@ -138,11 +114,6 @@ func TestMemoryGuardTakesEachKeyFromTheFile(t *testing.T) {
 	}
 }
 
-// Whatever controller_pod holds, issue_pods settles on what its own block and its own defaults
-// say, written before controller_pod or after it, and controller_pod takes every value its block
-// sets: the two kinds share a reader and five key names but never a value. Whether the file sets
-// the issue pods' act share, by which an issue pod launcher that does not act again after a
-// give-up is sent its act share, follows issue_pods alone.
 func TestMemoryGuardIssuePodsIsUnchangedByAnyControllerPodValue(t *testing.T) {
 	issue := MemoryGuardPodConfig{Enabled: true, ActPercent: 70, FloorPercent: 20, WaitSeconds: 9, IntervalMilliseconds: 250}
 	const issueMembers = "enabled: true, act_percent: 70, floor_percent: 20, wait_seconds: 9, interval_milliseconds: 250"
@@ -179,8 +150,6 @@ func TestMemoryGuardIssuePodsIsUnchangedByAnyControllerPodValue(t *testing.T) {
 	}
 }
 
-// `enabled: false` turns one kind's guard off, keeps the numbers the file and the defaults settle
-// on for it, so the state shows what turning it back on would run by, and leaves the other kind on.
 func TestMemoryGuardEnabledFalseTurnsTheGuardOff(t *testing.T) {
 	for _, kind := range memoryGuardKinds {
 		t.Run(kind.name, func(t *testing.T) {
@@ -197,13 +166,6 @@ func TestMemoryGuardEnabledFalseTurnsTheGuardOff(t *testing.T) {
 	}
 }
 
-// Where the file sets no issue_pods act_percent, the loader settles the issue pods' 75 and records
-// that the file sets no share (IssuePodsActPercentSet false), whatever else issue_pods or
-// controller_pod sets, so an issue pod launcher whose hello says that it acts again after a
-// give-up is sent 75 and one whose hello does not the earlier launchers' default, 85: a guard that
-// reads nothing after a give-up would, at 75, leave a busy pod resting above its mark unwatched. A
-// file that sets the share is recorded as setting it, the default's 75 written out included, so
-// that value is sent to both. The controller's pod settles on its own block alone throughout.
 func TestMemoryGuardAnIssuePodLauncherThatDoesNotActAfterAGiveUpGets85UnlessTheFileSetsTheShare(t *testing.T) {
 	for _, tc := range []struct {
 		name, block   string
@@ -232,11 +194,6 @@ func TestMemoryGuardAnIssuePodLauncherThatDoesNotActAfterAGiveUpGets85UnlessTheF
 	}
 }
 
-// Each number of either pod kind is held to the wire's range, and the act share of both kinds to
-// 90, below the wire's 95, so that the urgent share stays at most 95% of the limit (INFRA-3531 R4
-// of spec version 43): both ends load, one past either end is refused naming the whole key and the
-// range, so `legion config check` exits 1 saying where to look. The act share's 90 is written out
-// rather than read from shimwire.MemoryGuardConfigActMax, so a bound moved there fails here.
 func TestMemoryGuardRefusesEachNumberOutsideItsRangeNamingTheKey(t *testing.T) {
 	for _, kind := range memoryGuardKinds {
 		for _, number := range []struct {
@@ -270,9 +227,6 @@ func TestMemoryGuardRefusesEachNumberOutsideItsRangeNamingTheKey(t *testing.T) {
 	}
 }
 
-// What else the loader refuses, each refusal naming the key an operator has to edit: a member
-// neither pod kind's block knows, a pod kind the mapping does not know, a block that is no
-// mapping, an `enabled` that is no YAML boolean, and a number that is no integer.
 func TestMemoryGuardRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		name, block, want string

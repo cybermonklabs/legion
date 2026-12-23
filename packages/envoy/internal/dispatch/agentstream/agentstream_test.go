@@ -22,8 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The interrupt test hook removes a row's answer with an empty frame, as SetHistory removes a
-// page.
 func TestAnEmptyInterruptFrameRemovesOnlyThatSessionsAnswer(t *testing.T) {
 	m := agentstream.NewMemory()
 	ctx := context.Background()
@@ -41,8 +39,6 @@ func TestAnEmptyInterruptFrameRemovesOnlyThatSessionsAnswer(t *testing.T) {
 	}
 }
 
-// controlResponder is a session on its control subject, answering every replay request with
-// history, as both plugins do; refused records each publish the server refused it.
 type controlResponder struct {
 	replies atomic.Int32
 	mu      sync.Mutex
@@ -86,11 +82,6 @@ func (r *controlResponder) refusals() []string {
 	return slices.Clone(r.refused)
 }
 
-// A session holding only its own grant answers Dispatch's replay request, which asks on a reply
-// subject naming that session (bus.SessionReplySubject), and Replay returns the history. The
-// control is the request Replay made before, on nats.go's own request inbox: the same session's
-// answer to it is refused by the server and the request waits out its deadline, so the grant the
-// session holds is one that would keep its history from the viewer had Replay not moved.
 func TestAReplayIsAnsweredUnderTheSessionsOwnGrant(t *testing.T) {
 	const sessionID = "ses_replay"
 	history := []byte(`{"v":1,"type":"replay","frames":[]}`)
@@ -126,16 +117,11 @@ func TestAReplayIsAnsweredUnderTheSessionsOwnGrant(t *testing.T) {
 	if refusal := refusals[0]; !strings.Contains(refusal, `Permissions Violation for Publish to "`+natsgo.InboxPrefix) {
 		t.Fatalf("the server refused %q, want the answer on nats.go's request inbox", refusal)
 	}
-	// Read only now: the request's deadline can pass before the session's callback runs, and the
-	// refusal above comes after that callback counted the request and answered it.
 	if responder.replies.Load() != before+1 {
 		t.Fatalf("the session heard %d requests after Replay, want the one", responder.replies.Load()-before)
 	}
 }
 
-// No subscriber, a subscriber that stays silent, and a subscriber that sends an empty reply have
-// distinct answers on Replay's own reply subject. The relay retries the first two and accepts the
-// last as empty history.
 func TestAReplayDistinguishesNoResponderTimeoutAndEmptyReply(t *testing.T) {
 	uri, dispatch, seeds := agentstreamtest.Hub(t, "ses_silent", "ses_empty")
 	silent, err := testnats.ConnectSeed(t, uri, seeds["ses_silent"])
@@ -246,7 +232,6 @@ func TestAnInterruptNobodyAnswersIsNoResponderOrNoAnswer(t *testing.T) {
 	if _, err := silent.NextMsgWithContext(ctx); err != nil {
 		t.Fatalf("the silent session never received the request: %v", err)
 	}
-	// The request is waiting for a reply. Hold the connection lock before ending its wait.
 	hold.HoldReconnectUntilEnded(t, dispatch)
 	fake.Set(fake.Now().Add(time.Second))
 	if err := testwait.Receive(t, "the stop deadline", result); !errors.Is(err, agentstream.ErrNoAnswer) {
@@ -263,7 +248,7 @@ func TestTheStopShapesAreTheContractsFixtures(t *testing.T) {
 	source := agentstream.NewNATS(dispatch)
 	for _, row := range interrupts {
 		if !row.Valid {
-			continue // Dispatch writes only the supported version, type and turn ID.
+			continue
 		}
 		t.Run(row.Name, func(t *testing.T) {
 			var input struct{ TurnID string }
@@ -292,16 +277,6 @@ func TestTheStopShapesAreTheContractsFixtures(t *testing.T) {
 	}
 }
 
-// A NATS source closes the channel Disconnected handed out once its connection is lost: from then
-// until nats.go has subscribed again on a new connection, a frame a session publishes reaches no
-// subscription. A later call gets a fresh channel, which that loss leaves open. A close is a loss
-// too, also one that comes straight from connected, as nats.go closes a connection for a server
-// error it does not know; and a connection closed for good has no life left, so every later call
-// gets a closed channel rather than one that a following of the closed connection would hold open.
-//
-// The cut ends the connection's read, after which nats.go waits a whole ReconnectWait before it
-// redials (doReconnect, nats.go v1.55.0): an hour, so no failed redial reports a second loss while
-// the row reads the fresh channel.
 func TestANATSSourceSignalsEachLossOfItsConnection(t *testing.T) {
 	_, url := testnats.Start(t)
 	proxy := testnats.StartProxy(t, url)

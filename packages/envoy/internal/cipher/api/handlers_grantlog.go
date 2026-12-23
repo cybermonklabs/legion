@@ -1,8 +1,3 @@
-// handlers_grantlog.go: GET /v1/grant-log — every audit row of one closed period, oldest first,
-// for the quarterly access review. Part of the routes a listed service calls with its own
-// ServiceAccount token (accountAuth), and the only route the readsGrantLog power reaches: the
-// review reads the broker's own record of who asked for what and who said yes, and changes
-// nothing in it.
 package api
 
 import (

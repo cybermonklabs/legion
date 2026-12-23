@@ -9,17 +9,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A record of an attempt that waits on its run's row, which another transaction holds, keeps its
-// event's row locked until it ends (cancel.RecordAttempt), so a claim made once the pass's claim
-// and request deadline have passed takes nothing while the record waits. The record then commits
-// before the takeover's claim, and the takeover's mark (cancel.MarkUnknown) finds that attempt.
-// Without the lock the claim takes the event while the record waits, the mark finds nothing, and
-// the record commits after it: a row attempting under a token no event holds, which no pass marks.
 func TestAnAttemptRecordWaitingOnItsRunKeepsItsEventFromATakeover(t *testing.T) {
 	t.Parallel()
 	pool, ctx := openPool(t)
 	record(t, pool, delivery("guid-a"), at(0))
-	first := claim(t, pool, at(0)) // held until 30 s, its requests ending by 60 s
+	first := claim(t, pool, at(0))
 	if _, recorded, err := cancel.RecordAttempt(ctx, pool, first.ID, first.Owner, 100, cancel.Call{}, at(1)); err != nil || !recorded {
 		t.Fatalf("the first attempt: %t, %v", recorded, err)
 	}
@@ -51,8 +45,6 @@ func TestAnAttemptRecordWaitingOnItsRunKeepsItsEventFromATakeover(t *testing.T) 
 	}
 	answered := make(chan attempt, 1)
 	ended := make(chan struct{})
-	// The connection goes back once its statement has ended: where the test failed with the
-	// record still waiting, the deferred rollback has freed the run's row by then.
 	t.Cleanup(func() {
 		testwait.Receive(t, "the attempt's statement to end", ended)
 		conn.Release()

@@ -52,17 +52,24 @@ def _merged_usr_layer_impl(ctx):
     ctx.actions.run_shell(
         command = r"""
 set -euo pipefail
-rewrite=()
+tar=$1
+layer=$2
+shift 2
+rewrite=(-s '|^\./||S')
 for dir in bin sbin lib lib32 lib64 libx32; do
     rewrite+=(
-        -s "|^\(\./\)\{0,1\}$dir/|\1usr/$dir/|S"
-        -s "|^\(\./\)\{0,1\}$dir$|\1usr/$dir|S"
+        -s "|^$dir/|usr/$dir/|S"
+        -s "|^$dir$|usr/$dir|S"
     )
 done
-"$1" -cf "$3" "${rewrite[@]}" "@$2"
+archives=()
+for package in "$@"; do
+    archives+=("@$package")
+done
+"$tar" -cf "$layer" "${rewrite[@]}" "${archives[@]}"
 """,
-        arguments = [tar.tarinfo.binary.path, ctx.file.packages.path, layer.path],
-        inputs = [ctx.file.packages],
+        arguments = [tar.tarinfo.binary.path, layer.path] + [package.path for package in ctx.files.packages],
+        inputs = ctx.files.packages,
         tools = tar.default.files,
         outputs = [layer],
         env = tar.tarinfo.default_env,
@@ -72,7 +79,7 @@ done
 
 _merged_usr_layer = rule(
     implementation = _merged_usr_layer_impl,
-    attrs = {"packages": attr.label(allow_single_file = [".tar"], mandatory = True)},
+    attrs = {"packages": attr.label(allow_files = True, mandatory = True)},
     toolchains = ["@tar.bzl//tar/toolchain:type"],
 )
 
@@ -83,16 +90,16 @@ def debian_layers(name, base, repos):
             name = name + "_" + target,
             actual = select({constraint: "@" + repos[arch] + "//:" + target for arch, constraint in _ARCHES.items()}),
         )
-    pkg_tar(
-        name = name + "_packages_unmapped",
-        deps = [":" + name + "_data"],
-        create_parents = False,
-    )
 
-    # Package directories must not replace the merged-/usr symlinks in the base.
+    # Normalize before combining packages so the layer has one header per canonical path.
     _merged_usr_layer(
+        name = name + "_packages_mapped",
+        packages = ":" + name + "_data",
+    )
+    pkg_tar(
         name = name + "_packages",
-        packages = ":" + name + "_packages_unmapped",
+        deps = [":" + name + "_packages_mapped"],
+        create_parents = False,
     )
     cacerts(
         name = name + "_cacerts",
