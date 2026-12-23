@@ -98,15 +98,16 @@ satisfies the accountable delivery obligation. -/
 theorem nativeReceiptHasExactOrigin (r : Runner Original) (input : InputTrace) (boot : Boots r)
     (n : Nat) (duty : DutyId) (attempt : SessionId) (key : EscalationKey)
     (found : (r.state n).native.duties.reads (duty.native, attempt) = some key) :
-    ∃ m < n, DutyOpen (r.state m) key duty ∧ ReadDuty r (project r input) m duty key attempt := by
+    ∃ m < n, DutyOpen (r.state m) key duty ∧ ReadDuty r (project r input) m duty key attempt ∧
+      ((r.state m).native.limits.isSome → (r.state m).nativeDutyReader key duty.native attempt) := by
   induction n with
   | zero =>
     rw [boot.2.2.2.2.2] at found
     cases found
   | succ n ih =>
     rcases readsAt r n duty.native attempt with same | ⟨event, part, actual⟩
-    · obtain ⟨m, before, owed, read⟩ := ih (same.symm.trans found)
-      exact ⟨m, Nat.lt_succ_of_lt before, owed, read⟩
+    · obtain ⟨m, before, owed, read, reader⟩ := ih (same.symm.trans found)
+      exact ⟨m, Nat.lt_succ_of_lt before, owed, read, reader⟩
     · obtain ⟨_, _, observed, owed, current, reader, _, reads, _, receipt⟩ := actual.deliveryExactly
       have introduced : (r.state (n + 1)).native.duties.reads (duty.native, attempt) = some observed := by
         rw [reads]
@@ -114,11 +115,20 @@ theorem nativeReceiptHasExactOrigin (r : Runner Original) (input : InputTrace) (
       have eq : observed = key := Option.some.inj (introduced.symm.trans found)
       subst observed
       have openExact : DutyOpen (r.state n) key duty := by cases duty <;> exact owed
-      refine ⟨n, Nat.lt_succ_self n, openExact, reader, current, ?_⟩
-      cases duty with
-      | work id => exact ⟨event, receipt⟩
-      | refusal id => exact ⟨event, receipt⟩
-      | parent id => exact actual.parentDeliveryExactly
+      refine ⟨n, Nat.lt_succ_self n, openExact, ?_, ?_⟩
+      · refine ⟨reader, current, ?_⟩
+        cases duty with
+        | work id => exact ⟨event, receipt⟩
+        | refusal id => exact ⟨event, receipt⟩
+        | parent id => exact actual.parentDeliveryExactly
+      · intro configured
+        have write := r.nativeStepAt n _ event (by intro _ h; cases h)
+        have allowed : (r.state n).permitsDutyIntake duty.native attempt (r.state (n + 1)).native.duties := by
+          cases write
+          assumption
+        rcases allowed with absent | authorized
+        · simp [absent] at configured
+        · exact authorized key found receipt.1
 
 #print axioms nativeReceiptHasExactOrigin
 
@@ -136,7 +146,12 @@ private theorem timedParentMarks {s t : TimedFleet.State} {p event}
     (step : TimedFleet.Step s p event t) (noReady : ∀ id, event ≠ .connected id)
     (noParent : ∀ parent id, event ≠ .parentDelivered parent id) :
     t.deliveries = s.deliveries := by
-  cases step <;> first | rfl | exact (noReady _ rfl).elim | exact (noParent _ _ rfl).elim
+  cases step <;> try rfl
+  case base =>
+    unfold TimedFleet.State.afterBase
+    split <;> rfl
+  case connected => exact (noReady _ rfl).elim
+  case parentDelivered => exact (noParent _ _ rfl).elim
 
 private theorem configuredParentMarks {s : RuleRunner.State} {t : TimedFleet.State} {p event limits}
     (configured : s.native.limits = some limits) (gate : Original.permitsNativeFleet s event t)
@@ -155,11 +170,11 @@ private theorem gapParentMarks {s : RuleRunner.State} {t : GapControls.State}
     (step : GapControls.Step Original.gap (cursor.withFleet s.fleet) p event t) :
     t.fleet.deliveries = s.fleet.deliveries := by
   cases step <;> try rfl
-  case native actual =>
+  case native =>
     simp only [RuleRunner.Rules.permitsNativeGap, configured] at gate
-    exact configuredParentMarks configured gate actual
-  case retire actual =>
-    exact timedParentMarks actual (by intro _ h; cases h) (by intro _ _ h; cases h)
+    exact configuredParentMarks configured gate (by assumption)
+  case retire =>
+    exact timedParentMarks (by assumption) (by intro _ h; cases h) (by intro _ _ h; cases h)
 
 private theorem drainParentMarks {d d' : NativeDrain.State} {s t : TimedFleet.State} {p event issue}
     (identified : event.cutoverIssue = some issue) (step : NativeDrain.Step d s p event d' t) :
@@ -200,6 +215,16 @@ private theorem intakeParentMarks {d d' : NativeDuties.State} {f f' : TimedFleet
           exact same (Prod.ext this exactId)
         simpa [NativeDuties.deliver, put, same, other] using before parent id
 
+private theorem finalizationKeepsParentMarks {s t : NativeFinalization.State} {f g p e allow}
+    (step : NativeFinalization.StepWith allow s f p e t g) : g.deliveries = f.deliveries := by
+  cases step <;> try rfl
+  case observeOpen => unfold NativeFinalization.observeOpenFleet; split <;> rfl
+  case record => unfold NativeFinalization.recordFleet; split <;> rfl
+
+private theorem workerClockKeepsParentMarks (s : TimedFleet.State) (event : NativeWorker.Event) :
+    (Original.afterWorkerClock s event).deliveries = s.deliveries := by
+  cases event <;> rfl
+
 private theorem composedParentMarks {s t : RuleRunner.State} {p event limits}
     (before : ParentMarksMatch s.native.duties s.fleet) (configured : s.native.limits = some limits)
     (step : RuleRunner.Step Original s p event t) : ParentMarksMatch t.native.duties t.fleet := by
@@ -220,22 +245,31 @@ private theorem composedParentMarks {s t : RuleRunner.State} {p event limits}
     · cases observed <;> rfl
   case gap =>
     apply marksFrame before
-    · unfold RuleRunner.NativeState.captureGap
-      split <;> first | rfl | exact captureKeepsReads _ _ _ _
+    · cases ‹GapControls.Event› <;> first | exact captureKeepsReads _ _ _ _ | rfl
     · exact gapParentMarks configured (by assumption) (by assumption)
   case ingress => cases ‹RuleRunner.Ingress› <;> exact before
   case acceptReady => exact marksFrame before (captureKeepsReads _ _ _ _) rfl
   case recoverReady => exact marksFrame before (captureKeepsReads _ _ _ _) rfl
   case expireQueue => exact marksFrame before (failedWorkerKeepsReads _ _ _ _ .queueExpiry) rfl
   case drain => exact marksFrame before rfl (drainParentMarks (by assumption) (by assumption))
+  case workerClock =>
+    apply marksFrame before rfl
+    rw [workerClockKeepsParentMarks]
+    cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> rfl
+  case workerDueSource =>
+    apply marksFrame before rfl
+    cases ‹WorkerDueSource.Step _ _ _ _ _ _ _› <;> rfl
   case dutyInput => exact intakeParentMarks before (by assumption)
   case duties =>
-    cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> first | exact before | contradiction
-    cases ‹NativeFinalization.Step _ _ _ _ _ _› <;> exact before
+    cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> first
+    | exact before
+    | exact marksFrame before rfl (finalizationKeepsParentMarks (by assumption))
+    | contradiction
   case finalization =>
-    cases ‹NativeFinalization.StepWith _ _ _ _ _ _ _› <;> first | exact before | contradiction
+    exact marksFrame before rfl (finalizationKeepsParentMarks (by assumption))
   case trainInput =>
-    cases ‹NativeFinalization.Intake _ _ _ _ _ _› <;> exact before
+    cases ‹NativeFinalization.Intake _ _ _ _ _ _› <;>
+      first | exact before | exact marksFrame before rfl (finalizationKeepsParentMarks (by assumption))
   case releaseEndInput =>
     apply marksFrame before _ rfl
     unfold RuleRunner.NativeState.recordReleaseEnd

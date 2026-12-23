@@ -2,6 +2,8 @@ import Engine.Proofs.R9ADelivery.FreshReady
 import Engine.Proofs.R9A.SendOrigin
 import Engine.Proofs.Ownership.Release
 import Engine.Proofs.R9A.CurrentRunFrame
+import Engine.Proofs.Ownership.Mode
+import Engine.Proofs.R9.NativeStampFrame
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -211,5 +213,94 @@ theorem exactExecutionGrantOffered (s : RuleRunner.State) (issue id old : Nat)
 #print axioms freshPairedSwitchExit
 
 #print axioms freshReadyConnectsOrInvalidates
+
+private def AuthoredStartLabel (key : EscalationKey) (id : SessionId) (e : TimedFleet.Event) : Prop :=
+  e = .start key id ∨ e = .worker key id
+
+private theorem capturedStartLabel {event : RuleRunner.Event} {e : TimedFleet.Event} {key id}
+    (seen : timedEvent event = some e) (selected : AuthoredStartLabel key id e) :
+    event.capturedFleet = some e := by
+  rcases selected with rfl | rfl <;> cases event <;> try exact seen
+  all_goals first
+    | cases ‹NativeDuties.Duty› <;> cases seen
+    | cases ‹NativeDuties.Event› <;> try cases seen
+      cases ‹NativeDuties.Duty› <;> cases seen
+
+private theorem nativeAuthoringGuard {s : RuleRunner.State} {t : TimedFleet.State} {e key id limits}
+    (configured : s.native.limits = some limits) (selected : AuthoredStartLabel key id e)
+    (gate : Original.permitsNativeFleet s e t) : RuleRunner.nativeDeciderOwns s.native.drain s.fleet key := by
+  rcases selected with rfl | rfl
+  all_goals
+    have auth : RuleRunner.nativeDeciderOwns s.native.drain s.fleet key ∨ Original.authorsForeignStart = true :=
+      (show _ ∧ _ ∧ _ ∧ (_ ∨ _) ∧ _ from
+        (by simpa only [RuleRunner.Rules.permitsNativeFleet, configured] using gate)).2.2.2.1
+    exact auth.resolve_right (by decide)
+
+private theorem capturedAuthorIsNative {s t : RuleRunner.State} {p event e key id limits}
+    (configured : s.native.limits = some limits)
+    (step : RuleRunner.Step Original s p event t)
+    (label : event.capturedFleet = some e) (selected : AuthoredStartLabel key id e) :
+    RuleRunner.nativeDeciderOwns s.native.drain s.fleet key := by
+  cases step <;> try solve | cases label <;> contradiction
+  case fleet =>
+    have original := Option.some.inj label
+    subst e
+    exact nativeAuthoringGuard configured selected (by assumption)
+  case gap =>
+    cases ‹GapControls.Event› <;> try contradiction
+    have original := Option.some.inj label
+    subst e
+    apply nativeAuthoringGuard configured selected
+    have gate : Original.permitsNativeGap s (.fleet _) _ := by assumption
+    simpa only [RuleRunner.Rules.permitsNativeGap, configured] using gate
+  case admission =>
+    have original := Option.some.inj label
+    subst e
+    exact nativeAuthoringGuard configured selected (by assumption)
+  case parent =>
+    have original := Option.some.inj label
+    subst e
+    exact nativeAuthoringGuard configured selected (by assumption)
+  all_goals
+    rcases selected with rfl | rfl <;> cases label
+
+/-- Every sent native start retains the same owned mode stamp at its start
+and execution addresses. Admission grant generations are not used. -/
+theorem sentAttemptUsesOwnedMode (r : Runner Original) (input : InputTrace)
+    (boot : Boots r) (causal : CausalInputs r input) (send id : Nat) (ticket : StartClock)
+    (stored : (timed (r.state send)).starts id = some ticket) (sent : StartSent r send id ticket.key) :
+    ∃ old, old = (project r input).attemptMode id ∧
+      ((r.state send).native.drain.rows ticket.key.issue).effects (.start, id) = some ⟨id, .start, .a2, old⟩ ∧
+      ((r.state (send + 1)).native.drain.rows ticket.key.issue).effects (.executionGrant, id) =
+        some ⟨id, .executionGrant, .a2, old⟩ := by
+  obtain ⟨authored, earlier, written⟩ := R9A.startTicketOrigin r boot send id ticket stored
+  have config := configuredFromCausal r input causal authored
+  have enabled : (r.state authored).native.limits.isSome = true := by rw [config]; rfl
+  have chosen := R9A.startWrittenHasLabel r authored id ticket written
+  obtain ⟨row, found, stamp⟩ := Ownership.writtenStartHasStamp r authored id ticket enabled written chosen
+  obtain ⟨e, label, selection⟩ : ∃ e, (r.event authored).capturedFleet = some e ∧
+      AuthoredStartLabel ticket.key id e := by
+    rcases chosen with regular | worker
+    · exact ⟨_, capturedStartLabel regular (Or.inl rfl), Or.inl rfl⟩
+    · exact ⟨_, capturedStartLabel worker (Or.inr rfl), Or.inr rfl⟩
+  have edge := r.nativeStepAt authored _ rfl (by intro _ sender; rw [sender] at label; cases label)
+  have uniform : r.policy authored = Original := by simp [Runner.policy]
+  rw [uniform] at edge
+  obtain ⟨current, shown, _, mode, _⟩ := capturedAuthorIsNative config edge label selection
+  have identity := Option.some.inj (shown.symm.trans found)
+  subst current
+  have typed : NativeDrain.issueMode row = .a2 := by simp [NativeDrain.issueMode, mode]
+  rw [typed] at stamp
+  have saved := R9.queuedEffectPersists r (authored + 1) ticket.key.issue (.start, id)
+    ⟨id, .start, .a2, row.modeEpoch⟩ stamp send (Nat.succ_le_of_lt earlier)
+  have configSend : (r.state send).native.limits.isSome = true := by
+    rw [configuredFromCausal r input causal send]
+    rfl
+  have boundaryStamp := Ownership.projectedAuthorStamp r input authored id ticket row written found
+    (fun j other recorded => (R9A.startWrittenUnique r authored j id ticket other written recorded).1.symm)
+  exact ⟨row.modeEpoch, boundaryStamp.symm, saved,
+    freshSendQueuesExactExecutionGrant r send id row.modeEpoch ticket configSend stored sent saved⟩
+
+#print axioms sentAttemptUsesOwnedMode
 
 end Engine.V7.Contracts.Proofs.R9ADelivery

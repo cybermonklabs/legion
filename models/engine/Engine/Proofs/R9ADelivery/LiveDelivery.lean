@@ -1,6 +1,8 @@
 import Engine.Proofs.R9A.ReceiptProgress
 import Engine.Proofs.R9A.EndedFrame
 import Engine.Proofs.R9ADelivery.ReceiptHistory
+import Engine.Proofs.Outbox.DrainAlignment
+import Engine.Proofs.R9.NativeStampFrame
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -28,9 +30,10 @@ private theorem lawfulExactOffer (r : Runner Original) (boot : Boots r) {m : Nat
   have deliverKeeps : (r.state m).keepsMode (NativeDuties.deliver (timed (r.state m)) duty.native attempt) := by
     cases duty <;> exact keeps
   refine ⟨⟨_, _, _, .delivery _ _ _ _ _ key exactDuty current reader intake, deliverKeeps, ?_⟩, ?_⟩
-  · rcases active with unconfigured | native
-    · exact Or.inl unconfigured
-    · exact (r.state m).intakeOfReader duty.native attempt key (Or.inl native)
+  · intro observed recorded
+    have exactKey : key = observed := Option.some.inj (by simpa [put] using recorded)
+    subst observed
+    exact active
   · have uniform : r.policy m = Original := by simp [Runner.policy]
     rw [uniform]
     exact Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet]))
@@ -94,19 +97,43 @@ theorem deliveryOrFirstReaderCut (r : Runner Original) (input : InputTrace)
   · exact (delivered (stableUnreadReaderSettles r input boot causal fair n key duty attempt
       (fun m after => Classical.byContradiction (fun h => bad ⟨m, after, h⟩)))).elim
 
+private theorem earlierAuthorizedReaderWasActive (r : Runner Original) (boot : Boots r) {limits : Limits}
+    (configured : (r.state 0).native.limits = some limits) {h m : Nat} (later : h ≤ m)
+    {key : EscalationKey} {duty : DutyId} {attempt : SessionId}
+    (earlier : (r.state h).nativeDutyReader key duty.native attempt)
+    (active : ActiveDeliveryReader (r.state m) key attempt) : ActiveDeliveryReader (r.state h) key attempt := by
+  rcases earlier with activeBefore | ⟨target, epoch, _, draining, drainEpoch, stamp, _⟩
+  · exact Or.inr activeBefore
+  rcases active with absent | ⟨owns, currentStamp⟩
+  · rw [(r.configurationIsImmutable m).trans configured] at absent
+    cases absent
+  obtain ⟨row, found, _, _, _, sameEpoch⟩ := owns
+  obtain ⟨before, beforeAt, beforeEpoch⟩ :=
+    Outbox.drainingUsesDispatchEpoch r boot limits configured h key.issue (epoch + 1)
+      ⟨⟨.a2, target, draining⟩, drainEpoch⟩
+  obtain ⟨atM, seen, grows⟩ := R9.issueModeEpochNeverBackwards r limits configured h key.issue before beforeAt m later
+  have same := Option.some.inj (seen.symm.trans found)
+  subst atM
+  have durable := R9.queuedEffectPersists r h key.issue (.start, attempt) ⟨attempt, .start, .a2, epoch⟩ stamp m later
+  rcases currentStamp with fresh | ⟨_, missing⟩
+  · have epochs := congrArg OpaqueModeDrain.Effect.epoch (Option.some.inj (durable.symm.trans fresh))
+    change epoch = ((r.state m).native.drain.ledger (timed (r.state m)) key.issue).epoch at epochs
+    omega
+  · cases durable.symm.trans missing
+
+ 
 /-- An existing read counts only when its reader was accountable at
 the receipt. Otherwise the unread exact duty enables the handler. -/
 theorem stableAccountableReaderDelivers (r : Runner Original) (input : InputTrace)
     (boot : Boots r) (causal : CausalInputs r input) (fair : DaemonService r)
     (n : Nat) (key : EscalationKey) (duty : DutyId) (attempt : SessionId)
     (stable : ∀ m ≥ n, (timed (r.state m)).current key ∧
-      (world (r.state m)).currentArchitect key attempt ∧ ActiveDeliveryReader (r.state m) key attempt)
-    (earlierActive : ∀ h < n, ReadDuty r (project r input) h duty key attempt →
-      ActiveDeliveryReader (r.state h) key attempt) :
+      (world (r.state m)).currentArchitect key attempt ∧ ActiveDeliveryReader (r.state m) key attempt) :
     DeliveryOutcome r (project r input) n key duty := by
   apply Classical.byContradiction
   intro denied
   apply denied
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, configured⟩ := causal.1
   apply stableUnreadReaderSettles r input boot causal fair n key duty attempt
   intro m after
   obtain ⟨current, reader, active⟩ := stable m after
@@ -115,7 +142,7 @@ theorem stableAccountableReaderDelivers (r : Runner Original) (input : InputTrac
     cases found : (r.state m).native.duties.reads (duty.native, attempt) with
     | none => rfl
     | some observed =>
-      obtain ⟨h, before, openDuty, read⟩ := nativeReceiptHasExactOrigin r input boot m duty attempt observed found
+      obtain ⟨h, before, openDuty, read, legal⟩ := nativeReceiptHasExactOrigin r input boot m duty attempt observed found
       have oldReader := read.1.2
       obtain ⟨carry, held, same, _⟩ := R9A.attemptIdentityPersists r (h + 1) attempt
         ⟨observed, .architect, .running⟩ oldReader m (Nat.succ_le_of_lt before)
@@ -124,7 +151,10 @@ theorem stableAccountableReaderDelivers (r : Runner Original) (input : InputTrac
       change key = observed at same
       subst observed
       by_cases old : h < n
-      · exact (denied (Or.inl ⟨h, old, attempt, ⟨read, earlierActive h old read⟩,
+      · have authorized : (r.state h).nativeDutyReader key duty.native attempt :=
+          legal (by rw [(r.configurationIsImmutable h).trans configured]; rfl)
+        have early := earlierAuthorizedReaderWasActive r boot configured (Nat.le_of_lt before) authorized active
+        exact (denied (Or.inl ⟨h, old, attempt, ⟨read, early⟩,
           (stable n (Nat.le_refl _)).2.1, (stable n (Nat.le_refl _)).2.2⟩)).elim
       · have recent : n ≤ h := Nat.le_of_not_gt old
         exact (denied (Or.inr ⟨h, recent, Or.inl ⟨attempt, openDuty, read, (stable h recent).2.2⟩⟩)).elim
@@ -133,7 +163,6 @@ theorem stableAccountableReaderDelivers (r : Runner Original) (input : InputTrac
   | refusal id => exact ⟨unread, trivial⟩
   | parent parent =>
     refine ⟨unread, ?_⟩
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, configured⟩ := causal.1
     have matches := configuredParentMarksMatch r boot configured m parent attempt
     rw [unread] at matches
     cases marker : (timed (r.state m)).deliveries (parent, attempt) with
