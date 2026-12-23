@@ -1144,43 +1144,56 @@ func accessCaseStubWorld(handler http.Handler) *accessCaseWorld {
 	}
 }
 
-// TestTheWaitingCountReadingTellsARefusalFromAMissingProject holds the count reading of case 5 to
-// what it claims, on a stub server with no database. The stub counts one ask for alice and carol
-// on the private project and for bob on the public one, answers a project nobody holds with a
-// generic 404, and answers bob's read of the private project as each row says. A refusal that
-// names the private project leaks, though it holds no count; the missing project's own 404
-// is hidden; a count of zero is hidden and a count above zero leaks.
+// TestTheWaitingCountReadingTellsARefusalFromAMissingProject compares bob's answers
+// from a stub server. The allowed readers still get a positive count as in the mounted test.
 func TestTheWaitingCountReadingTellsARefusalFromAMissingProject(t *testing.T) {
 	t.Parallel()
 	const pattern = "/api/v2/projects/{project}/asks/waiting-count"
 	const missing = `{"code":"PROJECT_NOT_FOUND","error":"project not found"}`
+	const zero = `{"count":0}`
+	type response struct {
+		status   int
+		body     string
+		extraTag string
+	}
+	notFound := response{status: http.StatusNotFound, body: missing}
+	zeroCount := response{status: http.StatusOK, body: zero}
 	for _, row := range []struct {
-		name   string
-		status int
-		body   string
-		want   accessCaseVerdict
+		name         string
+		hidden, twin response
+		want         accessCaseVerdict
 	}{
-		{"a refusal that names the private project", http.StatusForbidden, `{"code":"PROJECT_PRIVATE","error":"PRIV is private"}`, accessCaseLeaks},
-		{"the missing project's own refusal", http.StatusNotFound, missing, accessCaseHidden},
-		{"a count of zero", http.StatusOK, `{"count":0}`, accessCaseHidden},
-		{"a count above zero", http.StatusOK, `{"count":2}`, accessCaseLeaks},
+		{"refusal naming the private project", response{status: http.StatusForbidden, body: `{"code":"PROJECT_PRIVATE","error":"PRIV is private"}`}, notFound, accessCaseLeaks},
+		{"same missing refusal", notFound, notFound, accessCaseHidden},
+		{"different refusal status", response{status: http.StatusForbidden, body: missing}, notFound, accessCaseLeaks},
+		{"different refusal body", response{status: http.StatusNotFound, body: `{"code":"PROJECT_NOT_FOUND","error":"PRIV not visible"}`}, notFound, accessCaseLeaks},
+		{"zero versus missing refusal", zeroCount, notFound, accessCaseLeaks},
+		{"zero versus missing JSON count", zeroCount, response{status: http.StatusOK, body: `{}`}, accessCaseLeaks},
+		{"same zero count", zeroCount, zeroCount, accessCaseHidden},
+		{"zero versus positive count", zeroCount, response{status: http.StatusOK, body: `{"count":2}`}, accessCaseLeaks},
+		{"zero with different header", response{status: http.StatusOK, body: zero, extraTag: `"private"`}, zeroCount, accessCaseLeaks},
+		{"zero with additional body field", response{status: http.StatusOK, body: `{"count":0,"project":"PRIV"}`}, zeroCount, accessCaseLeaks},
+		{"positive count versus refusal", response{status: http.StatusOK, body: `{"count":2}`}, notFound, accessCaseLeaks},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			world := accessCaseStubWorld(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
-				status, body := http.StatusOK, `{"count":1}`
+				answer := response{status: http.StatusOK, body: `{"count":1}`}
 				switch {
 				case strings.Contains(r.URL.Path, "/"+missingProject+"/"):
-					status, body = http.StatusNotFound, missing
+					answer = row.twin
 				case strings.Contains(r.URL.Path, "/"+privateTestProject+"/") && r.Header.Get("X-Dispatch-User") == unlistedPerson:
-					status, body = row.status, row.body
+					answer = row.hidden
 				}
-				w.WriteHeader(status)
-				_, _ = w.Write([]byte(body))
+				if answer.extraTag != "" {
+					w.Header().Set("ETag", answer.extraTag)
+				}
+				w.WriteHeader(answer.status)
+				_, _ = w.Write([]byte(answer.body))
 			}))
 			notes := accessCaseNotes{number: "5", request: pattern, seen: &[]accessCaseObservation{}}
 			if got := accessCaseCountRow("5", pattern, unlistedPerson, accessCaseBob, pattern).read(t, world, notes); got != row.want {
-				t.Errorf("bob answered %d %s: the count reading says %s, want %s", row.status, row.body, got, row.want)
+				t.Errorf("private answer %+v versus missing answer %+v: count reading = %s, want %s", row.hidden, row.twin, got, row.want)
 			}
 		})
 	}
@@ -1228,6 +1241,60 @@ func TestTheAccessCaseMarksTellOneSeededRowFromAnother(t *testing.T) {
 	if mark(one) != mark(other) {
 		t.Errorf("%s and %s differ only in what a run varies and mark differently, so two runs of one tree write two tables", one, other)
 	}
+
+	t.Run("definition response durations", func(t *testing.T) {
+		const post = "POST /api/v2/definitions (the private project's ask by ask_id)"
+		const list = "GET /api/v2/me/definitions"
+		const seven = `{"id":"` + privateDef + `","calls":[{"elapsed_ms":7}]}`
+		const six = `{"id":"` + privateDef + `","calls":[{"elapsed_ms":6}]}`
+		listOf := func(definition string) string { return `{"items":[` + definition + `]}` }
+		mark := func(request string, status int, body string) string {
+			answer := httptest.NewRecorder()
+			answer.WriteHeader(status)
+			answer.Body.WriteString(body)
+			var seen []accessCaseObservation
+			notes := accessCaseNotes{request: request, seen: &seen}
+			notes.take(world, "the response", unlistedPerson, answer)
+			return seen[0].body
+		}
+		for _, pair := range []struct {
+			name, route, one, other string
+			status                  int
+			same                    bool
+		}{
+			{"created definition", post, seven, six, http.StatusCreated, true},
+			{"listed definition", list, listOf(seven), listOf(six), http.StatusOK, true},
+			{"finite nonnegative numbers", post, `{"calls":[{"elapsed_ms":0}]}`, `{"calls":[{"elapsed_ms":1.25e1}]}`, http.StatusCreated, true},
+			{"different seeded definition", post, seven, strings.Replace(six, privateDef, publicDef, 1), http.StatusCreated, false},
+			{"different listed definition", list, listOf(seven), listOf(strings.Replace(six, privateDef, publicDef, 1)), http.StatusOK, false},
+			{"duration absent", post, `{"calls":[{"elapsed_ms":0}]}`, `{"calls":[{}]}`, http.StatusCreated, false},
+			{"calls absent", post, `{"calls":[{}]}`, `{}`, http.StatusCreated, false},
+			{"items absent", list, `{"items":[]}`, `{}`, http.StatusOK, false},
+			{"string duration", post, `{"calls":[{"elapsed_ms":"7"}]}`, `{"calls":[{"elapsed_ms":"6"}]}`, http.StatusCreated, false},
+			{"null duration", post, seven, `{"id":"` + privateDef + `","calls":[{"elapsed_ms":null}]}`, http.StatusCreated, false},
+			{"negative duration", post, `{"calls":[{"elapsed_ms":-7}]}`, `{"calls":[{"elapsed_ms":-6}]}`, http.StatusCreated, false},
+			{"out-of-range duration", post, `{"calls":[{"elapsed_ms":1e400}]}`, `{"calls":[{"elapsed_ms":2e400}]}`, http.StatusCreated, false},
+			{"attempt to hide negative underflow", post, `{"calls":[{"elapsed_ms":-1e-400}]}`, `{"calls":[{"elapsed_ms":0}]}`, http.StatusCreated, false},
+			{"error response", post, seven, six, http.StatusForbidden, false},
+			{"list error response", list, listOf(seven), listOf(six), http.StatusNotFound, false},
+			{"wrong success status", post, seven, six, http.StatusOK, false},
+			{"other definition route", "GET /api/v2/definitions/{id} (bob's own definition of the private project's ask)", seven, six, http.StatusOK, false},
+			{"list with create response shape", list, seven, six, http.StatusOK, false},
+			{"create with list response shape", post, listOf(seven), listOf(six), http.StatusCreated, false},
+			{"root elapsed field", post, `{"elapsed_ms":7,"calls":[{"elapsed_ms":7}]}`, `{"elapsed_ms":6,"calls":[{"elapsed_ms":6}]}`, http.StatusCreated, false},
+			{"same name under call metadata", post, `{"calls":[{"elapsed_ms":7,"meta":{"elapsed_ms":7}}]}`, `{"calls":[{"elapsed_ms":6,"meta":{"elapsed_ms":6}}]}`, http.StatusCreated, false},
+			{"JSON-shaped text", list, `{"items":[{"calls":[{"elapsed_ms":7}],"text":"{\"elapsed_ms\":7}"}]}`, `{"items":[{"calls":[{"elapsed_ms":6}],"text":"{\"elapsed_ms\":6}"}]}`, http.StatusOK, false},
+			{"duration duplicate", post, `{"calls":[{"elapsed_ms":7,"elapsed_ms":6}]}`, `{"calls":[{"elapsed_ms":8,"elapsed_ms":6}]}`, http.StatusCreated, false},
+			{"malformed response", post, `{"calls":[{"elapsed_ms":7}]} trailing`, `{"calls":[{"elapsed_ms":6}]} trailing`, http.StatusCreated, false},
+			{"format outside duration", post, `{"calls":[{"elapsed_ms":7}],"extra": 1}`, `{"calls":[{"elapsed_ms":6}],"extra":1}`, http.StatusCreated, false},
+		} {
+			t.Run(pair.name, func(t *testing.T) {
+				if same := mark(pair.route, pair.status, pair.one) == mark(pair.route, pair.status, pair.other); same != pair.same {
+					t.Errorf("equal marks = %t, want %t: %s vs %s", same, pair.same, pair.one, pair.other)
+				}
+			})
+		}
+	})
 }
 
 func TestTheAccessCaseMarksIgnoreOnlySessionAnswerCursorTimestamps(t *testing.T) {
