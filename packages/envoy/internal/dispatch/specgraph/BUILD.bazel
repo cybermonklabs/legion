@@ -49,6 +49,7 @@ go_library(
 
 go_test(
     name = "specgraph_test",
+    size = "small",  # keep
     srcs = [
         "authors_test.go",
         "cached_test.go",
@@ -91,7 +92,7 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/spec-check:files_testdata_all",  # keep
     ],
-    deadline = 600,  # keep
+    deadline = 60,  # keep
     embed = [":specgraph"],
     tags = ["x86_64"],  # keep
     deps = [

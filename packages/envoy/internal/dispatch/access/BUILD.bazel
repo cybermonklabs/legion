@@ -25,7 +25,6 @@ go_library(
 
 go_test(
     name = "access_test",
-    timeout = "long",  # keep
     srcs = [
         "access_test.go",
         "check_constraints_test.go",

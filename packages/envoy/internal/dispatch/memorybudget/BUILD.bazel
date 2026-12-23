@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "memorybudget_test",
+    size = "small",  # keep
     srcs = ["memorybudget_test.go"],
     embed = [":memorybudget"],
 )

@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "routefile_test",
+    size = "small",  # keep
     srcs = ["routefile_test.go"],
     embed = [":routefile"],
 )
