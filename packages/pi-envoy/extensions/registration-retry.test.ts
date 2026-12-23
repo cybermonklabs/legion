@@ -1,5 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { LISTENER_CALL_ATTEMPTS, SESSION_HEARTBEAT_MS } from "@legion/contracts";
+import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
+import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import {
   OUTAGE_MS,
   outageRunEnd,
@@ -14,9 +16,11 @@ import {
 import { projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { resolveSubagentTopicRelay, type SubagentTopicTarget } from "../src/envoy-session";
+import { peer } from "../test/consumer-delivery-session";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
   createPi,
+  followedTopics,
   type PiFixture,
   rowProbe,
   sessionContext,
@@ -28,12 +32,14 @@ import {
 import {
   claimGranted,
   inRow,
+  natsState,
   pushNatsStatus,
   response,
   responseWithRegistration,
   standInFetch,
+  TEST_STREAM_ID,
 } from "../test/listener-stand-in";
-import type { SessionContext } from "../test/stand-in-host";
+import type { SessionContext, ToolResult } from "../test/stand-in-host";
 
 useExtensionHarness();
 
@@ -77,7 +83,8 @@ async function withOutageHost<T>(
     ) => Answer | Response | Promise<Answer | Response>;
     readonly other?: (
       url: URL,
-      timeline: Timeline
+      timeline: Timeline,
+      init: RequestInit | undefined
     ) => Response | undefined | Promise<Response | undefined>;
   },
   body: (host: OutageHost) => Promise<T>
@@ -96,7 +103,9 @@ async function withOutageHost<T>(
           afterSent: sent.length,
         });
       }
-      return (await options.other?.(url, timeline)) ?? responseWithRegistration(input, init, {});
+      return (
+        (await options.other?.(url, timeline, init)) ?? responseWithRegistration(input, init, {})
+      );
     }
     const request = JSON.parse(String(init?.body));
     const registration: Registration = {
@@ -201,6 +210,166 @@ async function registrationsThroughOutage(
       return host.sent.filter((each) => each.atMs >= 0);
     }
   );
+}
+
+interface HeldRegistration {
+  readonly at: () => number;
+  readonly release: () => void;
+}
+
+interface ToolTopics {
+  readonly host: OutageHost;
+  readonly received: readonly Registration[];
+  readonly unsubscribed: readonly string[];
+  readonly hold: (topic: string, answer?: () => Answer | Response) => HeldRegistration;
+  readonly answerAll: (topic: string, answer: Answer) => () => void;
+  readonly tool: (name: string, parameters: Record<string, unknown>) => Promise<ToolResult>;
+  readonly followed: () => Promise<readonly string[]>;
+  readonly reconnect: () => Promise<readonly Registration[]>;
+  readonly frame: (topic: string, label: string) => Promise<number>;
+  readonly notices: (topic: string) => number;
+}
+
+async function withToolTopics<T>(
+  query: string,
+  body: (session: ToolTopics) => Promise<T>
+): Promise<T> {
+  const id = `ses_${query.replaceAll("-", "_")}`;
+  const received: Registration[] = [];
+  const unsubscribed: string[] = [];
+  const holds: {
+    readonly topic: string;
+    readonly answer: () => Answer | Response;
+    readonly released: PromiseWithResolvers<void>;
+    at: number;
+  }[] = [];
+  const answers = new Map<string, Answer>();
+  let frames = 0;
+  try {
+    return await withOutageHost(
+      {
+        query,
+        firstID: id,
+        startMs: 0,
+        answer: async (registration) => {
+          received.push(registration);
+          const held = holds.find(
+            (each) => each.at === -1 && registration.topics.includes(each.topic)
+          );
+          if (held !== undefined) {
+            held.at = received.length - 1;
+            await held.released.promise;
+            return held.answer();
+          }
+          for (const [topic, answer] of answers) {
+            if (registration.topics.includes(topic)) return answer;
+          }
+          return "accept";
+        },
+        other: (url, _timeline, init) => {
+          const request = typeof init?.body === "string" ? JSON.parse(init.body) : {};
+          if (url.pathname === "/v1/interests/unsubscribe") {
+            unsubscribed.push(...(Array.isArray(request.topics) ? request.topics : []));
+            return response({});
+          }
+          if (url.pathname === "/v1/roles/set") {
+            return claimGranted(String(request.session_id), String(request.role));
+          }
+          return undefined;
+        },
+      },
+      async (host) => {
+        await host.start();
+        const tool = (name: string, parameters: Record<string, unknown>) => {
+          const found = host.fixture.tools.find((each) => each.name === name);
+          if (found === undefined) throw new Error(`${name} was not registered`);
+          return found.execute("", parameters);
+        };
+        const replies = (inbox: string) =>
+          natsState.published
+            .filter((published) => published.subject === inbox)
+            .map((published) => new TextDecoder().decode(published.data));
+        return body({
+          host,
+          received,
+          unsubscribed,
+          hold: (topic, answer = () => "accept") => {
+            const held = { topic, answer, released: Promise.withResolvers<void>(), at: -1 };
+            holds.push(held);
+            return { at: () => held.at, release: () => held.released.resolve() };
+          },
+          answerAll: (topic, answer) => {
+            answers.set(topic, answer);
+            return () => answers.delete(topic);
+          },
+          tool,
+          followed: () => followedTopics(host.fixture.tools, host.context),
+          reconnect: async () => {
+            const before = received.length;
+            pushNatsStatus("reconnect");
+            await until(
+              "the reconnect's registration",
+              rowProbe(() => received.length > before)
+            );
+            await settle();
+            return received.slice(before);
+          },
+          frame: async (topic, label) => {
+            const relay = natsState.controls.get(
+              deliverSubject(host.context.sessionManager.getSessionId())
+            );
+            if (relay === undefined) throw new Error("the session's relay subject was never open");
+            frames += 1;
+            const inbox = `_INBOX.relay.${query}.${frames}`;
+            relay.push(JSON.stringify({ ...JSON.parse(peer(label)), topic }), inbox, {
+              [RelayHeader.subject]: topic,
+              [RelayHeader.streamSeq]: String(frames),
+              [RelayHeader.streamID]: TEST_STREAM_ID,
+              [RelayHeader.delivered]: "1",
+              [RelayHeader.storedAt]: new Date().toISOString(),
+            });
+            const shown = () =>
+              host.fixture.deliveries.filter(
+                (delivery) =>
+                  delivery.customType === "envoy-message" &&
+                  delivery.content.includes(`peer message ${label}`)
+              ).length;
+            await until(
+              `the frame on ${topic} to be shown or answered done`,
+              rowProbe(() => shown() > 0 || replies(inbox).includes("done"))
+            );
+            return shown();
+          },
+          notices: (topic) =>
+            [...host.fixture.entries.map((entry) => entry.data), ...host.fixture.deliveries].filter(
+              (each) =>
+                typeof each === "object" &&
+                each !== null &&
+                "content" in each &&
+                typeof each.content === "string" &&
+                each.content.includes("Envoy topics refused") &&
+                each.content.includes(topic)
+            ).length,
+        });
+      }
+    );
+  } finally {
+    for (const held of holds) held.released.resolve();
+  }
+}
+
+const ROLE = "legion-controller";
+const ROLE_TOPIC = "notifications.slack.*.C0ALERTS.message";
+
+async function withRoleTopic<T>(body: () => Promise<T>): Promise<T> {
+  const previous = process.env.ENVOY_ROLE_TOPICS;
+  process.env.ENVOY_ROLE_TOPICS = JSON.stringify({ [ROLE]: [ROLE_TOPIC] });
+  try {
+    return await body();
+  } finally {
+    if (previous === undefined) delete process.env.ENVOY_ROLE_TOPICS;
+    else process.env.ENVOY_ROLE_TOPICS = previous;
+  }
 }
 
 describe("envoy OMP extension", () => {
@@ -769,7 +938,7 @@ describe("envoy OMP extension", () => {
     );
 
     test.each(["accept", "unavailable"] as const)(
-      "a tool adds its topic to followed state only after its own registration is accepted: %s",
+      "a tool's topic stays followed and is carried by the session's later registrations, whether its own registration is accepted or answered 503: %s",
       (answer) =>
         inRow(async () => {
           const topic = "notifications.team.staged";
@@ -798,13 +967,11 @@ describe("envoy OMP extension", () => {
                 details:
                   answer === "accept"
                     ? { added: [topic] }
-                    : { added: [], registrationError: expect.any(String) },
+                    : { added: [topic], registrationError: expect.any(String) },
               });
               const later = received.filter(({ atMs }) => atMs >= 2_000);
               expect(later.length).toBeGreaterThan(0);
-              expect(
-                later.every(({ topics }) => topics.includes(topic) === (answer === "accept"))
-              ).toBe(true);
+              expect(later.every(({ topics }) => topics.includes(topic))).toBe(true);
             }
           );
         })()
@@ -1319,6 +1486,316 @@ describe("envoy OMP extension", () => {
           } finally {
             await session.settlePass();
           }
+        })
+      )
+    );
+  });
+
+  describe("a subscribe tool's new topic while its registration waits", () => {
+    const FIRST = "notifications.team.first";
+    const SECOND = "notifications.team.second";
+    const REFUSED = "notifications.team.refused";
+    const projectRefused = (topic: string) => () =>
+      Response.json(projectRefusal([topic], "topic_not_in_project"), { status: 403 });
+
+    test(
+      "a topic's frames reach the session once its tool's registration is answered",
+      inRow(() =>
+        withToolTopics("tool-topic-alone", async (session) => {
+          const first = session.hold(FIRST);
+          const asking = session.tool("envoy_subscribe", { topics: [FIRST] });
+          await until(
+            "the tool's registration at the listener",
+            rowProbe(() => first.at() >= 0)
+          );
+          first.release();
+          const answered = await asking;
+          expect({
+            added: answered.details.added,
+            shown: await session.frame(FIRST, "tool-topic-alone"),
+          }).toEqual({ added: [FIRST], shown: 1 });
+        })
+      )
+    );
+
+    test(
+      "a topic's frames reach the session once its tool's registration is answered, though another tool's registration and a reconnect were queued behind it",
+      inRow(() =>
+        withToolTopics("tool-topic-queued", async (session) => {
+          const first = session.hold(FIRST);
+          const askingFirst = session.tool("envoy_subscribe", { topics: [FIRST] });
+          await until(
+            "the first tool's registration at the listener",
+            rowProbe(() => first.at() >= 0)
+          );
+          const second = session.hold(SECOND);
+          const askingSecond = session.tool("envoy_subscribe", { topics: [SECOND] });
+          pushNatsStatus("reconnect");
+          await settle();
+          first.release();
+          const answered = await askingFirst;
+          await until(
+            "the second tool's registration at the listener",
+            rowProbe(() => second.at() >= 0)
+          );
+          const shown = await session.frame(FIRST, "tool-topic-queued");
+          second.release();
+          await askingSecond;
+          expect({
+            added: answered.details.added,
+            carried: session.received[second.at()]?.topics.includes(FIRST),
+            shown,
+          }).toEqual({ added: [FIRST], carried: true, shown: 1 });
+        })
+      )
+    );
+
+    test(
+      "a topic unsubscribed after its tool's registration was answered reaches the listener's unsubscribe and leaves the session's registrations",
+      inRow(() =>
+        withToolTopics("tool-topic-unsubscribed-after", async (session) => {
+          await session.tool("envoy_subscribe", { topics: [REFUSED] });
+          const first = session.hold(FIRST, projectRefused(REFUSED));
+          const asking = session.tool("envoy_subscribe", { topics: [FIRST] });
+          await until(
+            "the tool's registration at the listener",
+            rowProbe(() => first.at() >= 0)
+          );
+          first.release();
+          await asking;
+          const before = session.received.length;
+          await session.tool("envoy_unsubscribe", { topics: [FIRST] });
+          const after = session.received.slice(before);
+          expect({
+            unsubscribed: session.unsubscribed.includes(FIRST),
+            followed: (await session.followed()).includes(FIRST),
+            registeredAgain: after.length > 0,
+            carriedAgain: after.some(({ topics }) => topics.includes(FIRST)),
+          }).toEqual({
+            unsubscribed: true,
+            followed: false,
+            registeredAgain: true,
+            carriedAgain: false,
+          });
+        })
+      )
+    );
+
+    test(
+      "a topic unsubscribed while its tool's registration waits reaches the listener's unsubscribe, stays unfollowed, and is left out of the registration a project refusal sends again",
+      inRow(() =>
+        withToolTopics("tool-topic-unsubscribed-while-held", async (session) => {
+          await session.tool("envoy_subscribe", { topics: [REFUSED] });
+          const first = session.hold(FIRST, projectRefused(REFUSED));
+          const asking = session.tool("envoy_subscribe", { topics: [FIRST] });
+          await until(
+            "the tool's registration at the listener",
+            rowProbe(() => first.at() >= 0)
+          );
+          let unsubscribeAnswered = false;
+          const unsubscribing = session
+            .tool("envoy_unsubscribe", { topics: [FIRST] })
+            .finally(() => {
+              unsubscribeAnswered = true;
+            });
+          await until(
+            "the unsubscribe to answer or reach the listener",
+            rowProbe(() => unsubscribeAnswered || session.unsubscribed.includes(FIRST))
+          );
+          first.release();
+          await Promise.all([asking, unsubscribing]);
+          expect({
+            unsubscribed: session.unsubscribed.includes(FIRST),
+            followed: (await session.followed()).includes(FIRST),
+            resent: session.received[first.at() + 1]?.topics.includes(FIRST),
+          }).toEqual({ unsubscribed: true, followed: false, resent: false });
+        })
+      )
+    );
+
+    test(
+      "a followed topic the edge refuses at another tool's registration is told to the session once",
+      inRow(() =>
+        withToolTopics("tool-topic-refused-followed", async (session) => {
+          await session.tool("envoy_subscribe", { topics: [FIRST] });
+          session.hold(SECOND, projectRefused(FIRST)).release();
+          const answered = await session.tool("envoy_subscribe", { topics: [SECOND] });
+          expect({ added: answered.details.added, notices: session.notices(FIRST) }).toEqual({
+            added: [SECOND],
+            notices: 1,
+          });
+        })
+      )
+    );
+
+    test(
+      "a new topic the edge refuses at its tool's own registration is told to the session once, and the tool names it",
+      inRow(() =>
+        withToolTopics("tool-topic-refused-new", async (session) => {
+          session.hold(FIRST, projectRefused(FIRST)).release();
+          const answered = await session.tool("envoy_subscribe", { topics: [FIRST] });
+          expect({
+            refused: answered.details.refused,
+            notices: session.notices(FIRST),
+          }).toEqual({ refused: [FIRST], notices: 1 });
+        })
+      )
+    );
+
+    test(
+      "a role topic the tool claimed stays followed after the role moves, and the next registration carries it",
+      inRow(() =>
+        withRoleTopic(() =>
+          withToolTopics("tool-topic-claimed", async (session) => {
+            await session.tool("envoy_role_set", { role: ROLE });
+            const claimed = await session.tool("envoy_subscribe", { topics: [ROLE_TOPIC] });
+            await session.tool("envoy_role_set", { role: "legion-reviewer" });
+            const next = await session.reconnect();
+            expect({
+              already: claimed.details.already,
+              followed: (await session.followed()).includes(ROLE_TOPIC),
+              carried: next.some(({ topics }) => topics.includes(ROLE_TOPIC)),
+            }).toEqual({ already: [ROLE_TOPIC], followed: true, carried: true });
+          })
+        )
+      )
+    );
+
+    test(
+      "a role topic the tool claims while its registration waits stays followed after the role moves in that wait, and the next registration carries it",
+      inRow(() =>
+        withRoleTopic(() =>
+          withToolTopics("tool-topic-claimed-while-held", async (session) => {
+            await session.tool("envoy_role_set", { role: ROLE });
+            const held = session.hold(ROLE_TOPIC);
+            const claiming = session.tool("envoy_subscribe", { topics: [ROLE_TOPIC] });
+            await until(
+              "the tool's registration at the listener",
+              rowProbe(() => held.at() >= 0)
+            );
+            await session.tool("envoy_role_set", { role: "legion-reviewer" });
+            held.release();
+            const claimed = await claiming;
+            const next = await session.reconnect();
+            expect({
+              already: claimed.details.already,
+              followed: (await session.followed()).includes(ROLE_TOPIC),
+              carried: next.some(({ topics }) => topics.includes(ROLE_TOPIC)),
+            }).toEqual({ already: [ROLE_TOPIC], followed: true, carried: true });
+          })
+        )
+      )
+    );
+
+    test(
+      "a topic whose tool's registration was accepted is unsubscribed at the listener when the session unsubscribes it",
+      inRow(() =>
+        withToolTopics("tool-topic-accepted-unsubscribed", async (session) => {
+          const answered = await session.tool("envoy_subscribe", { topics: [FIRST] });
+          await session.tool("envoy_unsubscribe", { topics: [FIRST] });
+          expect({
+            added: answered.details.added,
+            failed: answered.details.registrationError,
+            unsubscribed: session.unsubscribed.includes(FIRST),
+          }).toEqual({ added: [FIRST], failed: undefined, unsubscribed: true });
+        })
+      )
+    );
+
+    test(
+      "a topic whose tool's registration met a 503 is still followed, so a later unsubscribe of it reaches the listener",
+      inRow(() =>
+        withToolTopics("tool-topic-unavailable-unsubscribed", async (session) => {
+          const answerAgain = session.answerAll(FIRST, "unavailable");
+          const answered = await session.tool("envoy_subscribe", { topics: [FIRST] });
+          answerAgain();
+          await session.tool("envoy_unsubscribe", { topics: [FIRST] });
+          expect({
+            added: answered.details.added,
+            failed: typeof answered.details.registrationError,
+            unsubscribed: session.unsubscribed.includes(FIRST),
+          }).toEqual({ added: [FIRST], failed: "string", unsubscribed: true });
+        })
+      )
+    );
+
+    test(
+      "a role topic the tool claims while its registration waits stays followed through a role move, and is neither followed nor registered by the session a new switch makes before the answer",
+      inRow(() =>
+        withRoleTopic(() =>
+          withToolTopics("tool-topic-claim-across-new", async (session) => {
+            const next = "ses_tool_topic_claim_across_new_b";
+            await session.tool("envoy_role_set", { role: ROLE });
+            const held = session.hold(ROLE_TOPIC);
+            const claiming = session.tool("envoy_subscribe", { topics: [ROLE_TOPIC] });
+            await until(
+              "the tool's registration at the listener",
+              rowProbe(() => held.at() >= 0)
+            );
+            await session.tool("envoy_role_set", { role: "legion-reviewer" });
+            const followedInWait = (await session.followed()).includes(ROLE_TOPIC);
+            const switched = session.host.switchTo(next, "new");
+            await settle();
+            held.release();
+            await switched;
+            const claimed = await claiming;
+            await session.reconnect();
+            const registeredByNext = session.received.filter(({ sessionID }) => sessionID === next);
+            expect({
+              added: claimed.details.added,
+              followedInWait,
+              followedAfter: (await session.followed()).includes(ROLE_TOPIC),
+              registeredByNext: registeredByNext.length > 0,
+              carriedByNext: registeredByNext.some(({ topics }) => topics.includes(ROLE_TOPIC)),
+            }).toEqual({
+              added: [],
+              followedInWait: true,
+              followedAfter: false,
+              registeredByNext: true,
+              carriedByNext: false,
+            });
+          })
+        )
+      )
+    );
+
+    test(
+      "a topic whose tool's registration waits across a switch away and back is carried by neither the other session's registrations nor the returned visit's",
+      inRow(() =>
+        withToolTopics("tool-topic-away-and-back", async (session) => {
+          const id = session.host.context.sessionManager.getSessionId();
+          const other = "ses_tool_topic_away_and_back_b";
+          const held = session.hold(FIRST);
+          const asking = session.tool("envoy_subscribe", { topics: [FIRST] });
+          await until(
+            "the tool's registration at the listener",
+            rowProbe(() => held.at() >= 0)
+          );
+          const left = session.host.switchTo(other, "new");
+          await settle();
+          held.release();
+          await left;
+          const answered = await asking;
+          await session.host.switchTo(id, "resume");
+          await session.reconnect();
+          const later = session.received.slice(held.at() + 1);
+          const byOther = later.filter(({ sessionID }) => sessionID === other);
+          const onReturn = later.filter(({ sessionID }) => sessionID === id);
+          expect({
+            added: answered.details.added,
+            followed: (await session.followed()).includes(FIRST),
+            registeredByOther: byOther.length > 0,
+            carriedByOther: byOther.some(({ topics }) => topics.includes(FIRST)),
+            registeredOnReturn: onReturn.length > 0,
+            carriedOnReturn: onReturn.some(({ topics }) => topics.includes(FIRST)),
+          }).toEqual({
+            added: [],
+            followed: false,
+            registeredByOther: true,
+            carriedByOther: false,
+            registeredOnReturn: true,
+            carriedOnReturn: false,
+          });
         })
       )
     );

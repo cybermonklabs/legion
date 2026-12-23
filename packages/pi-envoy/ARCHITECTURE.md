@@ -21,9 +21,7 @@ claude-envoy is the same design for Claude Code.
   A pass's registration is checked against its pass each time it is sent, so a pass that may no longer act sends nothing.
   Each pass and its inbound-open state belong to the lane's visit, not the session id, so leaving and returning to an id reopens its relay and cannot revive an old pass.
   A subscribe tool owns its visit's topics and registration answer; only state-only callers can move to another visit.
-  New tool topics enter followed state only after that visit's own registration accepts them, so a switch or failure cannot transfer an ungranted request.
-  Initial startup treats a completed pass, including one with no role decision, differently from a refused task.
-  A refused initial task without current-visit acceptance keeps the existing startup recovery cadence until a registration is accepted.
+  A tool follows its new topics at the call, tagged with its visit until a registration of that visit carrying them is accepted; a session change undoes every tagged topic before the old session's DELETE, so no other visit's registration carries it.
 
 - The session receives only from its durable consumer's relay subject, and answers `done` only once the host wrote the frame or skipped it on purpose.
   So a frame a stop or crash cut off comes back, and the session file's delivery ledger drops a repeat.

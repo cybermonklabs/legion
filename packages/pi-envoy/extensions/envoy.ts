@@ -152,6 +152,7 @@ import { followNatsCredential, keepNatsCredential } from "@legion/envoy-client/n
 import {
   type RegistrationSend,
   RegistrationSessionChangedError,
+  type RegistrationVisit,
   registrationLane,
 } from "@legion/envoy-client/registration-lane";
 import {
@@ -1061,6 +1062,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     sessionDirectory = context.cwd;
     sessionID = context.sessionManager.getSessionId();
     if (previousSessionID !== sessionID) {
+      // Before the DELETE below, so no registration of the next visit carries a topic that the
+      // left visit's registrations never had accepted.
+      undoPendingFollows();
       clearSubagentTopics();
       hasRelayedSubagentTopics = false;
       parentFollowSince.clear();
@@ -2928,6 +2932,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const parentFollowSince = new Map<string, number>();
   const pendingSubagentRemovals = new Set<string>();
   const pendingSubscriptions = new Set<string[]>();
+  interface PendingFollow {
+    readonly visit: RegistrationVisit;
+    readonly subjects: Set<string>;
+    readonly claimed: Set<string>;
+  }
+  const pendingFollows = new Set<PendingFollow>();
   const childRemovalsOnWire = new Map<string, Promise<void>>();
   const childTopicHeld = (topic: string): boolean => {
     const interest = legacyTwin(topic) ?? topic;
@@ -2978,7 +2988,31 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const follow = (topic: string): boolean => followNew(topic).length > 0;
   const dropFollow = (subject: string): boolean => {
     parentFollowSince.delete(subject);
+    for (const pending of pendingFollows) pending.subjects.delete(subject);
     return followed.delete(subject);
+  };
+  const settlePendingFollows = (visit: RegistrationVisit, carried: readonly string[]): void => {
+    for (const pending of pendingFollows) {
+      if (pending.visit !== visit) continue;
+      for (const subject of carried) {
+        pending.subjects.delete(subject);
+        pending.claimed.delete(subject);
+      }
+      if (pending.subjects.size === 0 && pending.claimed.size === 0) pendingFollows.delete(pending);
+    }
+  };
+  const undoPendingFollows = (): void => {
+    const notices = new Set(registrationState.pluginRoleSubjects());
+    for (const pending of pendingFollows) {
+      for (const subject of [...pending.subjects, ...pending.claimed]) {
+        if (notices.has(subject) || roleTopicFollows.has(subject)) {
+          roleTopicFollows.releaseOwn(subject);
+        } else {
+          dropFollow(subject);
+        }
+      }
+    }
+    pendingFollows.clear();
   };
 
   const takesFollowedBase = (subjects: readonly string[]): boolean =>
@@ -4907,12 +4941,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const sendRegistrationNow = (
     send: (input: RegistrationInput) => Promise<SubscribeResult>,
     sent: RegistrationSend,
-    relayMissing?: string,
-    follows: () => Iterable<string> = registrationFollows
+    relayMissing?: string
   ): Promise<SubscribeResult> => {
     if (shuttingDown) return Promise.reject(new RegistrationStoppingError());
     const place = tmuxPlaces.place();
     const registeringFor = sessionID;
+    const visit = registrations.visit();
+    let carried: readonly string[] = [];
     const asking =
       relay?.sessionID === registeringFor && relay.subscription !== undefined ? relay : undefined;
     const role = registrationState.heldRole();
@@ -4928,13 +4963,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               ? passFailure.text
               : undefined),
       ownAgentSubject: legacyAgentSubject(registeringFor),
-      followed: follows,
+      followed: registrationFollows,
       subagentTopics: () => directSubagents.keys(),
       roles: role === undefined ? [] : [role],
       outage: inboundOutage,
       counts: sent.counts,
-      send: (topics, delivery) =>
-        send({
+      send: (topics, delivery) => {
+        carried = topics;
+        return send({
           sessionID: registeringFor,
           directory: sessionDirectory,
           topics,
@@ -4951,9 +4987,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           delivery,
           ...(place === undefined ? {} : { place }),
           fenced: sent.fenced,
-        }),
+        });
+      },
       answered: (result) => {
         if (asking !== undefined) takeDeliveryAnswer(registeringFor, asking, result);
+        settlePendingFollows(visit, carried);
       },
       drop: (topics, reason) => {
         for (const pending of pendingSubscriptions) pending.push(...topics);
@@ -4988,16 +5026,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const sendRegistration = (
     send: (input: RegistrationInput) => Promise<SubscribeResult>,
     sent: RegistrationSend,
-    relayMissing?: string,
-    follows: () => Iterable<string> = registrationFollows
+    relayMissing?: string
   ): Promise<SubscribeResult> => {
     const id = sessionID;
     const removing = childRemovalsOnWire.get(id);
-    if (removing === undefined) return sendRegistrationNow(send, sent, relayMissing, follows);
+    if (removing === undefined) return sendRegistrationNow(send, sent, relayMissing);
     return removing.then(() => {
       if (shuttingDown || !sessionOpen(id)) throw new RegistrationStoppingError();
       sent.check();
-      return sendRegistrationNow(send, sent, relayMissing, follows);
+      return sendRegistrationNow(send, sent, relayMissing);
     });
   };
 
@@ -6857,49 +6894,51 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           }
           const visit = registrations.visit();
           const subscribe = async () => {
+            if (registrations.visit() !== visit) {
+              return subscribedTopics(
+                [],
+                [],
+                [],
+                [],
+                messageFor(new RegistrationSessionChangedError())
+              );
+            }
             const added: string[] = [];
             const already: string[] = [];
+            const pending: PendingFollow = { visit, subjects: new Set(), claimed: new Set() };
             for (const topic of requested) {
-              (followed.has(topic) ? already : added).push(topic);
+              const subjects = followNew(topic);
+              (subjects.length > 0 ? added : already).push(topic);
+              for (const subject of subjects) pending.subjects.add(subject);
+              for (const subject of expandSubscriptionTopics([topic])) {
+                if (roleTopicFollows.roleOnly(subject)) pending.claimed.add(subject);
+              }
+              roleTopicFollows.claimOwn(topic);
             }
+            if (pending.subjects.size > 0 || pending.claimed.size > 0) pendingFollows.add(pending);
             let warnings: readonly string[] = [];
             let registrationError: string | undefined;
             const dropped: string[] = [];
             pendingSubscriptions.add(dropped);
-            let granted: readonly string[] = [];
-            function* topics(): Iterable<string> {
-              yield* registrationFollows();
-              for (const topic of added) {
-                if (!dropped.includes(topic)) yield topic;
-              }
-            }
             try {
-              if (registrations.visit() !== visit) throw new RegistrationSessionChangedError();
               const answer = await registrations.register({
-                send: (sent) =>
-                  sendRegistration(registrationState.refreshRegistration, sent, undefined, topics),
+                send: (sent) => sendRegistration(registrationState.refreshRegistration, sent),
               });
               if (registrations.visit() !== visit) throw new RegistrationSessionChangedError(true);
-              granted = answer.topics;
               warnings = warningsForNamedTopics(answer, named);
             } catch (error) {
               registrationError = messageFor(error);
             } finally {
               pendingSubscriptions.delete(dropped);
             }
+            if (registrations.visit() !== visit) {
+              return subscribedTopics([], already, [], [], registrationError);
+            }
             const refused = added.filter((topic) =>
               expandSubscriptionTopics([topic]).some((subject) => dropped.includes(subject))
             );
-            const kept = added.filter(
-              (topic) => granted.includes(topic) && !refused.includes(topic)
-            );
-            let changed = false;
-            for (const topic of requested) {
-              if (!granted.includes(topic) || refused.includes(topic)) continue;
-              if (kept.includes(topic) && follow(topic)) changed = true;
-              if (roleTopicFollows.claimOwn(topic)) changed = true;
-            }
-            if (changed) await ledgerFollowedChanged();
+            const kept = added.filter((topic) => !refused.includes(topic));
+            if (added.length > 0 || pending.claimed.size > 0) await ledgerFollowedChanged();
             return subscribedTopics(kept, already, refused, warnings, registrationError);
           };
           return await inTopicTurns(requested, subscribe);
