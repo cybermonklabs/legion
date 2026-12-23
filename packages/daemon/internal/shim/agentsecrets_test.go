@@ -106,6 +106,15 @@ func TestTheHelloCarriesTheKeyThumbprintAndTheProjectedToken(t *testing.T) {
 	if !ok || hello.BootToken != bootToken || hello.AgentSecrets == nil {
 		t.Fatalf("first frame %#v, want a hello2 with an identity", frame)
 	}
+	var capabilities struct {
+		GitHubRoleStep bool `json:"githubRoleStep"`
+	}
+	if err := json.Unmarshal(peer.last, &capabilities); err != nil {
+		t.Fatalf("decode Hello capabilities: %v", err)
+	}
+	if !capabilities.GitHubRoleStep {
+		t.Fatal("the pod shim's Hello did not advertise githubRoleStep")
+	}
 	if hello.AgentSecrets.Thumbprint != fakeThumbprint || hello.AgentSecrets.PodToken != "eyJhbGciOiJSUzI1NiJ9.e30.sig" {
 		t.Fatalf("identity %+v", *hello.AgentSecrets)
 	}

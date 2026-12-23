@@ -173,6 +173,8 @@ type Conn struct {
 	// generation is the launch the connection's hello was registered for (Hello.Generation),
 	// which each Answered it reads carries.
 	generation uint64
+	// githubRoleStep is whether the shim's hello advertised role-step frames.
+	githubRoleStep bool
 	// modelTotals is the hello saying that the shim counts its launch's calls by model, and
 	// answers a read of them (ModelTotals).
 	modelTotals bool
@@ -544,6 +546,8 @@ func (c *Conn) AgentSecretsEnrollment(ctx context.Context, enrollmentID string) 
 	}
 	return fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeAgentSecretsEnrollment, answer.FrameType())
 }
+
+func (c *Conn) SupportsGitHubRoleStep() bool { return c.githubRoleStep }
 
 // GitHubSessionStep waits for the worker to publish readiness or to stop the old
 // process. The caller owns the answer bound; the socket write still takes the RPC bound.

@@ -145,11 +145,14 @@ type AgentSecretsHello struct {
 // Hello2 authenticates a reverse-dialed shim: its first line, carrying the boot token the daemon
 // minted for the pane or pod, and the pod's identity when the shim was started with
 // --agent-secrets-key-dir (a tmux pane never is, and sends none). ModelTotals says that the shim
-// counts its launch's calls by model and answers ModelTotals. An older shim leaves it out.
+// counts its launch's calls by model and answers ModelTotals. GitHubRoleStep says it handles
+// GitHubSessionStep frames rather than forwarding them to the harness. Older shims omit these
+// fields.
 type Hello2 struct {
-	BootToken    string             `json:"bootToken"`
-	AgentSecrets *AgentSecretsHello `json:"agentSecrets,omitempty"`
-	ModelTotals  bool               `json:"modelTotals,omitempty"`
+	BootToken      string             `json:"bootToken"`
+	AgentSecrets   *AgentSecretsHello `json:"agentSecrets,omitempty"`
+	ModelTotals    bool               `json:"modelTotals,omitempty"`
+	GitHubRoleStep bool               `json:"githubRoleStep,omitempty"`
 }
 
 // AgentSecretsEnrollment hands the shim the broker's enrollment id for this pod generation; the

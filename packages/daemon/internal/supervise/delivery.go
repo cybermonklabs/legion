@@ -2358,6 +2358,10 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 	// The ladder's wait is this task's, so it ends with it (providererror.go).
 	m.disarm(TimerPromptRetry)
 	retired := m.stored()
+	githubEnd := GitHubRoleEnd{Enrollment: githubEnrollment, Step: p.ID}
+	if _, ok := m.deps.Secrets.(githubRoleEnroller); ok && githubEnrollment != "" {
+		retired.GitHubRoleEnds = append(retired.GitHubRoleEnds, githubEnd)
+	}
 	var completion PhaseCompletion
 	if completed && p.PhaseAssignment {
 		completion = PhaseCompletion{Session: m.claim.Session, Generation: p.Generation, Phase: p.Phase,
@@ -2426,10 +2430,10 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 	m.clearRestoredDoubt()
 	switch {
 	case errors.Is(err, ErrNoSuchDelivery):
-		m.endGitHubRoleStep(githubEnrollment, p.ID)
 		m.log.Warn("supervise: the store holds no such delivery; the refusal is of a retirement it has already made",
 			"delivery", p.ID, "error", err)
 		m.oweWrite("RetireDelivery", err)
+		m.owedWrite.retire = p.ID
 		m.recorded(ctx, err)
 		return nil
 	case err != nil:
@@ -2440,7 +2444,7 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 		m.recorded(ctx, err)
 		return err
 	}
-	m.endGitHubRoleStep(githubEnrollment, p.ID)
+	m.endGitHubRoleStep(githubEnd)
 	m.retirementLanded(ctx, retired.State)
 	return nil
 }

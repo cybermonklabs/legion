@@ -342,18 +342,21 @@ func (m *Machine) repairRetirement(ctx context.Context) {
 	err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.RetireDelivery(ctx, c, id) })
 	switch {
 	case err == nil:
-		m.endGitHubRoleStep(m.gitHubRoleEnrollmentID(), id)
+		m.endRetiredGitHubRoleStep(id)
 		m.confirmWork(c.WorkAdvance)
 		if c.CompletionWrite.Revision != 0 {
 			m.claim.CompletedPhase = c.CompletionWrite
 		}
 		m.retirementLanded(ctx, c.State)
 	case errors.Is(err, ErrNoSuchDelivery):
-		m.endGitHubRoleStep(m.gitHubRoleEnrollmentID(), id)
 		m.log.Warn("supervise: the owed retirement's delivery is no longer in the row; the claim write it carried is made alone",
 			"delivery", id, "error", err)
 		m.owedWrite.retire = ""
-		m.repairWrite(ctx)
+		if m.repairWrite(ctx) {
+			m.endRetiredGitHubRoleStep(id)
+		} else if m.owedWrite != nil {
+			m.owedWrite.retire = id
+		}
 	case errors.Is(err, ErrOtherDelivery):
 		m.dropOwedWrite("RetireDelivery", err)
 	default:

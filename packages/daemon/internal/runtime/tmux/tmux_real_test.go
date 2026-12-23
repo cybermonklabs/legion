@@ -518,6 +518,8 @@ func (c *stubConn) AgentSecretsEnrollment(context.Context, string) error {
 	return errors.New("the stream stub does not enroll agent secrets")
 }
 
+func (*stubConn) SupportsGitHubRoleStep() bool { return true }
+
 func (*stubConn) GitHubSessionStep(context.Context, string, string, bool) error {
 	return errors.New("the stream stub does not serve GitHub sessions")
 }

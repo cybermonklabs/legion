@@ -162,6 +162,70 @@ func TestBrokerRoleEndCannotBlockDeliveryRetirement(t *testing.T) {
 	}
 }
 
+func TestRetiredGitHubRoleStepEndsAfterDaemonRestart(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	var unavailable atomic.Bool
+	unavailable.Store(true)
+	broker := &githubStepEnroller{Enroller: h.withSecrets(), calls: make(chan observedGitHubStep, 8), prompts: h.prompts}
+	broker.end = func(observedGitHubStep) error {
+		if unavailable.Load() {
+			return &cipher.APIError{Status: 503, Code: "UNAVAILABLE"}
+		}
+		return nil
+	}
+	h.deps.Secrets = broker
+	h.start(h.store.load(h.token))
+	h.launch()
+	h.helloWithIdentity()
+	h.register()
+	h.ready()
+	h.must(RequestDeliver{Claim: testToken, Task: "check the change"})
+	step := h.wantPrompts(1)[0].DeliveryID
+	h.must(StreamTurnStart{Claim: testToken})
+	h.must(StreamTurnEnd{Claim: testToken})
+	if h.store.load(h.token).Pending != nil {
+		t.Fatal("Cipher outage kept the delivery pending")
+	}
+	start, end := <-broker.calls, <-broker.calls
+	if !start.active || start.step != step || end.active || end.enrollment != start.enrollment || end.step != step {
+		t.Fatalf("expected an attempted end of the retired step during the outage: start=%+v end=%+v", start, end)
+	}
+	h.restart()
+	unavailable.Store(false)
+	h.helloWithIdentity()
+	h.advance(revokeRetryDelay)
+	if got, active, err := broker.GitHubRoleStep(h.ctx, start.enrollment); got != step || active || err != nil {
+		t.Fatalf("retired step %s still authorized after restart and broker recovery: step=%q active=%t err=%v", step, got, active, err)
+	}
+	if got := h.store.load(h.token).GitHubRoleEnds; len(got) != 0 {
+		t.Fatalf("the settled end is still recorded: %+v", got)
+	}
+}
+
+func TestOldPodShimStillReceivesWorkWithoutGitHubRoleRPC(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	broker := &githubStepEnroller{Enroller: h.withSecrets(), calls: make(chan observedGitHubStep, 8), prompts: h.prompts}
+	h.deps.Secrets = broker
+	h.start(h.store.load(h.token))
+	h.launch()
+	h.conn.SetSupportsGitHubRoleStep(false)
+	h.helloWithIdentity()
+	h.register()
+	h.ready()
+	h.must(RequestDeliver{Claim: testToken, Task: "push the old pane's unpushed work"})
+	h.wantPrompts(1)
+	select {
+	case call := <-broker.calls:
+		t.Fatalf("an old shim caused a GitHub broker role update: %+v", call)
+	default:
+	}
+	if steps := h.conn.GitHubSessionSteps(); len(steps) != 0 {
+		t.Fatalf("sent the new frame to an old shim: %+v", steps)
+	}
+}
+
 type tmuxRoleEnroller struct{ githubStepEnroller }
 
 func (*tmuxRoleEnroller) RequiresGitHubLaunch() bool { return true }

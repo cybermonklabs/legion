@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -27,6 +29,9 @@ import (
 func (r *Runtime) Observe(ctx context.Context) (<-chan runtime.Observation, error) {
 	out := make(chan runtime.Observation)
 	go r.refreshGitHubCredentialsEvery(ctx, gitHubRefreshInterval)
+	if r.githubSession != nil {
+		go r.revokeStoppedGitHubLaunches(ctx)
+	}
 	go func() {
 		defer close(out)
 		// The period's timer is armed again as it fires, before the sweep it starts, so a sweep
@@ -43,6 +48,39 @@ func (r *Runtime) Observe(ctx context.Context) (<-chan runtime.Observation, erro
 		}
 	}()
 	return out, nil
+}
+
+// Revoking a stopped pane must not hold up stops, launches or observations during a broker outage.
+func (r *Runtime) revokeStoppedGitHubLaunches(ctx context.Context) {
+	period := r.clock.NewTimer(r.probeInterval)
+	defer period.Stop()
+	var ids []string
+	for ctx.Err() == nil {
+		r.revocationMu.Lock()
+		ids = slices.AppendSeq(ids[:0], maps.Keys(r.githubRevocations))
+		r.revocationMu.Unlock()
+		for _, id := range ids {
+			if ctx.Err() != nil {
+				return
+			}
+			if err := r.revokeGitHubLaunch(ctx, id); err != nil {
+				if ctx.Err() == nil {
+					r.log.Warn("tmux runtime: could not revoke a stopped pane's GitHub enrollment; will retry", "enrollment", id, "err", err)
+				}
+				continue
+			}
+			r.revocationMu.Lock()
+			delete(r.githubRevocations, id)
+			r.revocationMu.Unlock()
+		}
+		clear(ids)
+		select {
+		case <-ctx.Done():
+			return
+		case <-period.C():
+			period.Reset(r.probeInterval)
+		}
+	}
 }
 
 // sweep reports every displaced locator (displacedObservation) and every pane replaced for the

@@ -135,6 +135,9 @@ type Conn interface {
 	// AgentSecretsEnrollment hands the agent's shim the secrets broker's enrollment id for its
 	// process, which the shim keeps beside the key it generated.
 	AgentSecretsEnrollment(ctx context.Context, enrollmentID string) error
+	// SupportsGitHubRoleStep reports whether the shim's hello advertised role-step frames, not
+	// whether the shim or broker will accept a particular step.
+	SupportsGitHubRoleStep() bool
 	// GitHubSessionStep stops or starts the enrolled worker's API transport for a step.
 	GitHubSessionStep(ctx context.Context, enrollmentID, stepID string, active bool) error
 	// AgentSecretsToken asks the agent's shim to read its projected service-account token again

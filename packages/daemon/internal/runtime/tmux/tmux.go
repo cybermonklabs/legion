@@ -300,6 +300,9 @@ type Runtime struct {
 	// The credential refresher checks that it still watches the pane and writes under this lock.
 	launchMu sync.Mutex
 
+	revocationMu      sync.Mutex
+	githubRevocations map[string]struct{}
+
 	trackedMu sync.Mutex
 	// tracked is every process the runtime watches, keyed by incarnation: the panes it opened,
 	// and those it was told of by ReconcileOrphans. An entry leaves when its process is stopped
@@ -768,7 +771,9 @@ func (r *Runtime) stop(ctx context.Context, loc runtime.Locator) (resultErr erro
 	}
 	if loc.GitHubEnrollmentID != "" {
 		defer func() {
-			resultErr = errors.Join(resultErr, r.endGitHubLaunch(ctx, loc.GitHubEnrollmentID))
+			if resultErr == nil {
+				resultErr = r.finishStoppedGitHubLaunch(loc.GitHubEnrollmentID)
+			}
 		}()
 	}
 	v, err := r.verifyPane(ctx, pane, inc)

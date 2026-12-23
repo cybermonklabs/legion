@@ -794,7 +794,7 @@ func (r *Runtime) enrollGitHubLaunch(ctx context.Context, spec runtime.SpawnSpec
 		if registeredDir {
 			err = errors.Join(err, r.endGitHubLaunch(ctx, id))
 		} else {
-			err = errors.Join(err, r.revokeGitHubLaunch(ctx, id))
+			err = errors.Join(err, r.revokeGitHubLaunch(context.WithoutCancel(ctx), id))
 		}
 	}()
 	payload, err := json.Marshal(shimwire.TmuxGitHubLaunch{EnrollmentID: id, Key: key, BrokerURL: g.BrokerURL, Binary: g.Binary})
@@ -837,8 +837,26 @@ func (r *Runtime) endGitHubLaunch(ctx context.Context, id string) error {
 	if r.githubSession == nil || !paneuser.ValidGitHubEnrollmentID(id) {
 		return errors.New("no secrets broker configured for this tmux enrollment")
 	}
+	return errors.Join(r.removeGitHubLaunchKey(id), r.revokeGitHubLaunch(context.WithoutCancel(ctx), id))
+}
+
+func (r *Runtime) finishStoppedGitHubLaunch(id string) error {
+	if r.githubSession == nil || !paneuser.ValidGitHubEnrollmentID(id) {
+		return errors.New("no secrets broker configured for this tmux enrollment")
+	}
+	err := r.removeGitHubLaunchKey(id)
+	r.revocationMu.Lock()
+	if r.githubRevocations == nil {
+		r.githubRevocations = make(map[string]struct{})
+	}
+	r.githubRevocations[id] = struct{}{}
+	r.revocationMu.Unlock()
+	return err
+}
+
+func (r *Runtime) removeGitHubLaunchKey(id string) error {
 	path := paneuser.GitHubLaunchKeyPath(r.stateDir, id)
-	return errors.Join(removeGitHubLaunchPath(path), removeGitHubLaunchPath(filepath.Dir(path)), r.revokeGitHubLaunch(ctx, id))
+	return errors.Join(removeGitHubLaunchPath(path), removeGitHubLaunchPath(filepath.Dir(path)))
 }
 
 func removeGitHubLaunchPath(path string) error {
@@ -849,8 +867,10 @@ func removeGitHubLaunchPath(path string) error {
 	return err
 }
 
+const gitHubRevokeTimeout = 10 * time.Second
+
 func (r *Runtime) revokeGitHubLaunch(ctx context.Context, id string) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, gitHubRevokeTimeout)
 	defer cancel()
 	return r.githubSession.Revoke(ctx, id)
 }

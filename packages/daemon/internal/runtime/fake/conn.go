@@ -70,11 +70,13 @@ type Conn struct {
 	state         runtime.ConnState
 	unresulted    string
 	failures      map[string]error
+
+	githubRoleStep bool
 }
 
 // NewConn is a connection that accepts everything and reports no turn in flight.
 func NewConn() *Conn {
-	return &Conn{failures: map[string]error{}}
+	return &Conn{failures: map[string]error{}, githubRoleStep: true}
 }
 
 // Sequence is the order the connection was registered in (Conns.Register), zero before it is.
@@ -282,6 +284,18 @@ func (c *Conn) AgentSecretsEnrollment(_ context.Context, enrollmentID string) er
 	defer c.mu.Unlock()
 	c.enrollments = append(c.enrollments, enrollmentID)
 	return c.failures["AgentSecretsEnrollment"]
+}
+
+func (c *Conn) SupportsGitHubRoleStep() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.githubRoleStep
+}
+
+func (c *Conn) SetSupportsGitHubRoleStep(supported bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.githubRoleStep = supported
 }
 
 func (c *Conn) GitHubSessionStep(_ context.Context, enrollmentID, stepID string, active bool) error {

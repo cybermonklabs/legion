@@ -1438,9 +1438,13 @@ to the pane. The file is `0600` and owned by the pane Unix account. All processe
 account can read it. The worker shim starts the GitHub socket after the daemon records the
 current role. The daemon waits for that socket before sending work when the role has a profile.
 A role with no GitHub profile can receive work, but its GitHub API calls fail.
-Stopping the pane ends its enrollment. Git continues to use its own credential helper.
-Before turning enrollment off, stop the enrolled panes while the daemon can still revoke their
-enrollments. Then remove `LEGION_TMUX_GITHUB_BROKER_URL` from the daemon's environment and restart it.
+The daemon records a delivery's pending Cipher role end when it retires the delivery.
+It retries that end after a restart without making retirement wait for Cipher.
+Once the daemon confirms the pane has stopped, it removes the local launch key.
+The stop does not wait for Cipher. The daemon retries revocation of that pane's enrollment while it is running.
+Git continues to use its own credential helper.
+Before turning enrollment off, stop the enrolled panes and confirm their enrollments have been revoked in Cipher.
+Then remove `LEGION_TMUX_GITHUB_BROKER_URL` from the daemon's environment and restart it.
 
 The switch is one sudo rule, which the operator writes and the daemon never installs:
 
