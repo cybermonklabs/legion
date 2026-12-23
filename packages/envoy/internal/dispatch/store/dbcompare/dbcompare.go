@@ -25,7 +25,7 @@ import (
 // `\restrict <key>` and closes it with `\unrestrict <key>`, which keep psql from running a
 // meta-command a crafted dump could carry, and it draws a random key on each run when none is
 // given: two dumps of one schema would then differ on those two lines. A fixed key leaves them
-// equal; no dump here is ever restored.
+// equal.
 const RestrictKey = "dispatchtest"
 
 // Command is a run of one of PostgreSQL 18's client programs (pg_dump, pg_restore, psql): Program,
