@@ -13,7 +13,7 @@ function exclusions(...groups: (readonly [fields: string, reason: string])[]) {
 }
 
 const ACTOR_MEMBERS =
-  "act.scopes.[] act.session act.token_id act.token_name id kind origin.cwd origin.host origin.machine origin.pane origin.session_title origin.tmux owner project service";
+  "act.agent act.run act.scopes.[] act.session act.token_id act.token_name id kind origin.cwd origin.host origin.machine origin.pane origin.session_title origin.tmux owner project service";
 const under = (prefix: string, members: string) =>
   members
     .split(" ")
@@ -33,7 +33,7 @@ const BODY = exclusions(
     "routing or membership",
   ],
   [
-    "advances.[] artifact artifact_id ask_id blocked_by.[] check components.ids.[] id issue key needs.[] needs_add.[] needs_remove.[] parent project project.[]",
+    "advances.[] artifact artifact_id ask_id blocked_by.[] check components.ids.[] id issue key needs.[] needs_add.[] needs_remove.[] parent project project.[] projects.[]",
     "references to other records",
   ],
   [
@@ -49,7 +49,7 @@ const BODY = exclusions(
     "keys, selectors or scope codes",
   ],
   [
-    "components.mode delivery kind kind.[] phase priority.[] role route state status type type.[] urgency urgency.[] visibility",
+    "components.mode delivery kind kind.[] member_kind phase priority.[] role route state status type type.[] urgency urgency.[] visibility",
     "state or routing tags",
   ],
   ["command_outcome", "terminal-outcome enum metadata, not person-written prose"],
@@ -342,6 +342,17 @@ const SCOPED_BODY = [
     fields: exclusions(
       ["action", "state or routing tags (join or end)"],
       ["subject", "references to other records (the obligation's subject)"]
+    ),
+  },
+  {
+    // A command-bar run: its `words` is a text field of the route (dispatch-routes.ts).
+    match: routes([["POST", "/api/v2/going-runs"]]),
+    fields: exclusions(
+      [
+        "continues context.block context.issue context.path context.project",
+        "references to other records (the run it follows, and the page, project, issue and block it was asked from)",
+      ],
+      ["level line mode", "state or routing tags"]
     ),
   },
 ];

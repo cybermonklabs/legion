@@ -2,6 +2,8 @@ load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "b
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
+# gazelle:exclude test/fixtures
+
 # The package's `test` script is two `bun run`s, each a target: test:main (bun_test) and
 # test:long (bun_test_long). Each holds the script to those two first, so a run the script gains
 # fails here rather than running in no target.
@@ -240,6 +242,23 @@ bun_test(
     env = _STALL_ENV,
     env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = "test:newer-subject",
+    tags = _STALL_TAGS,
+)
+
+# The standalone NKey stack links the same natsd and listener as the other live tests.
+bun_test(
+    name = "bun_test_standalone_nkey",
+    srcs = ["src/__tests__/standalone-nkey.test.ts"],
+    bun_args = [
+        "--timeout",
+        "45000",
+        "src/__tests__/standalone-nkey.test.ts",
+    ],
+    data = _STALL_DATA,
+    deadline = 900,
+    env = _STALL_ENV,
+    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
+    script = None,
     tags = _STALL_TAGS,
 )
 

@@ -70,7 +70,7 @@ requests at a broker the caller runs, as the secrets broker's docs rig
 publisher on for a driver that proves what a delivery writes. It is the rig's
 own variable because a shell's `NATS_URLS` is the Envoy listener's, and a server
 that took it would publish test notifications where real sessions receive them.
-Before starting Dispatch with a caller-supplied bus, start the Envoy listener on that bus and wait for `/readyz` to answer 200, or start the test `natsd` with `-envoy-stream` and wait for `natsd: provisioned ENVOY_NOTIFICATIONS`.
+Before starting Dispatch with a caller-supplied bus, provision its notification stream and private-projects bucket, or start test `natsd` with `-envoy-stream -private-projects` and wait for `natsd: provisioned ENVOY_NOTIFICATIONS`.
 `e2e/run-server.sh` serves this tree's web dist: `DISPATCH_E2E_WEB_DIST`, an absolute path or one from `packages/envoy`, which each Bazel browser target sets to its `//packages/dispatch:web_dist`, or `web/dist`, which `bun run e2e` builds, where that variable is unset or empty.
 Each of those builds is the test build, `bun run build:web:test` (`DISPATCH_TEST_HOOKS=1`, `web/vite.config.ts`), as is the acceptance image `e2e:deployed` runs against (`dispatch.acceptance.compose.yml`): its page reads out its query activity, which `expectQueriesSettled` and `expectNothingLater` (`e2e/traffic.ts`) wait on, and `e2e/load-settled.e2e.ts` fails on a build that reads none out. Build a dist by hand for a run with the same script.
 Every spec and the stubbed layer's file server read the same dist through `webDistOf("a")` in `e2e/harness-processes.ts`, and a `DISPATCH_E2E_SERVER_WEB_DIST` the harness hands one server takes its place for that server alone.
@@ -169,7 +169,7 @@ A later recorded version does not prove that an earlier one ran, since migration
 An existing listed table is always included, even when its creating version is not recorded.
 A missing table whose version is recorded, or whose creator is not unique, still fails with its name.
 
-Search reads `search_items`, which the server's search items worker fills from the live tables on a one-second tick, so a write becomes searchable within about one tick of its commit, not at once.
+Search reads `search_items`, which the server's search items worker fills from the live tables when the write's commit notifies it, at most one pass a second, so a write becomes searchable shortly after its commit, not at once.
 A row that searches for what it has just written waits for each such item first with `searchable` (`e2e/search.ts`), which polls the keyword search for the item for at most 5 s.
 The reset runs before every row by default, as the automatic fixture `freshDatabase`
 (`e2e/test.ts`). Three kinds of group run it once instead, each group overriding
@@ -311,10 +311,9 @@ rm -f exports.sh
 bunx playwright test --config e2e/playwright.config.ts --ui
 ```
 
-`kill` that harness when the session ends. `e2e/visual-run.sh` is the same
-recipe written as a script, for the container it runs Playwright in. A session
-of the stubbed layer alone needs no stack at all, since it addresses none:
-`--project=stub --ui` opens as it is.
+`kill` that harness when the session ends. `e2e/visual-run.sh` starts and seeds a stack for both
+visual projects. A session of the stubbed layer alone needs no stack at all, since it addresses
+none: `--project=stub --ui` opens as it is.
 
 `bun run e2e:ask-card` builds the contracts and the web app, then runs the Rewrite, Define,
 menu and Quote reply specs in Chromium and the iPhone project against the real stack. CI runs
@@ -703,7 +702,10 @@ It is refused outside the OIDC two-process run, without that binary or the `fixt
 
 `DISPATCH_E2E_GITHUB_BODIES=1`, beside `DISPATCH_E2E_GITHUB_EVENTS=1`, has `e2e/run-github-listener.sh` start that listener with `ENVOY_GITHUB_BODIES=on`, so each envelope of a non-CI kind carries GitHub's body (`github_body`), or its marker (`github_body_omitted`) for a body past the bus's max payload.
 BODIES' rows post signed deliveries of each such kind and read every envelope the listener stored for each from the stack's JetStream: with the variable they hold each to its body byte for byte, and without it to no `github_*` field. It is refused for any value but `1`, and outside an events run.
-`//packages/dispatch:e2e_github_bodies` runs BODIES once each way; run with the variable against a listener built before the bodies, its first row fails at `github_body`, which is the rows' control.
+`//packages/dispatch:e2e_github_bodies` lists and runs BODIES once each way, with declared Chromium,
+PostgreSQL, JetStream and listener binaries. It keeps the two reports and traces in `on` and `off`
+under its test outputs. Against a listener built before the bodies, the capture-on run's first row
+fails at `github_body`, which is the rows' control.
 
 ACCOUNT's signed-IAP rows start an isolated pair of their own (`e2e/iap-pair.ts`) with `DISPATCH_E2E_IDENTITY=iap` behind `e2e/iap-fixture-proxy.ts`, which signs a fresh ES256 assertion per request with a throwaway key and strips every incoming `X-Goog-*` header.
 The pair's server is the test-only entry `DISPATCH_E2E_IAP_SERVER_BIN` names, cmd/dispatch's test binary: the Bazel target below takes Bazel's build of `//packages/envoy/cmd/dispatch:dispatch_test_inner`, the Go test binary under `dispatch_test`'s deadline wrapper, and a run outside Bazel builds it with `go test -c -tags testhooks -o <build>/dispatch-iap-e2e ./cmd/dispatch` in packages/envoy; production's issuer, audience, signature and expiry checks stay, and only the key set address is the fixture's.
@@ -734,6 +736,7 @@ The Firefox and WebKit alone targets also use Bazel's PostgreSQL. Their browsers
 For these five targets, `e2e/name-files.sh` binds declared files over `/etc/hosts` and `/etc/resolv.conf` inside the test. It fails before launching Playwright if the bind does not take effect.
 Bazel stores the Playwright report and traces in the target's `test.outputs`, not in the checkout or the workflow's temporary directory.
 The four alone and bus targets also write the blob report and row count the browser row reader reads (`blob-report/report-alone-<project>.zip`, `rows/alone-<project>.txt`, `e2e/sealed-browser-run.sh`).
+Their `dispatch-e2e-record/workers/worker-0/dispatch.log` holds the Dispatch server and Playwright output, and `dispatch-e2e-record/workers/worker-0/postgres.log` holds the stack's PostgreSQL log.
 
 ### Served browser component records
 
@@ -1211,7 +1214,10 @@ The two rows in `e2e/conversation-page-boundary.e2e.ts` cover an arriving root d
 
 `e2e/deep-layout.e2e.ts` draws the seven documents named by `DEEP_DOCUMENTS` on an issue's spec, on version 1 of it and on a priority's description at 1280 by 720, and `e2e/shallow-layout.e2e.ts` opens every other corpus document as a stored version at each of 1280 by 720 and 390 by 844.
 Their head comments name each step, and `e2e/nesting-layout.ts` holds their readers.
-They and `e2e/margin-ask-layout.e2e.ts` run only in `chromium-layout`. CI divides the rows across `//packages/dispatch:e2e_layout_shard_1` and `//packages/dispatch:e2e_layout_shard_2`, apart from the other spec groups ([layout job](../../../.github/ci-notes/dispatch-browser.md#layout-job)). Each step or document has its own deadline within the Playwright test.
+They and `e2e/margin-ask-layout.e2e.ts` run only in `chromium-layout`.
+`bazel test //packages/dispatch:e2e_layout` runs both shards with the declared Chromium,
+PostgreSQL and contracts in a copy of the test inputs. The shards keep their own row records,
+browser reports and worker logs. Each step or document has its own deadline within the Playwright test.
 The deep rows attach a JSON record and screenshots under each row's output directory, and the shallow rows a JSON record.
 The shape comparisons keep heading levels and container boundaries, so replacing a heading level or merging sibling items changes the verdict.
 Reading rectangles can force layout inside skipped content without making its text visible.
@@ -1765,7 +1771,7 @@ differently, and those are the two engines it was ever measured on, so `firefox-
 inverts them. Each fragment names one row of that file and no other.
 
 `visualSpecs`:
-The one spec of the containerised visual review (`visual.e2e.ts`), which runs in the `visual`
+The one spec of the visual review (`visual.e2e.ts`), which runs in the `visual`
 and `visual-phone` projects of `visualProjects` in `e2e/playwright.config.ts` and in no other project: a project
 whose configuration key equals one of theirs - the same engine, viewport, origin and
 server-process count - would run the same row twice, which
@@ -2401,7 +2407,7 @@ The flag changes what is captured, not what is compared: the spec's comparison a
 tolerance are as before.
 
 `visualProjects`:
-The containerised visual review: one row per page of `e2e/review-routes.ts`'s shot set, each
+The visual review: one row per page of `e2e/review-routes.ts`'s shot set, each
 comparing that page against a committed baseline in light and in dark, and the pages a phone
 width rearranges once more in that viewport (e2e/visual.e2e.ts).
 Both projects run that one spec and split its rows by the ` @phone` tag its phone rows carry,
@@ -2410,12 +2416,12 @@ it and `visual` inverts it, so every row runs under exactly one project and read
 baseline directory of that project alone. Each also names ` @phone-only` on its own side of
 that split, so a phone row written here with that tag alone lands in `visual-phone` rather
 than in both projects at once; no row of this spec carries it today.
-A baseline a person takes and a baseline CI compares must be the same rendering, so both
-projects run inside the pinned Playwright image and nowhere else: `e2e/visual-run.sh` seeds on
-the host, starts that container and runs exactly these two projects in it. A run outside the
-container reaches the rows, and every one of them skips itself, because the host's browser
-builds, fonts and GPU stack are not the image's and its shots would be a different rendering
-of the same page (the skip and its message are in the spec).
+Run `bazel test //packages/dispatch:e2e_visual` to compare against the baselines.
+Bazel extracts Chromium, fonts and font libraries from the pinned Playwright image without
+starting Docker. The image version determines which bytes the test uses.
+For a manual run or baseline update, use `e2e/visual-run.sh` from `packages/dispatch`, which runs
+the same projects in the pinned Playwright image. Both commands seed the stack before Playwright
+starts. Direct Playwright runs do not provide that seed, so the spec skips those rows.
 They are declared unconditionally, never behind the variable that turns the rows on.
 `e2e/__tests__/row-configurations.test.ts` lists `e2e/playwright.config.ts` in a subprocess whose environment
 is cut to `HOME`, `PATH` and `DISPATCH_E2E_PROCESSES`, so a project declared only when a
@@ -2436,9 +2442,8 @@ A baseline is an input a person reads in a review, not an output of a row, so th
 live beside the suite at `e2e/__screenshots__/<project>/<route>-<scheme>.png` and are
 committed - the one place in this suite a spec's file is not under `testInfo.outputPath()`.
 The template carries no `{platform}` segment, which the
-default template adds: every shot is taken in the one pinned Linux image, so the segment
-would say the same thing on every file and in the name of each the route and the scheme
-are what a reader is looking for.
+default template adds: both supported runners use the same Linux baselines. The name of each
+file shows the route and the color scheme.
 
 `stubProjects`:
 The stubbed layer: a real browser against a recording of the API (e2e/stub/).

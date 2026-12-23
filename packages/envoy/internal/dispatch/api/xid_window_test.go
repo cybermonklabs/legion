@@ -38,7 +38,7 @@ import (
 // issue_ask_repair_xid_window_test.go and delivery's xid_window_test.go build without the race
 // detector (`//go:build !race`). Under it the rig judges no gap (xidwindowtest.XidJudgesGaps) and the
 // shape is the same rule in either build, so a race run of these tests proved nothing the plain
-// run does not, at about four times the plain run's cost: this package's api_alone_test and
+// run does not, at about four times the plain run's cost: this package's api_xid_window_test and
 // delivery's delivery_alone_test, each by the prefix TestXidWindow, run them alone in the plain
 // build, judging shape and gaps both.
 //
@@ -727,7 +727,7 @@ func xidWindowIssueCloseUnderTheRule(t *testing.T, f *xidFixture) {
 // record is decided on comes before the first of them - the check's words, read before the
 // transaction opens; the two issues' owner locks, which assign no transaction id
 // (store.LockOwner, lockIssueOwners); whether each issue is open; the screenshots the result
-// names; the role the recording session holds (resultRoleOf); and the version and digest the
+// names; the role the recording session holds (readIssueActorRole); and the version and digest the
 // index holds for the check, read under those locks - and the one read of the live document a
 // moved version or digest needs runs with those locks given back (recordResultWithFreshWords),
 // so no read of a document is inside this window or behind these locks. The session is given its
