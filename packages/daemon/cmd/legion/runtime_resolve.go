@@ -24,7 +24,7 @@ func newRuntimeCommand(stdout io.Writer) *cobra.Command {
 	resolve := &cobra.Command{
 		Use:   "resolve",
 		Short: "Render a runtime launch prompt without starting a session",
-		Long: "Use --handle HANDLE with the runtime handle from a session request. " +
+		Long: "Use --handle HANDLE with the runtime_handle field in the work record's session_requests. " +
 			"Use --issue KEY --architect to render the architect's prompt from the current work record.",
 		Args: noArguments,
 		RunE: func(cmd *cobra.Command, _ []string) error {

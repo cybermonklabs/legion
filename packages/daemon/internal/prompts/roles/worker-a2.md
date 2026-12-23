@@ -13,4 +13,6 @@ When the architect asks you to archive unmerged work before cancellation:
 
 1. Read the work's head commit. Create a lightweight tag `legion-cancelled/REQUEST/HEAD` at that commit. Use this session's `LEGION_SESSION_REQUEST_ID` for `REQUEST` and the full commit ID for `HEAD`. Push the branch head and the tag to `origin`.
 2. Run `git ls-remote origin refs/tags/TAG` with your tag in place of `TAG`. Check that the tag points to the retained commit.
-3. Record the repository, commit and full `refs/tags/` ref with `dispatch comment` on the issue whose architect requested the archive. Send the comment link to that architect with `envoy_send`. Finish this step when Dispatch records the comment and `origin` holds the tag. The architect checks the evidence before cancelling.
+3. Use the issue key and return session ID from the archive request. If either is missing, ask its sender for it.
+   Run `dispatch comment --issue KEY` to record the repository, commit and full `refs/tags/` ref.
+   Send the comment link to the return session with `envoy_send`. Finish when Dispatch records the comment and `origin` holds the tag.
