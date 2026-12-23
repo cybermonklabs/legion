@@ -6,7 +6,7 @@
 # Make the list again whenever the count's migrations are numbered again: keep these comment lines
 # and replace the rest with what this prints, run in packages/envoy/internal/dispatch/store with
 # first set to the count's new first version:
-#   LC_ALL=C ls migrations | awk -F_ -v first=20261222140000 '/\.up\.sql$/ && $1 + 0 < first'
+#   LC_ALL=C ls migrations | awk -F_ -v first=20261222200000 '/\.up\.sql$/ && $1 + 0 < first'
 0001_init.up.sql
 0002_ask_custom.up.sql
 0003_events_unpublished_all.up.sql
@@ -736,3 +736,29 @@
 20261222114350_check_run_publications.up.sql
 20261222135642_graph_supertags_plan_task_pull_request.up.sql
 20261222135742_graph_supertags_plan_task_needs.up.sql
+20261222135800_merge_bot_claim_held.up.sql
+20261222135801_merge_window_repositories_private.up.sql
+20261222141718_ci_check_runs.up.sql
+20261222141800_role_holder_session_proof.up.sql
+20261222141900_going_run_tables.up.sql
+20261222142000_pull_request_heads_read_via.up.sql
+20261222142001_pull_request_moves_owed.up.sql
+20261222142100_graph_supertags_plan_task_workspace.up.sql
+20261222174908_merge_window_step_pull_request.up.sql
+20261222175000_release_pass_receipts.up.sql
+20261222175100_baseline.up.sql
+20261222175200_ask_rewrite_draft.up.sql
+20261222175300_server_processes_membership_notify.up.sql
+20261222175301_search_items_queue_notify.up.sql
+20261222175302_build_announcements_notify.up.sql
+20261222175303_build_announcements_unpublished.up.sql
+20261222175304_task_progress_owed.up.sql
+20261222175305_issue_task_progress_rules_rule.up.sql
+20261222175306_task_progress_owe.up.sql
+20261222175307_task_progress_owe_versions.up.sql
+20261222175308_task_progress_owe_issues.up.sql
+20261222175309_task_progress_owed_seed.up.sql
+20261222175310_server_processes_heartbeat_at.up.sql
+20261222175400_merge_window_base_force_pushes.up.sql
+20261222194300_legion_current_changed_at.up.sql
+20261222194310_legion_current_changed_at_fill.up.sql
