@@ -1807,12 +1807,16 @@ test("the row in hand stands above the Open agents sheet it is dragged in, below
   const sheet = page.getByRole("dialog", { name: "Open agents", exact: true });
   const inHand = page.getByTestId("open-agent-drag-overlay");
   const problems: string[] = [];
+  // A click on the page within 50 ms of a drop never reaches it: @dnd-kit/core stops every click
+  // on the document until a timer it sets at the drop runs out. So the row opens the sheet once,
+  // before its first drag, and the sheet stays open across the resize, since both sizes are below
+  // xl; the status-corner row above presses Open agents at each size.
+  await trigger.click();
   for (const size of [
     { width: 1024, height: 768 },
     { width: 390, height: 844 },
   ]) {
     await page.setViewportSize(size);
-    await trigger.click();
     await expect(sheet).toBeVisible();
     await expectOrder(sheet, [first, second]);
     const start = await centerOf(rowHandle(sheet, second));
@@ -1843,8 +1847,8 @@ test("the row in hand stands above the Open agents sheet it is dragged in, below
     }
     await expect(inHand).toHaveCount(0);
     await expectOrder(sheet, [first, second]);
-    await page.keyboard.press("Escape");
-    await expect(sheet).toHaveCount(0);
   }
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
   expect(problems).toEqual([]);
 });
