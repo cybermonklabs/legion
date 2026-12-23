@@ -67,7 +67,7 @@ func TestAControllersNamedClaimSuspensionCancelsItsStart(t *testing.T) {
 	if _, err := h.store.OpenTreeLifecycle(h.ctx, testProject, issue, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("open the tree: %v", err)
 	}
-	m, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
+	m, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
 		Token: token, Project: testProject, Tree: issue, Issue: issue, Role: role, State: supervise.StateQueued,
 	}, "role prompt")
 	if err != nil {
@@ -91,7 +91,7 @@ func TestAControllersNamedClaimSuspensionCancelsItsStart(t *testing.T) {
 	var suspensionDone chan struct{}
 	t.Cleanup(func() {
 		close(release)
-		testwait.ReceiveWithin(t, bound(), "the launch decision", "cleanup released the runtime", launchDone)
+		_ = testwait.ReceiveWithin(t, bound(), "the launch decision", "cleanup released the runtime", launchDone)
 		if suspensionDone != nil {
 			testwait.ReceiveWithin(t, bound(), "the suspension decision", "cleanup released the runtime", suspensionDone)
 		}

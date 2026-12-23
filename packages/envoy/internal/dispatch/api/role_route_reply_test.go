@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -141,6 +143,8 @@ func (l *roleRouteListener) serve(w http.ResponseWriter, r *http.Request) {
 			rows = append(rows, record(session))
 		}
 		_ = json.NewEncoder(w).Encode(rows)
+	case r.Method == http.MethodGet && r.URL.Path == "/v1/interests/":
+		_, _ = w.Write([]byte(`[]`))
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 		var input struct {
 			TargetSession  string `json:"target_session"`
@@ -511,6 +515,45 @@ func TestAReplyWhoseRoleHolderTheListenerDoesNotNameIsAskedAgain(t *testing.T) {
 	}
 	if answered := rig.replyMessage(t, message, "ses_role_a", map[string]any{"body": "Warm, says A."}, false); answered.Code != http.StatusCreated {
 		t.Fatalf("the attempt's own session's reply with the lookup unanswered: status=%d body=%s, want 201", answered.Code, answered.Body.String())
+	}
+}
+
+func TestSuccessorDirectReplyNamesThePersonWhoseInboxReceivesIt(t *testing.T) {
+	t.Parallel()
+	listener := newRoleRouteListener(t)
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.server.URL, relay: true})
+	served.deps.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		return outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: database}, ids)
+	}
+	rootResponse := postAgentMessage(t, handler, "original", map[string]any{
+		"body": "Which release?", "delivery": "steer",
+	}, "alice")
+	if rootResponse.Code != http.StatusCreated {
+		t.Fatalf("direct message: %d %s", rootResponse.Code, rootResponse.Body.String())
+	}
+	root := decodeBody[model.Message](t, rootResponse)
+	listener.replace("original", "successor")
+	response := bearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+root.ID+"/reply", map[string]any{
+		"body": "The next release.", "attempt": 1, "actor": map[string]any{"kind": "session", "id": "successor"},
+	})
+	if response.Code != http.StatusCreated {
+		t.Fatalf("successor reply: %d %s", response.Code, response.Body.String())
+	}
+	var written struct {
+		model.Message
+		Recipients model.WriteRecipients `json:"write_recipients"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &written); err != nil {
+		t.Fatal(err)
+	}
+	if !written.Recipients.Known || !slices.ContainsFunc(written.Recipients.Items, func(item model.WriteRecipient) bool {
+		return item.Kind == "person" && item.ID == "alice" && item.State == "inbox"
+	}) {
+		t.Errorf("successor reply audience = %#v, want alice in the Inbox", written.Recipients)
+	}
+	row := replyRow(t, getMyReplies(t, handler, "alice", "?kind=agent&state=inbox"), root.ID)
+	if row.Reply.ID != written.ID || !row.Unread {
+		t.Errorf("Inbox row = %#v, want unread successor reply %s", row, written.ID)
 	}
 }
 

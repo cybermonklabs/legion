@@ -63,13 +63,22 @@ var itemRowLockNoRow = map[string]map[string]string{
 	"internal/dispatch/refs/refs.go": {"queueStamp": itemRowCallersTransaction},
 
 	// Writers that take no owner lock, each by its census entry's own exception.
+	"cmd/dispatch-seed/inbox_reader.go": {
+		"writeInboxReader":         itemRowNoOwnerLock,
+		"writeReaderConversations": itemRowNoOwnerLock,
+	},
 	"cmd/dispatch-seed/write_items.go": {
 		"writeAsks":     itemRowNoOwnerLock,
 		"writeComments": itemRowNoOwnerLock,
 		"writeMessages": itemRowNoOwnerLock,
 	},
+	"going/eval/write.go": {
+		"writeEvalAsks": itemRowNoOwnerLock,
+		"writeComment":  itemRowNoOwnerLock,
+		"writeMessages": itemRowNoOwnerLock,
+	},
 	"internal/dispatch/api/broadcasts.go":          {"writeBroadcast": itemRowNoOwnerLock},
-	"internal/dispatch/docs/decided_wording.go":    {"restoreWordings": itemRowNoOwnerLock},
+	"internal/dispatch/docs/decided_wording.go":    {"restoreWordings": itemRowCallersTransaction},
 	"internal/dispatch/api/relay_intent.go":        {"intentClaimMirrorSQL": itemRowNoOwnerLock},
 	"internal/dispatch/outbox/intents_adoption.go": {"adoptAttempt": itemRowNoOwnerLock},
 	"internal/cipher/natshold/store.go": {
@@ -78,6 +87,13 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"PutCutover":   itemRowNoOwnerLock,
 		"PutRecord":    itemRowNoOwnerLock,
 		"Restore":      itemRowNoOwnerLock,
+	},
+	"internal/dispatch/store/cmd/baseline/cut.go": {
+		"freezeVarying":    itemRowNoOwnerLock,
+		"recomputeVarying": itemRowNoOwnerLock,
+	},
+	"internal/pgmigrate/baseline.go": {
+		"RecordBaseline": itemRowNoOwnerLock,
 	},
 	"internal/pgmigrate/identity.go": {
 		"Record":     itemRowNoOwnerLock,

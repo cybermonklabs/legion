@@ -20,10 +20,18 @@ type serverWriteState struct {
 	// held, while it sends a second write, to read whether the second waits for the first
 	// (TestTwoPriorityWritesOnOneTreeEndWithRightEvents).
 	afterIssueLoad func(ctx context.Context, key string)
+	// afterControllerAdmitted is called once the controller rule has admitted a settings write
+	// (gateControllerRule), before the write's handler runs, with the request's context; nil,
+	// which every server the deployment builds leaves it, calls nothing. Only a test sets it, to
+	// replace the project's controller between the admission and the write's commit.
+	afterControllerAdmitted func(ctx context.Context)
 	// unguardedReplacements counts the document replacements stored naming no token
-	// (noteUnguardedReplacement), and unguardedFileReplacements the file and picture ones
-	// (noteUnguardedFileReplacement); nil, which counts nothing, where Deps.Metrics is nil.
+	// (noteUnguardedReplacement), documentRepairs the repairs of documents outside the Proof
+	// schema (noteDocumentRepair), and unguardedFileReplacements the file and picture
+	// replacements stored naming no token (noteUnguardedFileReplacement); nil, which counts
+	// nothing, where Deps.Metrics is nil.
 	unguardedReplacements     *metrics.Counter
+	documentRepairs           *metrics.Counter
 	unguardedFileReplacements *metrics.Counter
 	// inboxStatementBound overrides the statement_timeout of the mark-all's and the dismissal's
 	// transactions (boundInboxStatements); zero, which every server the deployment builds leaves

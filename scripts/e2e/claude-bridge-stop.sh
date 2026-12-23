@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# Manual live proof. Needs Linux, go, bun/bunx, git, tar, timeout, sha256sum, an absolute TMPDIR,
-# the base commit in the local Git object store, and a model key file (CLAUDE_BRIDGE_STOP_MODEL_KEY_FILE,
-# default /var/run/model-gateway-key/key). ANTHROPIC_BASE_URL can name a model gateway.
-# The proof drives the bridge directly; it starts no daemon service and uses no database.
 set +x
 set -euo pipefail
 umask 077
@@ -20,16 +16,15 @@ for tool in go bun bunx git tar timeout sha256sum; do
 done
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
+# shellcheck source-path=SCRIPTDIR source=lib/host-tools.sh
+. "$root/scripts/e2e/lib/host-tools.sh"
 base=$(git -C "$root" rev-parse --verify --end-of-options "$2^{commit}") || refuse 'the base commit is not in the local Git object store'
 key_file=${CLAUDE_BRIDGE_STOP_MODEL_KEY_FILE:-/var/run/model-gateway-key/key}
 [[ -f $key_file && -r $key_file && -s $key_file ]] || refuse 'the model key file is missing, unreadable or empty'
 key_file=$(realpath -- "$key_file")
-# Do not give package install or build processes ambient model credentials.
 unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
 work=$(mktemp -d "${TMPDIR%/}/cb.XXXXXXXX")
 printf 'claude-bridge-stop: evidence in %s\n' "$work"
-# Go's inbox socket has this longest suffix and Linux allows 107 path bytes. Use the same
-# short TMPDIR for the preflight and each launch (also where bunx holds its package install).
 socket_bytes=$(printf '%s' "$work/legion-claude-0123456789/inbox.sock" | wc -c)
 ((socket_bytes <= 107)) || refuse 'TMPDIR is too long for the bridge Unix inbox socket'
 mkdir -p "$work/base" "$work/bin" "$work/home" "$work/go-tmp"
@@ -41,9 +36,7 @@ export BUN_INSTALL_CACHE_DIR="${BUN_INSTALL_CACHE_DIR:-$work/bun-cache}"
 pin=$(bun -e 'const pin = (await Bun.file(process.argv[1]).json()).dependencies["@anthropic-ai/claude-code"]; if (!/^\d+\.\d+\.\d+$/.test(pin)) process.exit(1); console.log(pin);' \
   "$root/packages/daemon/docker/claude-code/package.json") || refuse 'the worker image must name an exact Claude Code version'
 bun_bin=$(command -v bun)
-bunx_bin=$(command -v bunx)
-# Resolve the package before handing a Claude process the key. Do not inherit the operator's home,
-# settings, or provider configuration into the version check.
+bunx_bin=$(host_tool bunx) || refuse 'bunx has no path of its own; host_tool said why above'
 env -i PATH="$PATH" HOME="$work/home" TMPDIR="$work" BUN_INSTALL_CACHE_DIR="$BUN_INSTALL_CACHE_DIR" \
   timeout 120 "$bunx_bin" --package "@anthropic-ai/claude-code@$pin" claude --version \
   >"$work/claude-version.txt" 2>"$work/claude-version.log" || fail "could not start pinned Claude Code; see $work/claude-version.log"

@@ -356,7 +356,25 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 						t.Run(operation.name, func(t *testing.T) {
 							settlePendingDocuments(t, rig.database, rig.served)
 							before := delegationEffectSnapshot(t, rig)
-							requireDelegationRefusal(t, "foreign "+operation.name, rig.send(t, operation.method, operation.path, operation.body, "foreign-project-key"))
+							refused := rig.send(t, operation.method, operation.path, operation.body, "foreign-project-key")
+							if foreign.key == private.key && operation.name == "message delivery reply" {
+								// The subject's person does not read VAULT, and a delivery's reply is the
+								// session's own write (scopeSession), which no project check judges
+								// first: the sight gate answers the message as one nobody holds, so the
+								// token cannot tell a delivery of a project it may not read from an id
+								// nobody holds (sightPath).
+								const nobodysMessage = "2b7f4e1a-9c3d-4e8f-a1b2-c3d4e5f6a7b8"
+								missing := rig.send(t, operation.method, strings.Replace(operation.path, foreignScene.delivered, nobodysMessage, 1),
+									operation.body, "foreign-project-key")
+								if refusal := gateRefusalOf(refused); refused.Code != http.StatusNotFound || refusal.Code != "MESSAGE_NOT_FOUND" {
+									t.Fatalf("foreign %s = %d %s; want the gate's 404 MESSAGE_NOT_FOUND", operation.name, refused.Code, refused.Body.String())
+								}
+								if differences := answerDifferences(refused, missing, strings.NewReplacer(nobodysMessage, foreignScene.delivered)); len(differences) > 0 {
+									t.Fatalf("foreign %s and a reply to a message nobody holds: %s", operation.name, strings.Join(differences, "; "))
+								}
+							} else {
+								requireDelegationRefusal(t, "foreign "+operation.name, refused)
+							}
 							delegationUnchanged(t, rig, before, "foreign "+operation.name)
 							control := allowed[index]
 							rig.requireRecordedOperation(t, control, rig.send(t, control.method, control.path, control.body, ""))
@@ -402,6 +420,45 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 					}
 				})
 			}
+		}
+	})
+
+	// The delegated project is private and the subject's person is not on its list, a token the
+	// broker's mint can issue (it checks the subject's project against the daemon's alone). A
+	// write to one of its documents by id is refused as a write to a document nobody holds is,
+	// byte for byte (withinProjectScope's document check answers projectScopeRefusal), so the
+	// token cannot tell the project's documents from ids nobody holds.
+	t.Run("own private project document hidden from the subject's person", func(t *testing.T) {
+		rig := newDelegationAPIRig(t)
+		own := seedProject(t, rig.brokerTokenRig, "ACME", "Own private project")
+		tx, err := rig.database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(t.Context())
+		by := model.Actor{Kind: "user", ID: "alice"}
+		if _, _, err := access.SetOwner(t.Context(), tx, rig.deps.Events, "ACME", "alice", by); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, "ACME", model.ProjectPrivate, by); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		for _, prefix := range []string{"/api/v1", "/api/v2"} {
+			t.Run(prefix, func(t *testing.T) {
+				body := map[string]any{"body": "A remark on a document the subject's person does not read."}
+				settlePendingDocuments(t, rig.database, rig.served)
+				before := delegationEffectSnapshot(t, rig)
+				hidden := rig.send(t, http.MethodPost, prefix+"/artifacts/"+own.document+"/comments", body, "")
+				missing := rig.send(t, http.MethodPost, prefix+"/artifacts/"+missingDocument+"/comments", body, "")
+				requireDelegationRefusal(t, "a hidden document of the delegated project", hidden)
+				if differences := answerDifferences(hidden, missing, strings.NewReplacer(missingDocument, own.document)); len(differences) > 0 {
+					t.Fatalf("a hidden document of the delegated project and a document nobody holds: %s", strings.Join(differences, "; "))
+				}
+				delegationUnchanged(t, rig, before, "a hidden document of the delegated project")
+			})
 		}
 	})
 }

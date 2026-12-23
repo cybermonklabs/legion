@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'A status-only issue PATCH with legacy `include_parent: true` can resume under the same idempotency key across a Dispatch rollout. The new server does not move ancestors because of that field.'
+time: 2026-12-22T08:13:24Z
+custom:
+    Issue: INFRA-3570

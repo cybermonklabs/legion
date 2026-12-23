@@ -7,7 +7,7 @@ This page says how that pin moves, how a new import of a fork module reaches the
 
 1. Run `bun run build-upstream-tarball <full 40-character sha>`, which needs GNU tar.
 
-2. Delete the old tarball: `tests/one-upstream-tarball.test.ts` fails while two are present.
+2. Delete the old tarball, so that the package holds one.
 
 3. Set `package.json`'s `proof-sdk-upstream` to `file:./proof-sdk-<new commit>.tgz`.
 
@@ -50,7 +50,7 @@ No TypeScript program may open the fork's sources, which do not type-check, and 
 
 ## Editor and parser patches
 
-Nine of the root `package.json`'s `patchedDependencies` change the editor or its markdown parsers; the other five (`nats`, `playwright`, `@assistant-ui/react`, `@biomejs/biome`, `vite`) change neither.
+Nine of the root `package.json`'s `patchedDependencies` change the editor or its markdown parsers; the other seven (`nats`, `nats.ws`, `playwright`, `@assistant-ui/react`, `@base-ui/react`, `@biomejs/biome`, `vite`) change neither.
 Each row of the table below names a patch's key, the hunks it holds, and the test rows that fail without it.
 A row of `tests/heavy-bodies.test.ts` is named for its engine and its shape, `the read-only engine parses <shape> at a cost proportional to its length` and `the default mode parses <shape> at a cost proportional to its length` (`refuses` for the typed fence), so the table names the shapes.
 
@@ -78,13 +78,10 @@ CI's frozen install (`bun install --frozen-lockfile`) applies every hunk to both
 Bun's test runtime reads one build of each pair, `lib/` and `dist/index.js`, so the rows above hold that one; Vite resolves the `development` export condition, which is `dev/lib/`.
 `y-prosemirror`'s `exports` give an import its sources (`src/y-prosemirror.js`) and a `require` its CommonJS build, so Bun and Vite both run the sources, and nothing in the repository loads `dist/y-prosemirror.cjs`.
 
-`tests/patched-dependencies.test.ts` checks the patch keys against the lockfile and this page.
+`tests/patched-dependencies.test.ts` checks the patch keys against the lockfile.
 `every patchedDependencies key in root package.json resolves in bun.lock packages` fails for a key whose version the lockfile does not resolve.
-`every editor and parser patch in root package.json is listed in docs/upstream.md with named test rows` fails for a missing editor or parser patch.
-It also checks that each named local `tests/….test.ts` file exists.
-It does not check the repository-root Playwright paths.
 
-`@milkdown/plugin-clipboard` carries no patch: the paste behaviour its patch held is `src/clipboard-paste.ts`, and `tests/clipboard-paste.test.ts`'s first row fails if a patch of that package comes back holding a `legion:` region.
+`@milkdown/plugin-clipboard` carries no patch: the paste behaviour its patch held is `src/clipboard-paste.ts`.
 
 The GFM task list packages carry no patch either: `src/task-check-outside-item.ts`, legion's own, replaces `mdast-util-gfm-task-list-item`'s handlers of a task box's exits, so a box that opens no list item's first block, such as one opening the paragraph right after an empty list item, reads as its text and makes no task, as Go's reader reads it.
 The parse list registers it after remark-gfm (`src/remark-plugins.ts`), and the web app's stored-text parse lists it right after `gfmTaskListItemFromMarkdown()` through the `./task-check-outside-item` entry.

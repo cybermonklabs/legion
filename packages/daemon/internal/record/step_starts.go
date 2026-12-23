@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // StepPlace is one place of a task where a step runs: the task, the kind of step (step, retro or
@@ -150,6 +151,18 @@ type PullRequestSnapshot struct {
 // case, as pullRequestOfRunSQL compares it; a nil r, a run that names none, names nothing.
 func (r *RunPullRequest) Names(repo string, number int) bool {
 	return r != nil && r.Number == number && strings.EqualFold(r.Repo, repo)
+}
+
+// RunPullRequestOf selects the pull request for the run's end record. The pull request the run
+// names can change while it is open, so it takes precedence over the saved selection.
+func RunPullRequestOf(run Run) *StepPullRequest {
+	if own := run.PullRequest; own != nil {
+		return (*StepPullRequest)(own)
+	}
+	if given := run.Entry.GivenPull; given.Known && given.Repo != "" && given.Number > 0 {
+		return &StepPullRequest{Repo: given.Repo, Number: given.Number}
+	}
+	return nil
 }
 
 // PullRequestOfRunIn is the row of prs, each of an issue's pull requests as one read of them gave
@@ -416,7 +429,7 @@ func standsAtStepSQL(issue string) string {
 }
 
 // orderRankSQL is the rank of the SQL phase p in today's order (phase.Order) from 1, step ranked as
-// implementing, a step of a role the deployment defines standing at the place of implementing, and
+// implementing, a step of a role the issue's plan defines standing at the place of implementing, and
 // 0 for every other phase: the workflow's orderRank, which issuePhaseOfTasks ranks tasks by.
 func orderRankSQL(p string) string {
 	return `coalesce(array_position(` + string(phaseOrderSQL) + `, case when ` + p + ` = '` + string(phase.Step) + `' then '` +
@@ -611,11 +624,13 @@ func insertRun(ctx context.Context, tx pgx.Tx, describe string, task TaskID, pla
 		delete from step_sign_offs where issue = $1 and task = $3 and kind = $4 and place = $5)
 		insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run,
 		record, entry, entry_task, given_task, entry_from, entry_moved_back, plan_artifact, plan_version, branch, pr_repo, pr_number,
-		start_commit, end_commit, given_pull_known, given_pull_repo, given_pull_number, role)
+		start_commit, end_commit, given_pull_known, given_pull_repo, given_pull_number, role, block_id)
 		select $1::text, $2::bigint, $3::text, $4::text, $5::integer, $6::bigint, $7::text, $8::timestamptz, 'open', $9::jsonb,
 			$10::bigint, $11::text, $12::text, $13::text, $14::boolean,
 			coalesce(given.artifact_id, ''), coalesce(given.version, 0), $15::text, $16::text, $17::integer,
-			$18::text, '', $19::boolean, $20::text, $21::integer, step_run_role($1, $2, $3, $4, $5)
+			$18::text, '', $19::boolean, $20::text, $21::integer, step_run_role($1, $2, $3, $4, $5),
+			coalesce((select block_id from plan_tasks
+				where issue = $1 and generation = $2 and task = $3), '')
 		from (select 1) one
 		left join lateral (select plan.artifact_id, plan.version from issue_plans plan
 			where plan.issue = $1 and plan.generation = $2 order by plan.version desc limit 1) given on true
@@ -787,7 +802,7 @@ func (s *Postgres) RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, gene
 // phase of that run's place on its task's line, read from the role the run stores (Run.Role,
 // pods.RunPhase): retro at a retro, merging at a merge, and at a step the phase its role runs as
 // (plan.RunsAs, as PhaseAt reads it on the task's Line): planning, implementing, testing,
-// reviewing, accepting at the key owner's acceptance, and step at a step of a role the deployment
+// reviewing, accepting at the key owner's acceptance, and step at a step of a role the issue's plan
 // defines. A run keeps the role it started as, so a run whose place a later version of the plan
 // gave another role, or whose step it took off the task's line, is of the phase it ran as. It is
 // "" and false for a run of a step no plan step named when the store's upgrade filled it (store
@@ -952,6 +967,9 @@ func (s *Postgres) TakeSignOff(ctx context.Context, tx pgx.Tx, task TaskID, plac
 // backfill could prove neither owed nor used (SignOffTaken.Unproved), and are not done: a finished
 // issue's run owes no merger start.
 func (s *Postgres) UnprovedSignOffs(ctx context.Context, tx pgx.Tx, project string) (int64, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return 0, err
+	}
 	var count int64
 	if err := tx.QueryRow(ctx, `select count(*) from step_sign_offs s join issues i on i.key = s.issue
 		where i.project = $1 and i.phase <> 'done' and s.unproved is not null

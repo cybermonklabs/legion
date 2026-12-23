@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -16,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // compactHarness is the one daemon both doors are driven against, as freshSessionHarness is: the
@@ -34,18 +34,9 @@ func compactHarnessLogging(t *testing.T, backend func(claim.Role) runtime.Backen
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
 		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,
-		Handlers: []intake.Handler{&phaseRestarter{}}, Backend: byRole(backend), Log: log,
+		Handlers: []intake.Handler{&phaseRestarter{}}, Backend: backend, Log: log,
 	}).Handler
 	return h
-}
-
-// byRole is backend as Options.Backend reads it: a role's harness whatever the claim's issue. Nil
-// stays nil, the Oh My Pi of every role.
-func byRole(backend func(claim.Role) runtime.Backend) func(context.Context, string, claim.Role) (runtime.Backend, error) {
-	if backend == nil {
-		return nil
-	}
-	return func(_ context.Context, _ string, role claim.Role) (runtime.Backend, error) { return backend(role), nil }
 }
 
 // compactDoor is one of the two ways a compaction is asked for: `legion claims compact`, which
@@ -101,9 +92,10 @@ func connected(h *harness, token claim.Token) *fake.Conn {
 // settled waits on the claim's machine (Machine.Wait) for what it started on goroutines of its
 // own: the send a compaction's end started, so what the connection was asked is all of what it was
 // asked, and the broker revocation a claim's exit or suspension started (session_hold_test.go).
+// It fails h.t where those goroutines have not ended within testwait's span.
 func settled(h *harness, token claim.Token) {
 	m, _ := h.supervisor.Machine(token)
-	m.Wait()
+	testwait.Returns(h.t, "the machine's decisions in flight to end", m.Wait)
 }
 
 // decodeCompaction reads a 200 answer as the compaction it reports.
@@ -274,7 +266,7 @@ func TestADelayedCompactionAnswersItsRealResultAndAFreshSessionDuringItIsRefused
 		t.Errorf("the refused claim records session %q, want the session it had", after.Session)
 	}
 	release()
-	if answer := decodeCompaction(t, <-answered); !answer.Compacted {
+	if answer := decodeCompaction(t, testwait.Receive(t, "the delayed compaction's answer", answered)); !answer.Compacted {
 		t.Fatalf("the delayed compaction answered %+v, want the real result, compacted", answer)
 	}
 }
@@ -334,7 +326,7 @@ func TestASecondCompactionOfAClaimBeingCompactedIsRefused(t *testing.T) {
 	refusedSaying(t, second, http.StatusConflict, claimInATurn,
 		string(token)+" is being compacted already. "+wantCompactionReaches+". "+wantAskAgainLater)
 	release()
-	<-answered
+	testwait.Receive(t, "the held compaction's answer", answered)
 }
 
 // A claim in a turn is refused through either door, and the refusal names the compaction: Oh My
@@ -429,7 +421,7 @@ func TestACompactionASuspensionHeldOverItEndedSaysTheClaimWasNotGivenBack(t *tes
 			}
 			release()
 
-			refusedSaying(t, <-answered, http.StatusConflict, compactionFailed, suspendedCompactionRefusal(token))
+			refusedSaying(t, testwait.Receive(t, "the compaction's answer", answered), http.StatusConflict, compactionFailed, suspendedCompactionRefusal(token))
 			settled(h, token)
 			after := h.stored(token)
 			if after.State != supervise.StateSuspended || after.SuspendedBy != supervise.SuspendedByOperator {
@@ -480,7 +472,7 @@ func TestACompactionThatEndedIntoATurnUnderAHeldSuspensionSaysTheClaimWasNotGive
 			}
 			release()
 
-			refusedSaying(t, <-answered, http.StatusConflict, compactionFailed, suspendedCompactionRefusal(token))
+			refusedSaying(t, testwait.Receive(t, "the compaction's answer", answered), http.StatusConflict, compactionFailed, suspendedCompactionRefusal(token))
 			settled(h, token)
 			after := h.stored(token)
 			if after.State != supervise.StateWorking {
@@ -595,7 +587,7 @@ func TestACompactionOfAStoppedControllerNamesItsKeeperRatherThanFreshSession(t *
 func TestACompactionOfAControllerFailedForCyberPolicyNamesItsKeeper(t *testing.T) {
 	h := compactHarness(t, nil)
 	token := claim.ControllerToken(testProject)
-	if _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
+	if _, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
 		Token: token, Project: testProject, Role: claim.RoleController, Generation: 1, State: supervise.StateFailed,
 		Session: "ses_controller", SessionFile: "/tmp/controller.jsonl", FailureCause: supervise.CauseCyberPolicy,
 		Failure: "a provider error that cannot clear ended this claim's turn: OpenAI's cyber_policy refusal of this session's content",
@@ -654,7 +646,7 @@ func TestACompactionIsRefusedForAClaudeCodeClaim(t *testing.T) {
 }
 
 // `controller` is no role the controller's own tool may name, as it is none for a fresh session:
-// the roles a claim can be on are Legion's six and each role of the deployment, and the project's
+// the roles a claim can be on are Legion's six and each role of the issue's plan, and the project's
 // controller is none of them.
 func TestTheControllersCompactRefusesTheRoleController(t *testing.T) {
 	h := compactHarness(t, nil)
@@ -664,7 +656,7 @@ func TestTheControllersCompactRefusesTheRoleController(t *testing.T) {
 		ClaimRequest{GrantID: grant.GrantID, Issue: "LEGION-209", Role: "controller"}, nil)
 
 	refusedSaying(t, recorder, http.StatusBadRequest, "INVALID_ROLE",
-		"role must be one of architect, planner, implementer, tester, reviewer, merger, or a role of this deployment; "+
+		"role must be one of architect, planner, implementer, tester, reviewer, merger, or a role of the issue's plan; "+
 			"the project's controller is none of them, and the controller does not compact its own session")
 }
 
@@ -775,7 +767,7 @@ func TestACompactionWhoseEndTheStoreWouldNotWriteAnswersTheStoreFailure(t *testi
 	h.store.Pool().Close()
 	release()
 
-	refused(t, <-answered, http.StatusInternalServerError, compactionFailed)
+	refused(t, testwait.Receive(t, "the compaction's answer", answered), http.StatusInternalServerError, compactionFailed)
 	if got := len(conn.Compactions()); got != 1 {
 		t.Fatalf("Oh My Pi was asked for %d compactions, want the one that ran", got)
 	}
@@ -804,7 +796,7 @@ func TestACompactionOfAClaimThatLosesItsProcessSaysItWasNotGivenBack(t *testing.
 	h.relaunch(token)
 	release()
 
-	refusedSaying(t, <-answered, http.StatusConflict, compactionFailed,
+	refusedSaying(t, testwait.Receive(t, "the compaction's answer", answered), http.StatusConflict, compactionFailed,
 		string(token)+" lost its process while its session was being compacted: it was not given back, and the task it owes was not sent. "+wantAskAgainLater)
 	settled(h, token)
 	if prompts := conn.Prompts(); len(prompts) != 0 {

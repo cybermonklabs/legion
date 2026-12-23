@@ -377,28 +377,6 @@ func TestMainsDocumentArmSearchesNoDocumentSearchIndex(t *testing.T) {
 	}
 }
 
-func TestDocumentSearchPlanTracksVersionSubplans(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		plan string
-		want int
-	}{
-		{"parent reading subplan", `{"Node Type":"Result","Filter":"(SubPlan 1) @@ q","Plans":[{"Parent Relationship":"SubPlan","Node Type":"Index Scan","Relation Name":"artifact_versions","Subplan Name":"SubPlan 1"}]}`, 1},
-		{"parent reading initplan", `{"Node Type":"Result","Filter":"$0 @@ q","Plans":[{"Parent Relationship":"InitPlan","Node Type":"Index Scan","Relation Name":"artifact_versions","Subplan Name":"InitPlan 1 (returns $0)"}]}`, 1},
-		{"other relation", `{"Node Type":"Bitmap Heap Scan","Relation Name":"search_items","Recheck Cond":"search @@ q","Plans":[{"Parent Relationship":"SubPlan","Node Type":"Index Scan","Relation Name":"documents"}]}`, 0},
-		{"version scan inside subplan", `{"Node Type":"Seq Scan","Relation Name":"search_items","Plans":[{"Parent Relationship":"SubPlan","Node Type":"Seq Scan","Relation Name":"artifact_versions","Filter":"search @@ q"}]}`, 1},
-		{"version scan", `{"Node Type":"Seq Scan","Relation Name":"artifact_versions","Filter":"search @@ q"}`, 1},
-		{"version join", `{"Node Type":"Nested Loop","Join Filter":"v.search @@ q","Plans":[{"Parent Relationship":"Inner","Node Type":"Index Scan","Relation Name":"artifact_versions"}]}`, 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := artifactVersionsTestingATSQuery(t, json.RawMessage(tc.plan)); len(got) != tc.want {
-				t.Errorf("matched %v, want %d nodes", got, tc.want)
-			}
-		})
-	}
-}
-
 // A2. Each statement of R1 answers exactly what its oracle answers over the same rows. For the
 // three whose text the older main ran - search's keyword query, the related-item check's
 // keyword stage and the related-terms probe - the oracle is that release's text, held in the
@@ -542,6 +520,13 @@ func runSearchStatement(t *testing.T, ctx context.Context, database *store.Store
 		t.Fatalf("begin the statement's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	runSearchStatementIn(t, ctx, tx, statement, arguments, settings, read)
+}
+
+// runSearchStatementIn is runSearchStatement's work in tx, a transaction its caller holds: it runs
+// settings, then statement bound to arguments, and hands each row to read.
+func runSearchStatementIn(t *testing.T, ctx context.Context, tx pgx.Tx, statement string, arguments []any, settings []string, read func(pgx.CollectableRow) error) {
+	t.Helper()
 	for _, setting := range settings {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)

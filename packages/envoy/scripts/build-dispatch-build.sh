@@ -2,11 +2,13 @@
 # Builds one Dispatch build from a commit of this repository into a directory: the server, its web
 # app, its `dispatch` command, and the test data the two-build test (cmd/dispatch/twobuild_*_test.go,
 # `go test -tags twobuild`) reads from it. It builds from `git archive` of the commit, so it makes
-# no worktree, branch or checkout. The server and its web app take the steps the commit's image
-# build takes (packages/envoy/docker/Dockerfile): `bun install --frozen-lockfile --ignore-scripts`, the contracts'
-# Go codegen, `bun run build:web` (stamped with the commit, DISPATCH_BUILD=<sha>, so one commit
-# builds the same web app wherever it runs), and `go build` of ./cmd/dispatch with
-# `-X main.buildCommit`.
+# no worktree, branch or checkout. The install, the contracts' Go codegen (the Go files the server
+# compiles) and the web app take the steps the commit's image build takes
+# (packages/envoy/docker/Dockerfile): `bun install --frozen-lockfile --ignore-scripts`, `bun run
+# gen:go` and `bun --bun run build:web` (on Bun, as the image builds it, and stamped with the
+# commit, DISPATCH_BUILD=<sha>, so one commit builds the same web app wherever it runs). The server
+# is `go build -tags testhooks` of ./cmd/dispatch with `-X main.buildCommit`: the testhooks build,
+# which the image, a production build, is not.
 # The image does not build the `dispatch` command: the script builds the contracts bundle, then
 # runs the commit's own build-dispatch-cli.sh. `go build` runs with `GOTOOLCHAIN=auto` unless the
 # caller sets GOTOOLCHAIN, so a commit that needs another Go toolchain gets it.
@@ -44,7 +46,7 @@
 #
 # It builds in <dir>/src, the commit's archive, and removes that directory once it has copied the
 # parts out of it, so a cache of <dir> holds the build alone. <dir> then holds:
-#   envoy-dispatch                    the server, built with -X main.buildCommit=<sha>
+#   envoy-dispatch                    the server, built with -tags testhooks and -X main.buildCommit=<sha>
 #   web/                              the web app (packages/dispatch/web/dist), DISPATCH_WEB_DIST
 #   dispatch.js                       the `dispatch` command bundle, run as `bun dispatch.js`
 #   pmdoc/testdata/corpus/            the commit's document corpus
@@ -296,7 +298,10 @@ fi
 # packages/dispatch/web/vite.config.ts, which reads DISPATCH_BUILD before GITHUB_SHA and the
 # clock), so a build of one commit has the same bytes wherever it runs, and no build of an earlier
 # commit carries the stamp of the run that builds it, which this tree's own dashboard carries too.
-(cd -- "$src/packages/dispatch" && DISPATCH_BUILD="$sha" bun run build:web) || fail "the web build (bun run build:web) of $sha failed."
+# `--bun` runs it on Bun, as the image does, for a commit whose script does not say so: under the
+# host's Node, Vite writes other bytes, and Rollup's diagnostic report lists every network
+# interface of the host, which can take minutes while containers add and remove interfaces.
+(cd -- "$src/packages/dispatch" && DISPATCH_BUILD="$sha" bun --bun run build:web) || fail "the web build (bun --bun run build:web) of $sha failed."
 [[ -f "$src/packages/dispatch/web/dist/index.html" ]] || fail "the web build of $sha wrote no web/dist/index.html."
 cp -R -- "$src/packages/dispatch/web/dist" "$out/web"
 if [[ -z "$web_only" ]]; then
@@ -306,7 +311,7 @@ if [[ -z "$web_only" ]]; then
   bash "$cli_script" "$out" || fail "the dispatch command bundle of $sha failed to build."
 
   (cd -- "$src/packages/envoy" &&
-    GOTOOLCHAIN=${GOTOOLCHAIN:-auto} go build -ldflags "-X main.buildCommit=$sha" -o "$out/envoy-dispatch" ./cmd/dispatch) ||
+    GOTOOLCHAIN=${GOTOOLCHAIN:-auto} go build -tags testhooks -ldflags "-X main.buildCommit=$sha" -o "$out/envoy-dispatch" ./cmd/dispatch) ||
     fail "go build ./cmd/dispatch of $sha failed."
 
   readonly dispatch_dir=$src/packages/envoy/internal/dispatch

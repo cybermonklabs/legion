@@ -17,8 +17,8 @@
 //
 //	go run ./cmd/dispatch-route-adopt [-C <worktree>] [<revision>]
 //
-// It makes the merge itself: do not merge first. <revision> is what to merge: main as the remote
-// has it by default, which jj names main@origin and git origin/main. -C names the worktree to
+// It makes the merge itself: do not merge first. <revision> is what to merge: origin's main
+// branch by default. -C names the worktree to
 // adopt, which a branch made before the move needs, since that branch does not hold this command
 // until the merge brings it in: run it from a checkout of main (or of the branch that adds it)
 // with -C naming the branch's worktree.
@@ -106,7 +106,6 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-// run is the command, with its exit status.
 func run(args []string, stdout, stderr io.Writer) int {
 	working, err := os.Getwd()
 	if err != nil {
@@ -121,9 +120,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "split" {
 		return runSplit(repo, args[1:], stdout, stderr)
 	}
-	// The step runs before the merge, so the branch's own tree does not hold this command yet:
-	// it is run from a checkout that has it (main, once this has landed) with -C naming the
-	// branch's worktree.
 	into := ""
 	for len(args) > 0 {
 		switch {
@@ -137,7 +133,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		case !strings.HasPrefix(args[0], "-"):
 			into, args = args[0], args[1:]
 		default:
-			fmt.Fprintf(stderr, "dispatch-route-adopt: unknown argument %q: run it with none to merge main (origin/main; main@origin under jj), with `-C <worktree>` for another checkout, with one revision to merge that, or as `split -rev <commit> -out <dir>`\n", args[0])
+			fmt.Fprintf(stderr, "dispatch-route-adopt: unknown argument %q: run it with none to merge origin's main branch, with `-C <worktree>` for another checkout, with one revision to merge that, or as `split -rev <commit> -out <dir>`\n", args[0])
 			return 1
 		}
 	}
@@ -156,7 +152,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// runSplit writes the route files of the old layout at one commit into a directory.
 func runSplit(repo gitRepo, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("split", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -169,9 +164,6 @@ func runSplit(repo gitRepo, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "dispatch-route-adopt split: -rev and -out are both required, and nothing else")
 		return 1
 	}
-	// git show answers a full-length id this checkout does not hold as it answers a file the
-	// commit lacks, so the split would name whichever file it read first as missing. The commit
-	// is checked before anything is read.
 	held, err := repo.holdsCommit(*rev)
 	if err != nil {
 		fmt.Fprintln(stderr, "dispatch-route-adopt split:", err)
@@ -193,7 +185,6 @@ func runSplit(repo gitRepo, args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// writeFiles writes files into dir, in name order.
 func writeFiles(dir string, files map[string][]byte) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err

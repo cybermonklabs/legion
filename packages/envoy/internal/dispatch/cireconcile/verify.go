@@ -73,11 +73,11 @@ const (
 	// once the request is gone.
 	verifyForget = time.Hour
 
-	// verifyCaller is the caller kind of every call to GitHub the verify loop makes to answer its
+	// VerifyCaller is the caller kind of every call to GitHub the verify loop makes to answer its
 	// requests (githubrate.WithCaller), the verify requests' and the read requests' alike, which
 	// answer tags: the rate reading and the GitHub series on /metrics count them apart from the
 	// reconcile pass's own (githubreads.CIReconcile).
-	verifyCaller = "ci_verify"
+	VerifyCaller = "ci_verify"
 	// actionsSuiteQuiet is how long the verify loop still holds its answer after the newest change
 	// of a GitHub Actions check suite that has not completed and whose runs on the head all have
 	// (judgeSuites). It covers the moment between one job's end and GitHub's creation of the jobs
@@ -169,7 +169,7 @@ var errWriteNotLanded = errors.New("the CI store did not take a write of what Gi
 // runs in it is written but not answered; a GitHub Actions suite that has not completed holds the
 // answer only while one of its runs on the head has not, for actionsSuiteQuiet after its newest
 // change (the latest of its updated_at and its runs' completed_at) or while one of those times
-// does not parse, and while a read finds a run in it that the read before did not
+// is missing, and while a read finds a run in it that the read before did not
 // (judgeSuites). A held answer writes the request's revision as the record's hold
 // (cistore.Writer.MarkHeld), which the waiting listener reads to log no ERROR of a head GitHub
 // still runs. Only where a suite holds the answer, a fresh read of its own pull request may
@@ -302,7 +302,7 @@ func (r *Reconciler) forgetVerifyCurrentness(requests []contracts.CIVerifyReques
 // answer answers the verify requests (answerVerify) and then the read requests in turn (read),
 // until the pass's end or a limit on the App's budget.
 func (r *Reconciler) answer(ctx context.Context, writer Writer, requests []contracts.CIVerifyRequest, reads []contracts.CIReadRequest) {
-	ctx = githubrate.WithCaller(ctx, verifyCaller)
+	ctx = githubrate.WithCaller(ctx, VerifyCaller)
 	goOn := func() bool {
 		return ctx.Err() == nil && r.limited(ctx, githubapp.AppScope) == nil
 	}

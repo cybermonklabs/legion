@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/vcs"
 )
 
-// jjHistory is gitHistory in a jj workspace: main is a bookmark on U, and @ is an empty commit
-// on H, as a branch owner's workspace stands when it takes main forward.
 func jjHistory(t *testing.T, colocate bool) history {
 	t.Helper()
 	dir := t.TempDir()
@@ -46,14 +44,11 @@ func jjHistory(t *testing.T, colocate bool) history {
 	return history{dir: root, base: base, head: head, upstream: upstream}
 }
 
-// dirRenameHistory is a jj workspace whose target U renames old/ to new/ while the branch H adds
-// old/c.txt, as jjHistory stands. With content, both sides also edit line 2 of f.txt.
 func dirRenameHistory(t *testing.T, colocate, content bool) history {
 	t.Helper()
 	return dirRenameHistoryAdding(t, colocate, content, "c.txt", "c by the branch\n")
 }
 
-// dirRenameHistoryAdding is dirRenameHistory with the branch adding old/<name> holding added.
 func dirRenameHistoryAdding(t *testing.T, colocate, content bool, name, added string) history {
 	t.Helper()
 	dir := t.TempDir()
@@ -92,7 +87,6 @@ func dirRenameHistoryAdding(t *testing.T, colocate, content bool, name, added st
 	return history{dir: root, base: base, head: head, upstream: upstream}
 }
 
-// noCarryLeftovers fails the test where a ref or bookmark the carry names is left behind.
 func noCarryLeftovers(t *testing.T, dir string) {
 	t.Helper()
 	ctx := context.Background()
@@ -114,6 +108,43 @@ func parentsOf(t *testing.T, dir, revset string) string {
 	return testrepo.JJ(t, dir, "log", "--no-graph", "-r", revset, "-T", `parents.map(|c| c.commit_id()).join(" ")`)
 }
 
+func TestJJMissingOriginTargetSaysToFetch(t *testing.T) {
+	testrepo.RequireJJ(t)
+	testrepo.Isolate(t)
+	ctx := context.Background()
+	h := jjHistory(t, true)
+	origin := filepath.Join(t.TempDir(), "origin.git")
+	testrepo.Git(t, h.dir, "tag", "main", h.base)
+	testrepo.Git(t, h.dir, "update-ref", "refs/heads/release", h.upstream)
+	testrepo.Git(t, h.dir, "clone", "--quiet", "--bare", h.dir, origin)
+	testrepo.JJ(t, h.dir, "git", "remote", "add", "origin", origin)
+	if tag := testrepo.JJ(t, h.dir, "log", "--no-graph", "-r", `tags(exact:"main")`, "-T", "commit_id"); tag != h.base {
+		t.Fatalf("the same-name tag points to %q, want %s", tag, h.base)
+	}
+	co, err := vcs.Detect(ctx, h.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targets := []string{co.DefaultTarget(), `remote_bookmarks(exact:"release", exact:"origin")`}
+	for _, target := range targets {
+		_, _, err = co.Heads(ctx, target)
+		refusal := refusalOf(t, err, "unknown-target")
+		if want := "`jj -R " + vcs.ShellQuoted(co.Root()) + " git fetch`"; !strings.Contains(refusal.Next, want) {
+			t.Errorf("missing %s remedy %q does not tell the operator to run %s", target, refusal.Next, want)
+		}
+		if !strings.Contains(refusal.Reason, "names 0 commits") {
+			t.Errorf("missing %s refusal reports the wrong count: %s", target, refusal.Reason)
+		}
+	}
+	testrepo.JJ(t, h.dir, "git", "fetch")
+	for _, target := range targets {
+		head, upstream, err := co.Heads(ctx, target)
+		if err != nil || head != h.head || upstream != h.upstream {
+			t.Fatalf("after fetch, Heads(%s) = (%s, %s, %v), want (%s, %s, nil)", target, head, upstream, err, h.head, h.upstream)
+		}
+	}
+}
+
 func TestJJAdapter(t *testing.T) {
 	testrepo.RequireJJ(t)
 	testrepo.Isolate(t)
@@ -130,8 +161,8 @@ func TestJJAdapter(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if co.Root() != h.dir || co.DefaultTarget() != "main@origin" {
-					t.Fatalf("Root %s, DefaultTarget %s; want %s and main@origin", co.Root(), co.DefaultTarget(), h.dir)
+				if co.Root() != h.dir || co.DefaultTarget() != `remote_bookmarks(exact:"main", exact:"origin")` {
+					t.Fatalf("Root %s, DefaultTarget %s; want %s and origin's main branch", co.Root(), co.DefaultTarget(), h.dir)
 				}
 				if err := co.Refuse(ctx); err != nil {
 					t.Fatalf("Refuse on an empty working copy: %v", err)
@@ -233,9 +264,6 @@ func TestJJAdapter(t *testing.T) {
 				}
 			})
 
-			// git's merge-tree follows the target's rename of f.txt, whose line 2 it also edits,
-			// and conflicts at renamed.txt with the branch's edit of that line: jj holds the
-			// conflict, the branch's edit in it.
 			t.Run("WriteConflict holds a conflict git found through a rename, the branch's edit kept", func(t *testing.T) {
 				h := jjHistory(t, colocate)
 				testrepo.JJ(t, h.dir, "new", h.upstream)
@@ -267,10 +295,6 @@ func TestJJAdapter(t *testing.T) {
 				noCarryLeftovers(t, h.dir)
 			})
 
-			// The target renames old/ to new/ and the branch adds old/c.txt: git's merge-tree, with
-			// merge.directoryRenames=conflict, reports one stage, the branch's file at new/c.txt,
-			// which jj's merge of git's versions alone would take clean. jj holds it as a conflict,
-			// alone and beside a content conflict, exactly where git leaves one.
 			for _, content := range []bool{false, true} {
 				want := "new/c.txt"
 				if content {
@@ -299,9 +323,6 @@ func TestJJAdapter(t *testing.T) {
 				})
 			}
 
-			// The branch adds an empty old/.gitkeep under the directory the target renames: one
-			// stage at new/.gitkeep, an empty file. A forced base that were empty too would equal
-			// the branch's side and lose the file with no conflict.
 			t.Run("WriteConflict holds a one-stage empty file as a conflict", func(t *testing.T) {
 				h := dirRenameHistoryAdding(t, colocate, false, ".gitkeep", "")
 				co, _ := vcs.Detect(ctx, h.dir)
@@ -318,7 +339,6 @@ func TestJJAdapter(t *testing.T) {
 				noCarryLeftovers(t, h.dir)
 			})
 
-			// Three stages, one side empty: the branch empties f.txt and the target edits its line 2.
 			t.Run("WriteConflict holds a three-stage conflict with one empty side", func(t *testing.T) {
 				h := jjHistory(t, colocate)
 				testrepo.JJ(t, h.dir, "edit", h.head)

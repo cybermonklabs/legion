@@ -11,6 +11,12 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
+// Path answers the program a mise shim first on PATH runs: what mise names for it, or, where mise
+// names none, the next program of that name on PATH, the one the shim falls back to. A program
+// that is no link to mise is its own answer; a relative PATH entry, and a name that is no regular
+// file (a fifo with an execute bit here), are passed over for the next; and a name PATH does not
+// hold is an error naming it. Each shim here is a link named for its tool to a script named mise
+// that answers `mise which tool` as mise does and names nothing for any other tool.
 func TestPathNamesTheProgramBehindAMiseShim(t *testing.T) {
 	installs, shims, later := t.TempDir(), t.TempDir(), t.TempDir()
 	program := script(t, installs, "tool", "exit 0\n")

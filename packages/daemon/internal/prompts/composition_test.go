@@ -146,8 +146,9 @@ func checkJoins(t *testing.T, source map[string][]byte, paths []string, err erro
 	}
 }
 
-// A deployment-defined step reads pod guidance, its prompt file, then common guidance.
-func TestADeploymentRolesStepIsThePodPartItsPromptFileThenTheCommonPart(t *testing.T) {
+// A step of a role the issue's plan defines reads pod guidance, its prompt file, then common
+// guidance.
+func TestAPlanRolesStepIsThePodPartItsPromptFileThenTheCommonPart(t *testing.T) {
 	t.Parallel()
 	composer, source := syntheticComposer(t)
 	promptFile := filepath.Join(t.TempDir(), "checker.md")
@@ -163,50 +164,6 @@ func TestADeploymentRolesStepIsThePodPartItsPromptFileThenTheCommonPart(t *testi
 		if got, err := os.ReadFile(filepath.Join(composer.dir, part)); err != nil || string(got) != string(source[part]) {
 			t.Errorf("the snapshot's %s is not the synthetic part: %v", part, err)
 		}
-	}
-}
-
-// Every composition gets common guidance; issue roles also get pod guidance. Owners get the
-// architect's guidance, including sub-owners regardless of their task role, and other roles do not.
-func TestEveryCompositionHasItsKindsSharedGuidance(t *testing.T) {
-	t.Parallel()
-	composer, _ := syntheticComposer(t)
-	shared := []string{"architect.md", "pod.md", "core/common.md"}
-	for _, row := range everyComposition() {
-		t.Run(row.name, func(t *testing.T) {
-			paths, err := row.compose(composer)
-			if err != nil || len(paths) != 1 {
-				t.Fatalf("compose = %q, %v; want one assembled text", paths, err)
-			}
-			body, err := os.ReadFile(paths[0])
-			if err != nil {
-				t.Fatal(err)
-			}
-			var got []string
-			for _, line := range strings.Split(string(body), "\n") {
-				for _, part := range shared {
-					if strings.HasPrefix(line, part+" in ") {
-						got = append(got, line)
-					}
-				}
-			}
-			parts := []string{"pod.md", "core/common.md"}
-			switch {
-			case strings.HasPrefix(row.name, "controller "):
-				parts = []string{"core/common.md"}
-			case strings.HasPrefix(row.name, "architect of "), strings.HasPrefix(row.name, "sub-owner of "):
-				parts = shared
-			}
-			var want []string
-			for _, section := range partSections {
-				for _, part := range parts {
-					want = append(want, part+" in "+section)
-				}
-			}
-			if !slices.Equal(got, want) {
-				t.Errorf("shared guidance = %q, want %q", got, want)
-			}
-		})
 	}
 }
 

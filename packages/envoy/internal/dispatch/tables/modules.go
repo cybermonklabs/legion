@@ -22,9 +22,6 @@ const EnvoyTree = "packages/envoy"
 // PackageDir is this package's directory, from the repository's root.
 const PackageDir = dispatchDir + "/tables"
 
-// LintPackagesFile is the committed list of lint package patterns in PackageDir.
-const LintPackagesFile = "lint-packages.txt"
-
 // Set contains the Dispatch modules in note ID order and their path claims.
 type Set struct {
 	Modules []Module

@@ -25,6 +25,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/envoy/testgo"
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -34,15 +35,55 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+// rankFixtureSpan is the span of a command of rankRunLong, one that builds a fixture or fetches
+// history (a go build, a Dispatch build, a git fetch): a cold build or an unshallow fetch on a
+// loaded machine takes minutes. Every other command, `legion state` against a rank daemon among
+// them, runs under rankRun and ends at the default span.
+const rankFixtureSpan = testwait.Span(30 * time.Minute)
+
+// rankRun runs argv in dir and answers its trimmed output, failing t where it fails or has not
+// ended by the end of the default span (testwait.Context).
 func rankRun(t *testing.T, dir string, argv ...string) string {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), argv[0], argv[1:]...)
+	return rankRunWithin(t, nil, dir, argv)
+}
+
+// rankRunLong is rankRun at rankFixtureSpan.
+func rankRunLong(t *testing.T, dir string, argv ...string) string {
+	t.Helper()
+	return rankRunWithin(t, []testwait.Span{rankFixtureSpan}, dir, argv)
+}
+
+// rankRunWithin is rankRun under testwait.Context of spans, which begins as argv starts. A child
+// argv leaves holding the output, such as a build that a script the span killed had started, has
+// a second after argv exits or the span ends; then its pipe is closed and t fails.
+func rankRunWithin(t *testing.T, spans []testwait.Span, dir string, argv []string) string {
+	t.Helper()
+	cmd := exec.CommandContext(testwait.Context(t, spans...), argv[0], argv[1:]...)
+	cmd.WaitDelay = time.Second
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("%s: %v\n%s", strings.Join(argv, " "), err, out)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// rankGo runs go with args in dir, with env added to the test's own, at rankFixtureSpan as
+// rankRunLong runs a build, through testgo.Output, which streams go's standard error to the test's
+// as go writes it. A child go leaves holding the output has a second after go exits or the span
+// ends; then its pipe is closed and t fails.
+func rankGo(t *testing.T, dir string, env []string, args ...string) {
+	t.Helper()
+	cmd := exec.CommandContext(testwait.Context(t, rankFixtureSpan), "go", args...)
+	cmd.WaitDelay = time.Second
+	cmd.Dir = dir
+	if len(env) != 0 {
+		cmd.Env = append(os.Environ(), env...)
+	}
+	if _, err := testgo.Output(cmd); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func rankWriteFile(t *testing.T, name, body string) string {
@@ -75,7 +116,7 @@ func (p *deliveryRankProof) buildBaseAt(rev string) {
 			} else {
 				fetch = append(fetch, "origin")
 			}
-			rankRun(t, p.root, append(fetch, "refs/heads/main:"+main)...)
+			rankRunLong(t, p.root, append(fetch, "refs/heads/main:"+main)...)
 		}
 		rev = rankRun(t, p.root, "git", "merge-base", "HEAD", main)
 		const reader = "packages/envoy/internal/dispatch/deliveryrank"
@@ -101,8 +142,8 @@ func (p *deliveryRankProof) buildBaseAt(rev string) {
 		`git archive "$1" | tar -xf - -C "$2"`, "archive", rev, p.baseRoot)
 	p.base.legion = filepath.Join(work, "legion")
 	p.baseDispatch = filepath.Join(work, "dispatch")
-	rankRun(t, filepath.Join(p.baseRoot, "packages/daemon"), "go", "build", "-o", p.base.legion, "./cmd/legion")
-	rankRun(t, filepath.Join(p.baseRoot, "packages/envoy"), "go", "build", "-o", p.baseDispatch, "./cmd/dispatch")
+	rankGo(t, filepath.Join(p.baseRoot, "packages/daemon"), nil, "build", "-o", p.base.legion, "./cmd/legion")
+	rankGo(t, filepath.Join(p.baseRoot, "packages/envoy"), nil, "build", "-tags", "testhooks", "-o", p.baseDispatch, "./cmd/dispatch")
 	p.base.standin, p.base.seedRepo, p.base.seedSHA = rankStandinAndSeed(t, p.root, work)
 	p.base.contract = rankRun(t, p.baseRoot, "bash", "scripts/daemon-contract.sh")
 	p.note("archived %s and built its legion and Dispatch serially in %s", rev, time.Since(started).Round(time.Millisecond))
@@ -114,7 +155,7 @@ func (p *deliveryRankProof) buildBaseAt(rev string) {
 func rankStandinAndSeed(t *testing.T, root, work string) (standin, seedRepo, seedSHA string) {
 	t.Helper()
 	standin = filepath.Join(work, "omp-standin")
-	rankRun(t, filepath.Join(root, "packages/daemon"), "go", "build", "-o", standin, "./internal/runtime/tmux/testdata/omp-standin.go")
+	rankGo(t, filepath.Join(root, "packages/daemon"), nil, "build", "-o", standin, "./internal/runtime/tmux/testdata/omp-standin.go")
 	seedRepo = filepath.Join(work, "seed")
 	git := fixturegit.Isolated(t, work).With("GIT_ALLOW_PROTOCOL=file")
 	git.Run(work, fixturegit.InitWorkTree(seedRepo, "main")...)
@@ -207,11 +248,8 @@ github_apps:
   implement: {app_id: "1", token_command: %q}
   review: {app_id: "2", token_command: %q}
 `, r.cfg.Project, host, port, base, r.cfg.PostgresDSN, r.cfg.StateDir, r.cfg.OperatorTokenFile, r.cfg.DispatchURL, r.cfg.DispatchTokenFile, broker, r.cfg.EnvoyURL, p.broker, r.cfg.AdmissionCap, r.cfg.Project, wrapper, app("implement"), app("review")))
-	tmuxPath, err := hosttool.Path("tmux")
-	if err != nil {
-		t.Fatal(err)
-	}
-	env := archivedDaemonEnv(home, r.cfg.StateDir, tmuxOnlyDir(t, tmuxPath), build.legion, wrapper, proxy, ca)
+	tmuxLinkDir, tmuxPath := hosttool.LinkDir(t, "tmux")
+	env := archivedDaemonEnv(home, r.cfg.StateDir, tmuxLinkDir, build.legion, wrapper, proxy, ca)
 	if broker != "" {
 		env = sharedScratchBroker().withDaemonIdentity(env)
 	}
@@ -235,7 +273,7 @@ github_apps:
 	var once sync.Once
 	stop := func() {
 		once.Do(func() {
-			stopLegion(cmd, exited)
+			stopLegion(t, cmd, exited)
 			cleanup := exec.Command(tmuxPath, "-L", "legion-"+strings.ToLower(r.cfg.Project), "kill-server")
 			cleanup.Env = env
 			_ = cleanup.Run()
@@ -286,8 +324,13 @@ func archivedDatabase(r *rankProject) {
 	r.ownMigrations = true
 }
 
-func archivedDaemonEnv(home, stateDir, tmuxDir, legion, wrapper, proxy, ca string) []string {
-	path := strings.Join([]string{workerbin.LauncherDir(stateDir), tmuxDir, filepath.Dir(legion), os.Getenv("PATH")}, string(os.PathListSeparator))
+// archivedDaemonEnv is the environment an archived `legion` runs in under home: the configured
+// state's launcher directory first on PATH, then tmuxLinkDir (hosttool.LinkDir), the binary's
+// directory and the existing tool path, the OMP stand-in's wrapper, the held listen socket as fd 3,
+// a tmux server of home's own, every HTTPS request through the loopback GitHub's CONNECT proxy, and
+// the proxy's certificate authority trusted.
+func archivedDaemonEnv(home, stateDir, tmuxLinkDir, legion, wrapper, proxy, ca string) []string {
+	path := strings.Join([]string{workerbin.LauncherDir(stateDir), tmuxLinkDir, filepath.Dir(legion), os.Getenv("PATH")}, string(os.PathListSeparator))
 	return append(fixtureenv.Isolated(home), "PATH="+path, "LEGION_GH_PATH="+os.Getenv("LEGION_GH_PATH"), "LEGION_OMP_PATH="+wrapper,
 		"LEGION_LISTEN_FD=3", "TMUX_TMPDIR="+home, "TMUX=", "OMP_PROFILE=", "PI_PROFILE=",
 		"HTTPS_PROXY="+proxy, "HTTP_PROXY="+proxy, "ALL_PROXY=", "https_proxy="+proxy, "http_proxy=", "all_proxy=", "NO_PROXY=127.0.0.0/8,localhost,::1", "no_proxy=",
@@ -312,14 +355,16 @@ func archivedRefusesTheSharedBearer(t *testing.T, path string) bool {
 }
 
 // stopLegion ends a started `legion` with SIGTERM, as a deployment's restart does, kills it after
-// 25 s, and returns once it has exited (exited closes when its Wait returns).
-func stopLegion(cmd *exec.Cmd, exited <-chan struct{}) {
+// 25 s, and returns once it has exited (exited closes when its Wait returns), failing t where it
+// has not by the end of testwait.Receive's span after the kill.
+func stopLegion(t *testing.T, cmd *exec.Cmd, exited <-chan struct{}) {
+	t.Helper()
 	_ = cmd.Process.Signal(syscall.SIGTERM)
 	select {
 	case <-exited:
 	case <-time.After(25 * time.Second):
 		_ = cmd.Process.Kill()
-		<-exited
+		testwait.Receive(t, "the legion to exit after its kill", exited)
 	}
 }
 

@@ -280,7 +280,11 @@ UNKNOWN_CHECK 400
 WAIT_INPUT 400
 
 # Added on main after c8a44f97.
+ACCESS_ACCOUNT_REQUIRED 403 # INFRA-7414, only the service accounts DISPATCH_ACCESS_ACCOUNTS names read the access answers
+ACCESS_LIST_FULL 409 # INFRA-7414, owners and admins manage who sees a project
+ADMIN_REQUIRED 403 # INFRA-7414, only an administrator reads and changes the members
 ANSWERED_ASK_KEPT 409 # #4173, an answered ask's block stays in its document, and only a person's own write takes it out
+ANSWERS_CURSOR_STALE 409 # INFRA-3663, a session reads what changed in its answers since a cursor, and a cursor the log no longer holds is read whole again
 ANSWER_NOT_CURRENT 409 # INFRA-8121, a person marks the answer they agree with, and only the answer the ask holds now
 ANSWER_NOT_FOUND 409 # INFRA-8121, a person marks the answer they agree with, and only the answer the ask holds now
 APPROVE_ONLY_TOKEN 403 # #5239, an approve-only token calls only the routes the approve list names, and answers only an approval request
@@ -321,6 +325,7 @@ DEPLOY_COMMIT_UNKNOWN 400 # #5416, a deploy names a commit its repository holds
 DEPLOY_INPUT 400 # #5416, record a program's deployed build
 DEPLOY_NOT_NEWEST 409 # #5416, a deploy older than the program's current one is refused
 DOCUMENT_RETIRED 409 # #4173, a retired document takes no new text
+DOC_SOCKET_CREDENTIAL_REFUSED 401 # #5588, the document socket admits a sign-in or a broker-issued token and refuses every other credential
 FILES_UNREADABLE 503 # #4184, a CI run's token writes its project's results and nothing else
 FINDING_INPUT 400 # #4193, invalid input to POST /api/v1/issues/{key}/nodes/{id}/findings
 FIND_CROSSES_SPAN 400 # #6307, a doc-edit find that would lose a span's text or a link, or cut a bold or italic span on a space, is refused
@@ -334,10 +339,15 @@ INVALID_COMMENT 409 # #6102, dispatch follow and dispatch unfollow, and a sessio
 INVALID_POINTER 400 # #4193, a pointer tuple at a node its type rule does not admit
 INVALID_REPOSITORY 400 # #4457, each project has an optional default repository, and Dispatch writes no repository mapping
 INVALID_ROLE_HOLDER 400 # #4228, the Legion daemon publishes the session of each role of an issue
+LEGION_LABEL_NOT_PERMITTED 403 # #11612
 LEGION_NOT_CONFIGURED 404 # #2731, a project's Legion board from its daemon's recorded state
 LEGION_SETTING_INPUT 400 # #2731, the Legion daemon a project's state is read from
 LENS_INPUT 400 # #4193, invalid input to POST /api/v1/issues/{key}/lenses
 LENS_KIND_REQUIRED 400 # #4193, a lens invocation names a kind from the lens catalogue
+MACHINE_LOGIN_APPROVAL_IN_FLIGHT 409 # INFRA-7414, a removal from an access list waits for no approval the broker has not answered
+MEMBER_INPUT 400 # INFRA-7414, an administrator makes a member full or restricted
+MEMBER_NOT_FOUND 404 # INFRA-7414, an administrator makes a member full or restricted
+MEMBER_OWNS 409 # INFRA-7414, a restricted member owns no project and no group
 NEAR_COPY_CHECK_ID_INPUT 400 # #4103, record every answer of the near-copy gate
 NEAR_COPY_CHECK_NOT_FOUND 404 # #4103, record every answer of the near-copy gate
 NEEDS_INPUT 400 # #8958, invalid needs on an issue create or patch
@@ -347,6 +357,7 @@ NODE_NOT_PROPOSED 409 # #4193, only a proposed node may be settled
 NODE_STATE_NOT_WRITABLE 409 # #4193, a node state transition the route does not admit
 NOT_AN_ISSUE_MESSAGE 409 # #3512, the author of a comment or an issue message can correct or delete it
 OPENED_HIT_NOT_AT_RANK 409 # INFRA-5536, the command bar records the hit a person opens from a search
+OWNER_NOT_ALLOWED 400 # INFRA-7414, a project's owner is a full member who has signed in
 PARENT_STATUS_CONFLICT 409 # #4631, a parent and child would break the status rule
 PERSON_POD_TOKEN 403 # INFRA-9191, a person's pod's token acts for its person, and an answer, an approval, a decline or a hand-on of that person's ask is the person's own decision
 PLAN_INPUT 400 # #4488, each retro rates the plan its issue ran
@@ -355,6 +366,11 @@ POINTER_ALREADY_ASSERTED 409 # #4193, a second has_kind or retargeting a pre-mor
 POINTER_INPUT 400 # #4193, invalid input to POST /api/v1/issues/{key}/nodes/{id}/pointers
 POST_DELETED 409 # #3512, the author of a comment or an issue message can correct or delete it
 PRIORITY_CHANGED 409 # #4316, a priority write refuses one whose expected title or description is no longer stored
+PRIVATE_SWITCH_UNAVAILABLE 409 # INFRA-7414, no release before E6b makes a project private
+PROJECTS_REQUIRED 400 # INFRA-7414, a restricted member's agent token lists its projects
+PROJECT_ACCESS_INPUT 400 # INFRA-7414, owners and admins manage who sees a project
+PROJECT_OWNER_REQUIRED 403 # INFRA-7414, owners and admins manage who sees a project
+PROOF_STORE_UNAVAILABLE 503 # #6834, a broker token's proof that Dispatch's proof store could not record is refused 503 naming that store
 QUEUED_ON_BUS 404 # #4088, a message to a session the listener knows nothing about is queued
 READER_WORDS_FORBIDDEN 403 # a person reads their own recorded words alone
 READ_ONLY_TOKEN 403 # #4113, mint a read-only Dispatch token and serve it on the read list alone
@@ -362,6 +378,8 @@ REFERENCES_TIMEOUT 503 # #4554, an issue's reference closure walk runs under a 2
 REPLACE_FIELDS 400 # #4610, a doc-edit replace with no with, or a member it does not take, is refused
 REPOSITORY_NOT_THE_PROJECTS 403 # #4184, a CI run's token writes its project's results and nothing else
 RESTORE_NOT_AVAILABLE 409 # every document restore is refused while the restore is withheld
+RESTRICTED_MEMBER 403 # INFRA-7414, every route declares what a viewer who does not see a row reaches
+RESTRICTED_MEMBER_UNAVAILABLE 409 # INFRA-7414, no release before E6b makes a person a restricted member
 RESULTS_ONLY_TOKEN 403 # #4184, a CI run's token writes its project's results and nothing else
 RESULTS_SCOPE_REQUIRED 403 # #4184, a CI run's token writes its project's results and nothing else
 REWRITE_NO_MODEL 503 # a person's Rewrite needs the model group of Rewrite and Define
@@ -384,11 +402,14 @@ SPEC_FILES_REFUSED 409 # #4184, a CI run's token writes its project's results an
 SPEC_FORM 409 # #4179, refuse an approval request that breaks the form of The Spec
 STATE_NOT_PERMITTED 403 # #4193, a state transition restricted to a person or the node's own author
 STATUS_CHANGE_INPUT 400 # #4631, an invalid status-change request
+STATUS_WRITE_NOT_PERMITTED 403 # #11612
 STEP_INPUT 400 # #4400, record each phase of an issue as a step
 STEP_OTHER_ISSUE 409 # #4400, record each phase of an issue as a step
 STEP_WRITER 403 # #4400, record each phase of an issue as a step
 SUPERTAG_NOT_HELD 409 # #4193, a node of a type the store holds no supertag row of
 TEST_MODEL_REFUSED 400 # a request names a test model only on a server with its test hooks
+TOKEN_EXPIRED 401 # #6834, a personal token is refused from its expires_at on
+TOKEN_PROJECTS_INPUT 400 # INFRA-7414, a personal agent token lists the projects it reads
 VERSION_NOT_FOUND 404 # #4179, refuse an approval request that breaks the form of The Spec
 VISIBILITY_NOT_ADMITTED 400 # #4193, author-only visibility on a kind that does not admit it
 VISIBILITY_WIDER_THAN_PARENT 400 # #4193, a wider-visibility node under or on an author-only parent
@@ -402,6 +423,4 @@ WORKFLOW_UNREADABLE 503 # #4184, a CI run's token writes its project's results a
 # REPO_PROJECT_IN_USE 409 # #3730, a mapping issues name as their repository is moved and deleted like any other
 
 # Added on main after c8a44f97 and no longer answered, since a merge on main dropped the refusal.
-# DOCUMENT_WRITER_NOT_ARCHITECT 403 # #4725's refusal is gone: any credential that may write a project writes the spec and Verification document, the children and the parent of an issue Legion runs
-# LEGION_STATUS_SCOPE_REQUIRED 403 # #4601's refusal is gone: any credential that may write a project writes a Legion issue's status, its legion label and its parent
 # ARTIFACT_NOT_DELETABLE 409 # #6573's refusal is gone: both delete routes remove only an untouched document of an open issue again, and refuse any other ARTIFACT_NOT_UNTOUCHED or ARTIFACT_PROJECT_DOCUMENT

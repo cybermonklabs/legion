@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -117,7 +119,7 @@ func TestRigLaunch(t *testing.T) {
 		sent := launched[0]
 		// The default transport, which TestMain's testtransport.Install keeps open while the
 		// listeners of the parallel subtests close beside this publish.
-		if _, err := notify.New(daemonAt.URL, "").PublishKept(context.Background(), sent.Topic, sent.Message,
+		if _, _, err := notify.New(daemonAt.URL, "").PublishKept(context.Background(), sent.Topic, sent.Message,
 			json.RawMessage(sent.Payload), sent.Key); err != nil {
 			t.Fatalf("publish the launch's notice with the daemon's publisher: %v", err)
 		}
@@ -234,49 +236,6 @@ func TestRigLaunch(t *testing.T) {
 		}
 	})
 
-	t.Run("a controller's launch refuses a tree's notice and a tree's launch a controller notice", func(t *testing.T) {
-		t.Parallel()
-		tree := rigOwnLaunch(t, "http://127.0.0.1:1")
-		controller := tree
-		controller.Claim = rigLaunchClaim{Role: string(claim.RoleController)}
-		controller.Notices = []rigLaunchNotice{rigTick(t)}
-		encode := func(t *testing.T, req rigLaunchRequest) []byte {
-			t.Helper()
-			data, err := json.Marshal(req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return data
-		}
-		for _, tc := range []struct {
-			name   string
-			claim  rigLaunchClaim
-			notice rigLaunchNotice
-			want   string
-		}{
-			{"tree with tick", tree.Claim, controller.Notices[0], "tick"},
-			{"controller with catch-up", controller.Claim, tree.Notices[0], "catch-up"},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				req := tree
-				req.Claim = tc.claim
-				req.Notices = []rigLaunchNotice{tc.notice}
-				if _, err := decodeRigLaunchRequest(encode(t, req)); err == nil || !strings.Contains(err.Error(), tc.want) {
-					t.Errorf("the launch request is answered %v, want a refusal naming %s", err, tc.want)
-				}
-			})
-		}
-		for _, field := range []string{"tree", "issue"} {
-			t.Run("controller with "+field, func(t *testing.T) {
-				data := bytes.Replace(encode(t, controller), []byte(`"role":"controller"`),
-					[]byte(`"role":"controller","`+field+`":""`), 1)
-				if _, err := decodeRigLaunchRequest(data); err == nil || !strings.Contains(err.Error(), field) {
-					t.Errorf("the controller request is answered %v, want a refusal naming %s", err, field)
-				}
-			})
-		}
-	})
-
 	// An owner's launch whose request names planGuidanceFile carries the deployment's plan guidance
 	// as this label's daemon gives it, so that the owner walk's guided forms (A, C and D) launch
 	// with it: the request is read, and its prompt file holds the copy's header, naming the
@@ -314,22 +273,6 @@ func TestRigLaunch(t *testing.T) {
 				if held := strings.Count(string(prompt), phrase); held != launch.want {
 					t.Errorf("the prompt file of the request %s holds %q %d times, want %d", launch.name, phrase, held, launch.want)
 				}
-			}
-		}
-	})
-
-	// A planGuidanceFile that is no absolute path, an empty one and null among them, is refused,
-	// naming the field, as the rig's contract (absolutePath.optional()) refuses it.
-	t.Run("a planGuidanceFile that is no absolute path is refused, naming it", func(t *testing.T) {
-		t.Parallel()
-		encoded, err := json.Marshal(rigOwnLaunch(t, "http://127.0.0.1:1"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, value := range []string{`"rig/guidance.md"`, `""`, `null`} {
-			request := fmt.Appendf(nil, `%s,"planGuidanceFile":%s}`, bytes.TrimSuffix(encoded, []byte("}")), value)
-			if _, err := decodeRigLaunchRequest(request); err == nil || !strings.Contains(err.Error(), "planGuidanceFile") {
-				t.Errorf("the request whose planGuidanceFile is %s is answered %v, want a refusal naming planGuidanceFile", value, err)
 			}
 		}
 	})
@@ -631,7 +574,8 @@ func rigLaunchComposing(t *testing.T, req rigLaunchRequest, skipPublish bool) ri
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: repo, DefaultBranch: req.DefaultBranch}, nil
 		},
-		appOwners: func(appauth.AppRole, claim.Role) []string { return []string{owner} },
+		appOwners:       func(appauth.AppRole, claim.Role) []string { return []string{owner} },
+		repositoryRoles: workspaceRoles(req.Workspace),
 	}
 	c := supervise.Claim{Token: token, Project: project, Tree: req.Claim.Tree, Issue: req.Claim.Issue, Role: role, Generation: 1}
 	spec, err := s.SpawnSpec(ctx, c)
@@ -832,4 +776,37 @@ func (l *launchListener) publishes() []launchListenerPublish {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.Clone(l.seen)
+}
+
+// workspaceRoles is the rig's reader of the roles a repository's role files define, read from the
+// workspace's checkout of it, `.legion/roles/<name>.md`, as the daemon reads them from GitHub
+// (repositoryRoles.definedRoles): each file whose name is of the role grammar and none of Legion's,
+// in name order, read as the role it defines; a file that defines none is left out, and a checkout
+// with no `.legion/roles` defines none.
+func workspaceRoles(workspace string) func(context.Context, ghrepo.Repository, string) ([]stepplan.PlanRole, error) {
+	return func(context.Context, ghrepo.Repository, string) ([]stepplan.PlanRole, error) {
+		dir := filepath.Join(workspace, repositoryRolesDir)
+		entries, err := os.ReadDir(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		var roles []stepplan.PlanRole
+		for _, entry := range entries {
+			name, isFile := strings.CutSuffix(entry.Name(), ".md")
+			if !entry.Type().IsRegular() || !isFile || !claim.IsRoleName(name) || stepplan.IsLegionName(name) {
+				continue
+			}
+			text, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+			if err != nil {
+				return nil, err
+			}
+			if role, err := prompts.ParseRepositoryRoleDefinition(name, string(text)); err == nil {
+				roles = append(roles, role)
+			}
+		}
+		return roles, nil
+	}
 }

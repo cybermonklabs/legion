@@ -1,9 +1,8 @@
 // Package testdb gives a test a Postgres database of its own on the devbox and CI Postgres that
-// LEGION_TEST_PG_DSN names, dropped when the test ends, so no test sees another's rows; ways to
-// reach it across a network's delay (Delayed) or through a proxy that holds or cuts a commit's
-// reply (CommitFaults); and a pool whose transactions are cancelled between two statements
-// (CancelAfterScan). Without that Postgres there is nothing to run against: a test is skipped,
-// and on GitHub Actions, whose targets start the server, failed (ServerDSN).
+// LEGION_TEST_PG_DSN names, dropped when the test ends, so no test sees another's rows; a proxy
+// that holds or cuts a commit's reply (CommitFaults); and a pool whose transactions are cancelled
+// between two statements (CancelAfterScan). Without that Postgres there is nothing to run against:
+// a test is skipped, and on GitHub Actions, whose targets start the server, failed (ServerDSN).
 // TableRows and ChangedTables (rows.go) read every table of a database's current schema whole, so
 // a test can say which tables a write changed, a row changed in place among them, or that it
 // changed none.
@@ -18,7 +17,7 @@
 // back would be a cycle. Keeping the schema-free half apart is what lets internal/store's own
 // tests take the same fixture every other package's tests take.
 //
-// DatabaseURL, Delayed, CommitFaults and PoolBounded are the rewrites of LEGION_TEST_PG_DSN a test
+// DatabaseURL, CommitFaults, Outage and PoolBounded are the rewrites of LEGION_TEST_PG_DSN a test
 // binary of this module makes, each through rewriteDSN; DatabaseURL's comment says which callers
 // make them and what the check refuses.
 package testdb
@@ -52,12 +51,12 @@ import (
 // the same thing (internal/daemon's state fixtures). It names the PostgreSQL 18 image with
 // pgvector and pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
 // The daemon's CI services use the same image, and its extensions are available to the migrations
-// that run in a scratch Dispatch (docs/testing.md, "The server LEGION_TEST_PG_DSN names").
+// that run in a scratch Dispatch (docs/testing/the-server-legion_test_pg_dsn-names.md, "The server LEGION_TEST_PG_DSN names").
 const SkipMessage = "LEGION_TEST_PG_DSN is unset, so there is no Postgres to run the test against. Use an isolated database, never the sessions database that OMP_SESSION_SQL_DSN_FILE names.\n" +
 	"In a Legion pod with legion-testpg on PATH, start the pod's own server and set the variable:\n" +
 	"  export LEGION_TESTPG_DIR=$XDG_DATA_HOME/testpg LEGION_TEST_PG_DSN='postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable' && legion-testpg ensure\n" +
 	"Elsewhere, start one and set the variable:\n" +
-	"  docker run -d --name legion-pg --cpus 2 --memory 2g -e POSTGRES_USER=legion -e POSTGRES_PASSWORD=legion -e POSTGRES_DB=legion -p 127.0.0.1::5432 ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6 -c pg_textsearch.compress_segments=off\n" +
+	"  docker run -d --name legion-pg --cpus 2 --memory 2g --shm-size 1g -e POSTGRES_USER=legion -e POSTGRES_PASSWORD=legion -e POSTGRES_DB=legion -p 127.0.0.1::5432 ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6 -c pg_textsearch.compress_segments=off\n" +
 	"  port=$(docker port legion-pg 5432/tcp | head -1 | sed 's/.*://')\n" +
 	"  LEGION_TEST_PG_DSN=postgres://legion:legion@127.0.0.1:$port/legion go test ./..."
 
@@ -157,7 +156,7 @@ func create(dsn, prefix string) (string, func(context.Context) error, error) {
 
 // WithoutJIT is the statement that turns JIT off for every session that connects to the database
 // name from then on. The daemon's database is the one its operator names: a Kubernetes
-// deployment's session store is Cloud SQL (docs/kubernetes.md, session_store: cloudsql-iam), which
+// deployment's session store is Cloud SQL (docs/kubernetes/what-cloudsql-iam-puts-in-a-pod.md, session_store: cloudsql-iam), which
 // lists LLVM JIT compilation among the features it does not support
 // (https://cloud.google.com/sql/docs/postgres/features, "Unsupported features"), and a box's is
 // whatever postgres_dsn names, whose jit a test cannot know. CI's Postgres image runs with jit =
@@ -165,10 +164,22 @@ func create(dsn, prefix string) (string, func(context.Context) error, error) {
 // test's time would hold compilation that a Cloud SQL store never pays. The setting is the
 // database's, so it reaches every pool and process a test opens there, and it goes with the
 // database: no setting of the server changes. A clone does not copy its template's settings, so
-// every database here takes it when it is made (create and Template; docs/testing.md,
+// every database here takes it when it is made (create and Template; docs/testing/a-database-a-go-test-creates.md,
 // "A database a Go test creates").
 func WithoutJIT(name string) string {
 	return "alter database " + name + " set jit = off"
+}
+
+// GenericPlans is the statement that has every session that connects to the database name from
+// then on plan each statement it prepares once, generically (plan_cache_mode =
+// force_generic_plan), where PostgreSQL's default plans each of a session's first five runs of a
+// prepared statement for its values. A daemon's pool keeps its connections for hours and so plans
+// each statement a handful of times in all, but each clone a test takes is reached through new
+// connections. The record's read of an issue (record's issueColumns) takes 2 to 6 ms to plan and
+// under 2 ms to run, so with the default most of a test's database time would go to planning.
+// Template.Clone runs it on each clone, beside WithoutJIT.
+func GenericPlans(name string) string {
+	return "alter database " + name + " set plan_cache_mode = force_generic_plan"
 }
 
 // insufficientPrivilege is PostgreSQL's 42501, which a forced drop answers when a session of the
@@ -294,7 +305,7 @@ func RandomName(prefix string) (string, error) {
 // readers that are no pool, and PoolBounded puts the pool keys back for a pool. Every database a
 // test binary of this module names from LEGION_TEST_PG_DSN is named here — create above and
 // Template — so one place reads each rewrite back, and no caller checks
-// itself. The proxy URLs of Delayed and CommitFaults and PoolBounded's pool URL are the other
+// itself. The proxy URLs of CommitFaults and Outage and PoolBounded's pool URL are the other
 // rewrites of a DSN this package makes, and they take the same check (rewriteDSN below). dsn is
 // what LEGION_TEST_PG_DSN holds, which every caller read from that variable, and a refusal names
 // it.
@@ -393,8 +404,8 @@ func PoolBounded(server, dsn string) (string, error) {
 }
 
 // rewrite is what a caller of rewriteDSN changes about the DSN it was given: the database the
-// rewrite must name (DatabaseURL), the address it must send the connection to (Delayed,
-// CommitFaults, Outage), the pool keys of its query, and whether TLS is off. With pools set, the
+// rewrite must name (DatabaseURL), the address it must send the connection to (CommitFaults,
+// Outage), the pool keys of its query, and whether TLS is off. With pools set, the
 // poolRead: none for DatabaseURL, the server's own or pool_max_conns=testpool.PoolConns for
 // PoolBounded.
 // With plain set, it appends sslmode=disable, which pgx reads over an sslmode the query already
@@ -452,7 +463,7 @@ type reading struct {
 // the connect timeout, the TLS each attempt makes (sslmode and the files and checks it names), the
 // attempts it falls back to, and the authentication and protocol options. The server name a TLS
 // attempt verifies, and the host and port of each fallback, follow the host, which reading compares
-// on its own and Delayed moves.
+// on its own and the proxies move.
 type settings struct {
 	connectTimeout           time.Duration
 	tls                      tlsReading

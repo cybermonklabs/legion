@@ -217,12 +217,13 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	// (volumeTrimReports, daemon.Run). It hangs off the plan by pointer, so the plan's own copy
 	// carries the one holder the factory closed over, as plan.repositories does.
 	p.volumeReports = &volumeTrimReports{}
-	// The holder the runtime's launches read the update round over a pod through, and tell what a
-	// launch's own replacement of an issue pod took through, made here and filled once the
-	// supervision is open: openSupervision builds the runtime before the supervision exists
-	// (launchRounds, daemon.run). The runtime takes it in its Options, so the factory carries it as
-	// it carries every other option; the plan holds it by pointer, as it holds the two holders
-	// above.
+	// The holder the runtime's launches read the update round over a pod through, tell what a
+	// launch's own replacement of an issue pod took through, read whether a stop of a project's
+	// pause covers a pod through, and record a keep of such a pod through, made here and filled
+	// once the supervision is open: openSupervision builds the runtime before the supervision
+	// exists (launchRounds, daemon.run). The runtime takes it in its Options, so the factory
+	// carries it as it carries every other option; the plan holds it by pointer, as it holds the
+	// two holders above.
 	p.launchRounds = &launchRounds{}
 	// The holder the runtime's repository cache sweep reads the project's pause through, made
 	// here and filled once the pause is built with the workflow (pauseFlag, daemon.run), held by
@@ -232,6 +233,8 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	opts.RoundPodEnds = p.launchRounds.ends
 	opts.LaunchTakes = p.launchRounds.takes
 	opts.LaunchTook = p.launchRounds.took
+	opts.PauseStopCovers = p.launchRounds.stopCovers
+	opts.PauseStopKept = p.launchRounds.kept
 	opts.LaunchMarkRefused = p.launchMarks.refused
 	opts.Paused = p.pauseFlag.paused
 	// A test's own edit of them (overrides.editSandboxOptions), none in production.
@@ -426,6 +429,10 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 	if err != nil {
 		return sandbox.Options{}, err
 	}
+	sandboxed, err := sandboxConfig(k.Sandbox)
+	if err != nil {
+		return sandbox.Options{}, err
+	}
 	// The trimmer's settings reach an accepted issue-pod launcher on the answer to its hello
 	// (sandbox Runtime.LauncherResolver). Nil is what the launcher reads as "no settings", on
 	// which its trimmer reads and deletes nothing, so a deployment that turned
@@ -439,9 +446,9 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		}
 	}
 	opts := sandbox.Options{
-		Namespace: k.Namespace, Project: project, Image: k.Image, StorageClass: k.StorageClass, IssueVolume: issueVolume,
+		Namespace: k.Namespace, Project: project, DispatchProject: cfg.Project, Image: k.Image, StorageClass: k.StorageClass, IssueVolume: issueVolume,
 		Scheduling: sandbox.Scheduling{NodeSelector: k.Scheduling.NodeSelector, Tolerations: tolerations, PriorityClass: k.Scheduling.PriorityClass},
-		Sandbox:    sandboxConfig(k.Sandbox),
+		Sandbox:    sandboxed,
 		Resources:  sandbox.PodResources{Issue: issue, Controller: controller},
 		DaemonURL:  cfg.DaemonURL, EnvoyURL: cfg.EnvoyURL, DispatchURL: cfg.DispatchURL,
 		Dispatch: credential,
@@ -459,6 +466,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		LaunchSecrets:           launchSecretNames(cfg, lookup),
 		ProvidersSecrets:        providersSecrets(cfg, lookup),
 		SessionStore:            k.SessionStore,
+		CaptureSessionEvidence:  k.CaptureSessionEvidence,
 		Setup:                   k.Setup,
 		TestPostgres:            k.TestPostgres,
 		TestPostgresDisk:        testPostgresDisk,
@@ -487,6 +495,13 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		VolumeTrim:             volumeTrim,
 		Log:                    log,
 	}
+	opts.RetireProjectRulesConfigMap, _ = lookup("LEGION_RETIRE_PROJECT_RULES_CONFIGMAP")
+	if value, ok := lookup("LEGION_RETIRE_PROJECT_RULES_APPLY"); ok {
+		opts.RetireProjectRulesApply, err = strconv.ParseBool(value)
+		if err != nil {
+			return sandbox.Options{}, errors.New("LEGION_RETIRE_PROJECT_RULES_APPLY must be a boolean")
+		}
+	}
 	opts.ExperimentVariants = experiment.DeclaredVariants(cfg.ExperimentsDeclared())
 	return opts, nil
 }
@@ -494,19 +509,18 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 // sandboxContracts is what the Sandbox runtime reads a pod's record of its maker against:
 //   - this daemon's contract, which each pod it makes records;
 //   - the floor and first floor of internal/api's version.go;
-//   - the number of the entry from which a pod's shim adopts a task's own branch
-//     (api.DaemonAPITaskBranchAdoption);
 //   - the entry from which a pod's shim and launcher leave a workspace read's merged heads out
 //     (api.DaemonAPIWorkspaceMergedHeads);
-//   - the task-branch entry as the known-support threshold for --resume-in-cwd: its worker image
-//     already pins an Oh My Pi that takes the flag, and the probe requires that image's plugin contract;
-//   - the capability whose role-init prepares the recorded review commits of a review role a
-//     deployment defines (api.DaemonAPIReviewRoles);
+//   - the task-branch-adoption entry (api.DaemonAPITaskBranchAdoption) as the known-support
+//     threshold for --resume-in-cwd: its worker image already pins an Oh My Pi that takes the
+//     flag, and the probe requires that image's plugin contract;
+//   - the capability whose role-init prepares the recorded commits of a review role the plan defines
+//     (api.DaemonAPIReviewRoles);
 //   - the window of contracts whose issue pods were made with gh directories for their task's
 //     owners alone (api.DaemonAPINarrowedGitHub up to api.DaemonAPIInstallationWideGitHub).
 func sandboxContracts() sandbox.Contracts {
 	return sandbox.Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor,
-		TaskBranch: api.DaemonAPITaskBranchAdoption(), MergedHeads: api.DaemonAPIWorkspaceMergedHeads(),
+		MergedHeads: api.DaemonAPIWorkspaceMergedHeads(),
 		ResumeInCWD: api.DaemonAPITaskBranchAdoption(), ReviewRoles: api.DaemonAPIReviewRoles(),
 		GitHubNarrowed: api.DaemonAPINarrowedGitHub(), GitHubInstallationWide: api.DaemonAPIInstallationWideGitHub()}
 }
@@ -525,8 +539,9 @@ func launcherMemoryGuard(g config.MemoryGuardPodConfig) *shimwire.LauncherMemory
 
 // sandboxConfig is runtime.kubernetes.sandbox as the runtime takes it: the settled block, member
 // for member, the microVM storage class already defaulted to runtime.kubernetes.storage_class and
-// the runtime class and guest memory to the loader's defaults.
-func sandboxConfig(c config.SandboxConfig) sandbox.SandboxConfig {
+// the runtime class and guest memory to the loader's defaults, and the virtual block's disk size as
+// a quantity.
+func sandboxConfig(c config.SandboxConfig) (sandbox.SandboxConfig, error) {
 	settled := sandbox.SandboxConfig{Type: sandbox.SandboxType(c.Type), CanaryIssues: c.CanaryIssues}
 	if m := c.MicroVM; m != nil {
 		settled.MicroVM = &sandbox.MicroVM{
@@ -537,7 +552,15 @@ func sandboxConfig(c config.SandboxConfig) sandbox.SandboxConfig {
 			settled.MicroVM.Metadata = &sandbox.MetadataEndpoint{WorkloadPool: endpoint.WorkloadPool, IdentityProvider: endpoint.IdentityProvider}
 		}
 	}
-	return settled
+	if v := c.Virtual; v != nil {
+		size, err := resource.ParseQuantity(v.DiskSize)
+		if err != nil {
+			return sandbox.SandboxConfig{}, fmt.Errorf("runtime.kubernetes.sandbox.virtual.disk_size: %w", err)
+		}
+		settled.Virtual = &sandbox.Virtual{Issues: v.Issues, Repositories: v.Repositories, DiskSize: size,
+			LazyListing: v.Listing == config.VirtualListingLazy, GitCache: v.GitCache}
+	}
+	return settled, nil
 }
 
 // repositoryCache is runtime.kubernetes.repository_cache as the runtime takes it: the volume as a
@@ -697,10 +720,14 @@ func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Re
 	installed *appauth.Installed, left *appauth.LeftOut, githubAPI string, kills *memoryGuardKills,
 	reports *volumeTrimReports, leakCheckBuilt func(sandbox.LeakCheckReader)) runtimeFactory {
 	return func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
-		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
+		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository,
+		held func() bool) (runtime.Runtime, error) {
 		opts.Conns, opts.StreamURL, opts.Store, opts.CacheRepositories, opts.RepositoryRenames = listener, address, st, cached, renames
+		// The project release's mark, which the runtime reads at every act that would make a pod
+		// of the project, so no path that skips the launch check makes one while it holds.
+		opts.ProjectReleaseHolds = held
 		// The boot's one reader of a role's App, which the credential and each walk's memo of
-		// bundles read alike: the deployment's roles, and a role of an issue's plan from the store.
+		// bundles read alike: Legion's roles, and a role of an issue's plan from the store.
 		opts.RoleApps = roleApps
 		// Each role's start in a pod whose Sandbox owns the issue's kept volume records that pod
 		// with its volume, which the issue's update round reads, and no role starts there until

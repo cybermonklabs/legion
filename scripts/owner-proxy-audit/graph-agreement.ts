@@ -1,10 +1,4 @@
 #!/usr/bin/env bun
-// Shadow agreement of the graph_items kind, measured against what later happened to each record.
-// `backtest` judges past outcomes of a clone of the graph repository with the kind's tool-less
-// judge, on packets holding only evidence dated at or before each outcome's cut; `outcome` scores
-// the kind's shadow verdicts against the outcome that showed within 7 days. The verdicts are read
-// from the state directory of the judge runs (`--state <dir>`, its `entries.jsonl`), which stands
-// in for the proxy's daily record.
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -67,7 +61,6 @@ export interface AgreementDeps {
   dispatchGet: DispatchGet;
   dispatchRead: DispatchReadAt;
   gh: GhGet;
-  /** One case's judge, in the case's own `home`, which holds `dir`, its packet. */
   judge: (call: CaseJudgeCall) => Promise<JudgeAnswer>;
   now: () => Date;
   out: (line: string) => void;
@@ -79,7 +72,6 @@ const USAGE = `usage:
 
 const PERCENT = `${Math.round(DEFAULT_CONFIDENCE * 100)}%`;
 
-/** The values of `names` in `argv`, or null when one is missing or a time does not parse. */
 function options<const N extends string>(
   argv: string[],
   names: readonly N[],
@@ -99,18 +91,15 @@ function lowerText(score: ClassScore): string {
   return score.lower === null ? "n/a" : score.lower.toFixed(3);
 }
 
-/** Why a case was not judged: an unreadable packet, or evidence it cannot hold to the cut. */
 type Skip = "unreadable" | "refused";
 
-export interface CaseResult {
+interface CaseResult {
   event: OutcomeEvent;
   dir: string;
-  /** Why the case was not judged, or the judge's answer. */
   outcome: { skipped: Skip; why: string } | { answer: JudgeAnswer };
 }
 
-/** How many cases were not judged, of each kind. */
-export function skippedCounts(results: readonly CaseResult[]): Record<Skip, number> {
+function skippedCounts(results: readonly CaseResult[]): Record<Skip, number> {
   const counts = { unreadable: 0, refused: 0 };
   for (const { outcome } of results) if ("skipped" in outcome) counts[outcome.skipped] += 1;
   return counts;
@@ -151,7 +140,6 @@ async function backtest(argv: string[], deps: AgreementDeps): Promise<number> {
   );
   const perClass = Number(flag(argv, "--per-class") ?? "50");
   const seed = Number(o?.seed);
-  // The live config's `always_ask`, one kind of change per flag.
   const alwaysAsk = argv.flatMap((arg, i) => (arg === "--always-ask" ? [argv[i + 1] ?? ""] : []));
   if (
     o === null ||
@@ -202,7 +190,6 @@ async function backtest(argv: string[], deps: AgreementDeps): Promise<number> {
   const versionsOf = new Map<string, RecordVersion[]>();
   const events: OutcomeEvent[] = [];
   const undated: UndatedOutcome[] = [];
-  /** Each record whose history or a source it cites could not be read, with why. */
   const unreadableRecords: string[] = [];
   const [since, until] = [Date.parse(o.since), Date.parse(o.until)];
   for (const path of paths) {
@@ -210,8 +197,6 @@ async function backtest(argv: string[], deps: AgreementDeps): Promise<number> {
       const versions = await history(path, EPOCH, o.until);
       const found = await outcomeEvents(path, versions, who, facts);
       versionsOf.set(path, versions);
-      // An outcome counts in the window when its cut does; one with no date has no cut, so the
-      // version that shows it stands in for one.
       undated.push(
         ...found.undated.filter((u) => Date.parse(u.at) >= since && Date.parse(u.at) <= until)
       );
@@ -238,7 +223,6 @@ async function backtest(argv: string[], deps: AgreementDeps): Promise<number> {
     const rows = Array.isArray(body) ? body : field(body, "projects");
     if (!Array.isArray(rows)) throw new Unreadable("/api/v1/projects answered no project list");
     projects = new Set(rows.map((row) => stringField(row, "key")).filter((key) => key !== ""));
-    // The owner proxy's map: each repository's first project by its `default_repo`.
     for (const row of rows) {
       const repo = stringField(row, "default_repo").toLowerCase();
       if (repo !== "" && !repoProjects.has(repo)) repoProjects.set(repo, stringField(row, "key"));
@@ -262,13 +246,9 @@ async function backtest(argv: string[], deps: AgreementDeps): Promise<number> {
   };
 
   const results: CaseResult[] = [];
-  /** The dating control's cases whose packet holds later evidence. */
   let named = 0;
   for (const event of cases) {
     const versions = versionsOf.get(event.path) ?? [];
-    // Each case's judge has a home of its own, and the packet is made in it, as the live judge's are:
-    // omp's walk up from the packet for a project's SYSTEM.md, RULES.md and .omp/AGENTS.md then
-    // stops at that home's .omp, never at an operator's ~/.omp above --work.
     const judgeDir = await mkdtemp(join(work, "judges", "judge-"));
     const packet = await buildPacket(event, versions, packetDeps, {
       root: packetsRootOf(judgeDir),
@@ -287,8 +267,6 @@ async function backtest(argv: string[], deps: AgreementDeps): Promise<number> {
     }
     const dating = await packetViolations(packet.dir, event.cut);
     if (noCut) {
-      // Built without the cut, every Dispatch read is made as of no time, so a read of no time
-      // would name each case whatever the threads hold: the control names only later content.
       if (dating.later.length > 0) named += 1;
       for (const item of dating.later) {
         deps.out(`dating control: ${event.path} at ${event.cut} (${event.outcome}): ${item}`);
@@ -327,7 +305,6 @@ async function backtest(argv: string[], deps: AgreementDeps): Promise<number> {
   }
 
   if (noCut) {
-    // Only an unreadable packet gets a result here, so the rest were checked.
     const checked = cases.length - results.length;
     if (named > 0) {
       deps.out(
@@ -405,7 +382,6 @@ async function backtest(argv: string[], deps: AgreementDeps): Promise<number> {
   return 0;
 }
 
-/** What happened to each path, read once per path over its whole GitHub history. */
 function outcomesReader(
   o: Record<"repository" | "server" | "person" | "github" | "email", string>,
   deps: AgreementDeps
@@ -425,7 +401,6 @@ function outcomesReader(
   };
 }
 
-/** The line that names a verdict whose outcome has no date, and the outcome. */
 function undatedLine(entry: GraphEntry, undated: UndatedOutcome): string {
   return `undated: ${entry.id} ${entry.item}: the outcome ${undated.commit} shows at ${undated.at} has no date (${undated.evidence.join(", ") || "no source added"})`;
 }
@@ -512,7 +487,6 @@ if (import.meta.main) {
       });
       return ghAnswer(r.stdout, r.code);
     },
-    // The models file of the operator's own profile, which each case's home gets a copy of.
     judge: caseJudge(async () => {
       const omp = resolveJudgeOmp(flag(argv, "--omp"), process.env.PATH ?? "");
       return { omp, modelsFile: await modelsFileOf(omp) };

@@ -131,7 +131,7 @@ bun run docs:dev
 | `deploy/kubernetes/` | Example files for running Legion on Kubernetes: `legion.yaml`, the controller's file, and a model route. |
 | `docs/site/` | The documentation site, in Astro Starlight. |
 | `STRATEGY.md` | What Legion and Dispatch are for, their key metrics, tracks, commitments, and the boundaries that need the owner's decision; the design principles are the `## Design principles` section of `ARCHITECTURE.md`. |
-| `docs/` | Beside the site: the Kubernetes runtime's reference (`kubernetes.md`), plans and learnings. |
+| `docs/` | Beside the site: Kubernetes runbooks (`docs/kubernetes/`), testing rules (`docs/testing/`), plans and learnings. |
 | `scripts/` | The live end-to-end proofs (`scripts/e2e/`) and repository tooling. |
 | `patches/` | Dependency patches Bun applies at install. The `patchedDependencies` field in [`package.json`](package.json) lists them. |
 | `.github/` | CI and release workflows, and the checks they run. |
@@ -166,6 +166,7 @@ go -C packages/envoy test ./...                              # Envoy, Dispatch's
 go -C packages/daemon test ./internal/api -run '^TestName$'  # one test
 go -C packages/daemon vet -tags e2e ./...                    # the live proofs' drivers, which build only with this tag
 gofmt -l packages/daemon packages/envoy
+go -C packages/envoy run ./cmd/dispatch-modules lint        # the Dispatch boundary lint: check, then golangci-lint (the pinned release, built on each run) with .golangci-boundaries.yml's module rules filled from the notes; CI adds --exact where .github/scripts/dispatch-modules-mode.sh chooses it, and also runs `prove` (.github/scripts/dispatch-boundary.sh)
 (cd packages/daemon && go build ./cmd/legion)                # then ./legion <command> --help
 bazel test //packages/daemon/internal/api:api_test           # one Go, Bun, or harness target through Bazel (CI runs `--config=ci` plus any tag/race config)
 bazel run //:gazelle                                         # refresh Go BUILD.bazel files after adding or changing Go files or imports
@@ -204,12 +205,12 @@ and the vet out too, those instructions win.
 
 In a Legion issue pod, give `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` the value
 of `$LEGION_TEST_PG_DSN`, the pod's own server.
-The stage scripts migrate the database `LEGION_E2E_PG_DSN` names.
-Give each run its own database.
+`stage1-skeleton.sh` creates and drops its own database on the server `LEGION_E2E_PG_DSN`
+names. It does not migrate or write tables in the supplied database.
 Under the pod's gVisor the tests of `cmd/cipher`, `cmd/cipher-helper` and `internal/cipher/helper`
 in `packages/envoy` fail, and `internal/dispatch/pmdoc`'s timing tests read `+Inf times`: cite CI's
 run at the head for them. The pod has no Docker, and `DISPATCH_TEST_NO_CONTAINERS=1` skips the
-container tests in Envoy's `internal/dispatch/files` and `internal/tests3` packages.
+container tests in Envoy's `internal/dispatch/files` package.
 
 The Bun test scripts that run a package's files side by side name their worker count, four, one for
 each CPU of CI's runners: `--parallel=4` in `packages/pi-legion`, in `packages/dispatch`'s
@@ -262,10 +263,9 @@ the pod's) that name it by the same URL take it one test at a time, under any `-
 that share `/tmp`. Give any other binary a server of its own.
 Where the host has `nats-server` 2.15.3 or later installed,
 start it as `nats-server -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
-and otherwise, on a Linux host, after `.github/scripts/fetch-ci-tool.sh nats-server "$TMPDIR/nats-server"`
-(the 2.15.4 release `.github/ci-tools.yaml` pins, a Linux build held to its sha256; it needs `curl` and `python3` with PyYAML),
-as `"$TMPDIR/nats-server" -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`.
-The fetch refuses any other system: a darwin host installs nats-server 2.15.3 or later itself and starts it as the first command does,
+and otherwise after `go -C packages/envoy build -o "$TMPDIR/nats-server" github.com/nats-io/nats-server/v2` with `GOWORK=off`
+(the nats-server `packages/envoy/go.mod` links: the nats-server fork's release, 2.15.4 with its interest-retention fixes),
+as `"$TMPDIR/nats-server" -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
 on ports no other role of the pod holds.
 That server must be 2.15.3 or later, and the daemon's `testnats` refuses an older one, naming the version its `/varz` reports:
 an older server's stream delete can start a cleanup of the account's directories after it answers,

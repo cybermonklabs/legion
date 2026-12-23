@@ -1,79 +1,11 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
-load("//bazel/sh:defs.bzl", "harness_test")  # keep
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
-# Job test-arm64: the live proofs' libraries, the root manifest's test:e2e-lib script (`bun test
-# --parallel=4 --timeout 200000 scripts/e2e/lib`) from the root, without worker-tar.test.ts, which
-# is a target of its own (bun_test_worker_tar). Four workers, one for each CPU of a test leg's
-# runner, so the target asks for those four (cpu:4; Bazel 8.9.0 counts a CPU request at 0.6 to
-# admit it, so cpu:4 starts beside at most one running one-CPU action, where cpu:8 waited until
-# the leg ran nothing else, INFRA-6469). tar-pin-verdict.test.ts parses the worker image's
-# Dockerfile. unread-proc.test.ts uses sudo to make mount and PID namespaces, so the
-# target stays outside the sandbox. source-scan.ts fetches its parser, the shfmt release
-# .github/ci-tools.yaml pins, with .github/scripts/fetch-ci-tool.sh, which holds it to the row's
-# sha256, so source-scan.test.ts and start-settings.test.ts need GitHub's release assets or the
-# row's copy in ghcr.io, which also keeps the target outside the sandbox. fetch-ci-tool.sh reads
-# .github/ci-tools.yaml with the declared PyYAML. They also read the shell libraries the e2e
-# scripts source from other packages (exec-env.sh, clients.sh).
-# dispatch-keyed-comment.test.ts imports envoy-client's route-answers.ts, which reads
-# packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
-# the committed entries, so the copy holds it (API_GENERATED).
-bun_test(
-    name = "bun_test",
-    timeout = "long",
-    srcs = glob(
-        ["**/*.test.ts"],
-        exclude = ["worker-tar.test.ts"],
-    ),
-    bun_args = ["--path-ignore-patterns=scripts/e2e/lib/worker-tar.test.ts"],
-    data = glob(
-        ["**"],
-        exclude = ["**/*.test.ts"],
-    ) + [
-        "//:reads_scripts_e2e_lib",
-        # daemon-go-job-run.sh fetches the nats-server row with it, nats-server.sh's
-        # fetch_nats_release that same row, and source-scan.ts the shfmt row.
-        "//.github/scripts:fetch_ci_tool",
-        # daemon-go-job.test.ts reads the Postgres service's max_connections from its command.
-        "//.github/scripts:postgres-service-settings.sh",
-        "//docs/site:reads_scripts_e2e_lib",
-        "//packages/contracts:api_documents",
-        "//packages/contracts:srcs",
-        "//packages/daemon:docker/worker.Dockerfile",
-        "//packages/daemon/internal/daemon:reads_scripts_e2e_lib",
-        # live-conversation-sender-check.test.ts checks frames with the web app's frame guard.
-        "//packages/dispatch:reads_scripts_e2e_lib",
-        # dispatch-keyed-comment.test.ts runs the Dispatch CLI's entry.
-        "//packages/envoy-client:dispatch_cli",
-        "//packages/envoy-client:test_support",
-        "//packages/envoy/scripts:reads_scripts_e2e_lib",
-        "//packages/pi-envoy:reads_scripts_e2e_lib_shell",
-        "//packages/pi-legion:reads_scripts_e2e_lib",
-        # live-conversation-sender-check.test.ts imports the live proof's steps, whose scenarios
-        # read pi-shared's startup turn.
-        "//packages/pi-shared:srcs",
-        "//packages/test-fixtures:srcs",
-        "//scripts:e2e_files",
-    ],
-    directory = "",
-    overlay = API_GENERATED,
-    script = "test:e2e-lib",
-    tags = [
-        "cpu:4",
-        "no-sandbox",
-        "requires-network",
-        "requires-userns",
-    ],
-    tools = ["pyyaml"],
-)
-
-# Job test-arm64: the test of the worker image's tar patch applier and tar-check.sh (`bun test
-# scripts/e2e/lib/worker-tar.test.ts` from the root). The test runs apply-patches.sh's header check
-# and its application of Ubuntu's series over this directory's testdata/worker-tar, and
-# tar-check.sh's ELF and jail checks over stand-ins and the host's tar, readelf and nm. It reads
-# those sources (//packages/daemon:reads_scripts_e2e_lib) and script-functions.ts, and imports
-# @legion/test-fixtures.
 bun_test(
     name = "bun_test_worker_tar",
+    size = "small",
     srcs = ["worker-tar.test.ts"],
     bun_args = ["scripts/e2e/lib/worker-tar.test.ts"],
     data = glob(["testdata/worker-tar/**"]) + [
@@ -85,10 +17,9 @@ bun_test(
     script = None,
 )
 
-# Job test-arm64: the typecheck of the e2e scripts and their tests (`bunx tsc --noEmit -p
-# scripts/e2e/lib` from the root), whose tsconfig.json includes the drivers of scripts/e2e.
 bun_script_test(
     name = "typecheck",
+    size = "small",
     command = [
         "bun",
         "x",
@@ -97,12 +28,6 @@ bun_script_test(
         "-p",
         "scripts/e2e/lib",
     ],
-    # The drivers' imports outside these packages: scripts/e2e/codegraph-text.ts imports the
-    # worker image's forbidden-text plugin and pi-shared's OMP harness and natives, the live
-    # stop drivers import claude-envoy's mod protocol and Claude rows,
-    # scripts/e2e/typed-block-parity.ts imports the proof editor's strict reader, and
-    # completion-head.ts, issue-branch-after-merge.ts and dispatch-broker-clients.ts import
-    # pi-legion's and pi-envoy's manifests.
     data = glob(["**"]) + [
         "//packages/claude-envoy:reads_scripts_e2e_lib",
         "//packages/contracts:api_documents",
@@ -121,45 +46,73 @@ bun_script_test(
     overlay = API_GENERATED,
 )
 
-# Job test-arm64: the gofmt check of this directory's standalone Go file
-# (live-rig-grants.go, which `go run` runs alone, outside any module): gofmt -l over
-# scripts/e2e/lib, failing when it lists one (.github/scripts/gofmt-check.sh). In the sandbox, where
-# the directory holds its Go files alone, so gofmt's walk of it reads exactly them; //:go_work holds
-# go.work's Go version, which is the gofmt's on PATH.
 # keep
-harness_test(
-    name = "gofmt",
-    src = "//.github/scripts:gofmt-check.sh",
-    args = ["scripts/e2e/lib"],
-    data = glob(["*.go"]) + ["//:go_work"],
+sh_binary(
+    name = "gofmt_command",
+    srcs = ["//bazel/go:gofmt-check.sh"],
+    data = glob(["*.go"]) + [
+        "//:bazel_pins",
+        "//:go_work",
+    ],
 )
 
-# The scripts the harness lane of //packages/dispatch runs (its replace-blocks acceptance script
-# sources process-tree.sh, and run-server.sh holds its port through held-port.py).
+# keep
+with_tools_test(
+    name = "gofmt",
+    size = "small",
+    args = ["scripts/e2e/lib"],
+    test = ":gofmt_command",
+    tools = [
+        "gofmt",
+        "source_tree",
+    ],
+)
+
+# keep
+filegroup(
+    name = "reads_stage1_skeleton",
+    srcs = [
+        "held-port.py",
+        "loopback-dsn.py",
+        "loopback-dsn.sh",
+        "port-file.sh",
+        "process-tree.sh",
+        "report-port.sh",
+        "rig.sh",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
 filegroup(
     name = "reads_dispatch",
     srcs = [
         "held-port.py",
+        "host-tools.sh",
         "process-tree.sh",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# The port keeper packages/envoy/scripts/dev-stack.sh starts its servers on, which the harness of
-# that script holds (//packages/envoy/scripts:dev_stack_test), and the port-file reader that
-# packages/envoy/scripts/card-questions.sh sources beside it, which its harness holds
-# (//packages/envoy/scripts:card_questions_test).
+filegroup(
+    name = "callout_helpers",
+    srcs = [
+        "codex-host.sh",
+        "held-port.py",
+        "host-tools.sh",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
 filegroup(
     name = "reads_envoy_scripts",
     srcs = [
         "held-port.py",
+        "host-tools.sh",
         "port-file.sh",
     ],
     visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
-# The waits the cluster copy's harness sources (//packages/envoy/loadtest:cluster_test), and the
-# nats-server build packages/envoy/loadtest/stack.sh sources.
 filegroup(
     name = "reads_envoy_loadtest",
     srcs = [
@@ -169,10 +122,41 @@ filegroup(
     visibility = ["//packages/envoy/loadtest:__pkg__"],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
+filegroup(
+    name = "reads_scripts_search_measure",
+    srcs = ["held-port.py"],
+    visibility = ["//scripts/search-measure:__pkg__"],
+)
+
+# What lib/live-daemon-proof.sh reads in a live proof's Bazel target (proofs.bzl): the lib, the
+# helpers it sources, the loopback guard's parser, and Envoy's nats-host.sh and pg-url.sh.
+filegroup(
+    name = "reads_live_daemon_proof",
+    srcs = [
+        "go-tests-passed.sh",
+        "live-daemon-proof.sh",
+        "loopback-dsn.py",
+        "loopback-dsn.sh",
+        "nats-server.sh",
+        "run-verdict.sh",
+        "transcript.sh",
+        "//packages/envoy/scripts:reads_scripts_e2e_lib",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+exports_files(
+    [
+        "go-tests-passed.sh",
+        "print-log.sh",
+    ],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
 exports_files(
     [
         "dispatch-read.sh",
+        "host-tools.sh",
         "pack-plugin.sh",
         "step-models-check.ts",
     ],
@@ -182,15 +166,17 @@ exports_files(
     ],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
+exports_files(
+    [
+        "daemon-go-job-envoy.py",
+        "daemon-go-job-run.sh",
+        "daemon-go-skip-report.jq",
+    ],
+    visibility = ["//.github/scripts:__pkg__"],
 )
 
-# The port holder the browser legs of //packages/dispatch and the docs site's build
-# (//docs/site:build) start.
+all_files()
+
 # keep
 exports_files(
     [
@@ -202,16 +188,12 @@ exports_files(
     ],
 )
 
-# PID-bound process-tree helpers sourced by the Dispatch browser shard wrapper and its readiness
-# script.
 # keep
 exports_files(
     ["process-tree.sh"],
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
-# that check's package mode and its tests (//.github/scripts, families/images.bzl).
 # keep
 exports_files(
     ["kind-sandbox.sh"],

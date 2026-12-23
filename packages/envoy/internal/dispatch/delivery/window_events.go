@@ -24,10 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// windowCheckRenamed is the window's check run by the name its writer switch gives it, which a
-// ruleset can require in place of mergewindow.CheckRunName.
-const windowCheckRenamed = "Legion merge order"
-
 // windowPullRequestKinds is the journal's kind of each pull_request action it records. A change of
 // base branch is read from the base the envelope carries, whatever its action (windowFormerBase).
 var windowPullRequestKinds = map[string]string{
@@ -76,9 +72,9 @@ type windowEvent struct {
 //     review id as source_id;
 //   - a push to the default branch (main_push), as number 0, with the pushed sha as head and
 //     source_id;
-//   - each run of a checks settlement that has a conclusion, of a check the repository requires but
-//     the bot's and the window's own, where the settlement's head is the open pull request's head
-//     the window's facts hold (check_run, windowCheckRunEvents).
+//   - each concluded run of a required check in the settlement's per-App view, except the bot's
+//     and window's own checks, when the settlement names the open pull request's current head
+//     (check_run, windowCheckRunEvents).
 //
 // A row the journal holds is not written again (writeWindowEvent).
 func RecordWindowEvents(ctx context.Context, pool *store.Pool, github *githubapp.Client, ci CIRecords, repos []string, p map[string]string, fields map[string]json.RawMessage, formerBase string) error {
@@ -280,13 +276,11 @@ func windowMainPush(ctx context.Context, pool *store.Pool, e windowEnvelope) ([]
 	return []windowEvent{{head: after, kind: "main_push", id: after, at: envelopeTime(e.p["pushed_at"])}}, nil
 }
 
-// windowCheckRunEvents is the journal's rows of a checks settlement: each run that has a
-// conclusion, of a check the repository requires (merge_window_repositories.required_checks) that
-// is not windowOwnCheck, where the settlement's head is the head the pull request's facts hold and
-// its head row is open. A run's row takes GitHub's completed_at as the listener's CI record of the
-// head holds it (windowRunsCompleted). Where the bucket holds no record of the head, or the read
-// fails, Dispatch holds no other copy of that time short of a GitHub call, so the row takes the
-// time it is written, and a read that failed is answered beside the rows.
+// windowCheckRunEvents journals concluded runs in the settlement's per-App view (windowAppRuns).
+// It takes required checks that are not merge outputs (mergewindow.IsMergeOutputCheck), at the
+// current head of an open pull request. Each row uses the run's completed_at from the CI record
+// (windowRunsCompleted). If the record is absent or unreadable, the row uses its write time, and a
+// read failure is returned beside the rows.
 func windowCheckRunEvents(ctx context.Context, pool *store.Pool, ci CIRecords, e windowEnvelope) ([]windowEvent, error) {
 	number, err := e.number()
 	if err != nil {
@@ -311,8 +305,8 @@ func windowCheckRunEvents(ctx context.Context, pool *store.Pool, ci CIRecords, e
 		return nil, err
 	}
 	var runs []uint64
-	for _, run := range settlement.CheckRuns {
-		if run.Conclusion != "" && slices.Contains(required, run.Name) && !windowOwnCheck(run.Name) {
+	for _, run := range windowAppRuns(settlement) {
+		if run.Conclusion != "" && slices.Contains(required, run.Name) && !mergewindow.IsMergeOutputCheck(run.Name) {
 			runs = append(runs, run.ID)
 		}
 	}
@@ -331,12 +325,6 @@ func windowCheckRunEvents(ctx context.Context, pool *store.Pool, ci CIRecords, e
 	return journal, err
 }
 
-// windowOwnCheck is whether name is the bot's check or the window's own, by either name: neither
-// is a fact of a verdict, and requiring either would make readiness circular.
-func windowOwnCheck(name string) bool {
-	return name == mergewindow.BotCheckRunName || name == mergewindow.CheckRunName || name == windowCheckRenamed
-}
-
 // windowRunsCompleted is GitHub's completed_at of each completed run the listener's CI record of
 // repo's pull request number at head holds, by run id. The record's ObservedAt of a run holds its
 // completed_at once it has completed, from the webhook (contracts.GithubCIObservation) and from the
@@ -353,8 +341,19 @@ func windowRunsCompleted(ctx context.Context, ci CIRecords, repo, number, head s
 	}
 	completed := map[uint64]time.Time{}
 	for _, check := range state.Checks {
-		if at := envelopeTime(check.ObservedAt); check.Status == "completed" && at != nil {
-			completed[uint64(check.CheckRunID)] = *at
+		if check.Status == "completed" {
+			if at := envelopeTime(check.ObservedAt); at != nil {
+				completed[uint64(check.CheckRunID)] = *at
+			}
+		}
+	}
+	for _, runs := range state.ChecksByApp {
+		for _, run := range runs {
+			if run.Status == "completed" {
+				if at := envelopeTime(run.ObservedAt); at != nil {
+					completed[uint64(run.CheckRunID)] = *at
+				}
+			}
 		}
 	}
 	return completed, nil

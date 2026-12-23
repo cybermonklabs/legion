@@ -162,7 +162,9 @@ func writeDirectSendRecord[T comparable](ctx context.Context, c *Client, subject
 	}
 	// Leave time for the leader's read even when nothing answers the publish.
 	writeCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
-	ack, err := c.publishStoredRaw(writeCtx, subject, data, subject, nats.ExpectLastSequencePerSubject(0))
+	header := expectLastSubjectSequence(0)
+	header.Set(nats.MsgIdHdr, subject)
+	ack, err := c.publishStoredRaw(writeCtx, subject, data, header)
 	cancel()
 	if err == nil && !ack.Duplicate {
 		return nil

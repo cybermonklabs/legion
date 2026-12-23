@@ -242,8 +242,8 @@ type SessionConsumers struct {
 	// own where that was nil (sessionConsumersOn): where create and recordResumeFloorAt write
 	// their lines.
 	logger *slog.Logger
-	// pendingMu guards pending, createFault, deleteAnswerFault, deleteSendFault, infoFault,
-	// recordFault, flushEnded and drainBegun.
+	// pendingMu guards pending, createFault, updateFault, deleteAnswerFault, deleteSendFault,
+	// infoFault, recordFault, flushEnded, drainBegun and beforeNextPull.
 	pendingMu sync.Mutex
 	// pending holds, by consumer name, the start of each consumer a restart (RestartAtFloor) read
 	// the floor of and may have deleted, until a create at that start is confirmed: the position
@@ -252,6 +252,9 @@ type SessionConsumers struct {
 	// createFault, when not nil, runs before each consumer create is sent, and an error it returns
 	// fails the create unsent. It is nil outside tests (SetCreateFault).
 	createFault func(consumer string) error
+	// updateFault, when not nil, runs before each consumer update is sent, and an error it returns
+	// fails the update unsent. It is nil outside tests (SetUpdateFault).
+	updateFault func(consumer string) error
 	// deleteAnswerFault, when not nil, runs after each consumer delete the server answered, and an
 	// error it returns replaces that answer, as a request whose answer was lost after the server
 	// applied it returns one. deleteSendFault, when not nil, runs before each consumer delete is
@@ -273,6 +276,10 @@ type SessionConsumers struct {
 	// (SetFlushObserver, SetDrainObserver).
 	flushEnded func(SessionPullFlushEnd)
 	drainBegun func()
+	// beforeNextPull, when not nil, is called by each pull started after it was set before each
+	// pull request it sends after its first, once the request before it has ended, so no request
+	// of that pull waits at the server while it runs. It is nil outside tests (SetBeforeNextPull).
+	beforeNextPull func(sessionID string)
 	// narrowed, when not nil, hears each change of a consumer's filter that drops a subject the
 	// new filter does not contain while the stream holds messages on it from the consumer's
 	// position on (SetNarrowed), with the count of them read on each such subject just before the
@@ -398,6 +405,16 @@ func (s *SessionConsumers) SetCreateFault(fault func(consumer string) error) {
 	s.createFault = fault
 }
 
+// SetUpdateFault makes every consumer update call fault(consumer name) first and fail, unsent,
+// with the error it returns; nil removes it. It is a seam for tests, which deny a filter repair's
+// update as a hub's grant denies it (ErrConsumerNotGranted around ErrPublishDenied,
+// consumerRequest); nothing else sets it.
+func (s *SessionConsumers) SetUpdateFault(fault func(consumer string) error) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	s.updateFault = fault
+}
+
 // ForceReconnect has nats.go reconnect the connection in place, as it does when the server drops
 // it: every pull in progress ends (ErrSessionPullReconnected, SessionPull.take) and its caller
 // pulls again. It is a seam for tests, which measure what a relay does with a lost pull; nothing
@@ -458,6 +475,22 @@ func (s *SessionConsumers) SetDrainObserver(observe func()) {
 	s.drainBegun = observe
 }
 
+// SetAckWait makes every consumer this handle creates or updates use wait for its acknowledgement
+// window, in place of SessionConsumerAckWait. It is a seam for tests that keep automatic
+// redelivery beyond their deadline; nothing else sets it. It is set once, before the handle
+// creates or updates any consumer; nothing reads the field while it is written.
+func (s *SessionConsumers) SetAckWait(wait time.Duration) { s.ackWait = wait }
+
+// SetBeforeNextPull has every pull started after it call hold(sessionID) before each pull request
+// it sends after its first, once the request before it has ended (SessionPull.Next), so a test
+// holds a relay with no pull request of it waiting at the server; nil removes it. It is a seam for
+// tests, and nothing else sets it.
+func (s *SessionConsumers) SetBeforeNextPull(hold func(sessionID string)) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	s.beforeNextPull = hold
+}
+
 // SetMaxAckPending makes every consumer this handle creates or updates deliver at most n of its
 // session's messages before one is acked, in place of SessionConsumerMaxAckPending: an edge
 // listener holds its sessions' frames in flight to what a relay socket buffers for a client
@@ -474,23 +507,21 @@ func (s *SessionConsumers) Drain(timeout time.Duration) error { return s.client.
 // replacing until ctx ends: a relay frame on a session's DeliverSubject, which the stream does not
 // store, so it travels on the connection the frame's message was pulled and is answered on.
 //
-// A frame whose headers and data together are past the server's max payload is refused before it
-// is sent, as ErrTooLarge naming both sizes: a stored message that fits the limit alone can still
-// make such a frame once the relay adds its headers, and every send of it is refused again. A
-// frame the connection dropped under after the wait is refused as ErrReconnecting (Reconnecting).
+// A frame whose headers and data together are past the server's max payload is refused before the
+// wait for a connection (Client.checkSend), as ErrTooLarge naming its size and the bound
+// (*MessageTooLargeError): a stored message that fits the limit alone can still make such a frame
+// once the relay adds its headers, and every send of it is refused again. nats.go's own refusal,
+// which a frame meets only when the client had not read the bound of the server it reached, is
+// named the same way (Client.refused). A frame the connection dropped under after the wait is
+// refused as ErrReconnecting (Reconnecting).
 func (s *SessionConsumers) Publish(ctx context.Context, msg *nats.Msg) error {
+	if err := s.client.checkSend(msg); err != nil {
+		return err
+	}
 	if err := s.client.ensureConnWithContext(ctx); err != nil {
 		return err
 	}
-	conn := s.client.Connection()
-	err := conn.PublishMsg(msg)
-	if errors.Is(err, nats.ErrMaxPayload) {
-		// nats.go weighs the headers and the data against the limit; Size counts the subject
-		// and the reply too.
-		return fmt.Errorf("%w: a frame of %d bytes, headers included, against the server's max payload of %d bytes",
-			ErrTooLarge, msg.Size()-len(msg.Subject)-len(msg.Reply), conn.MaxPayload())
-	}
-	return Reconnecting(err)
+	return s.client.refused(s.client.Connection().PublishMsg(msg), msg)
 }
 
 // NewInbox names a new inbox on the connection, under its inbox prefix (WithInboxPrefix): the
@@ -555,8 +586,7 @@ type SessionConsumerStart struct {
 	// acked for days is recreated from AckFloor+1 and not from StartSeq (the listener restores a
 	// consumer a delete took, sessionDelivery.deleteConsumer). A restart that keeps the consumer
 	// it found (RestartAtFloor's keepAtFloor, KeepListed) answers the sequence after that floor as
-	// StartSeq, so there too AckFloor is StartSeq-1. Every start a relay runs from carries it
-	// (cmd/listener relayPassedSet.prune).
+	// StartSeq, so there too AckFloor is StartSeq-1.
 	AckFloor uint64
 }
 
@@ -1535,8 +1565,8 @@ func SessionConsumerReduction(subjects []string) []ReducedSessionFilter {
 	return filters
 }
 
-// sessionConsumerForms is every form of each of subjects (contracts.TopicForms), in order, and,
-// when track is set, beside each form the index in subjects of the subject it is a form of.
+// sessionConsumerForms is the physical filters for each subject, in order, and, when track is
+// set, beside each filter the index in subjects of the subject it came from.
 func sessionConsumerForms(subjects []string, track bool) ([]string, []int) {
 	forms := make([]string, 0, 2*len(subjects))
 	var fedBy []int
@@ -1544,6 +1574,23 @@ func sessionConsumerForms(subjects []string, track bool) ([]string, []int) {
 		fedBy = make([]int, 0, 2*len(subjects))
 	}
 	for index, subject := range subjects {
+		if IsTaskSubagentAgentTopic(subject) {
+			if strings.ContainsAny(subject, "*>") {
+				continue
+			}
+			if _, ok := contracts.TaskSubagentTopicOwner(subject); !ok {
+				continue
+			}
+			// Direct sends to task subagents are stored only in the legacy form.
+			if legacy, ok := contracts.LegacyTwin(subject); ok {
+				subject = legacy
+			}
+			forms = append(forms, subject)
+			if track {
+				fedBy = append(fedBy, index)
+			}
+			continue
+		}
 		for _, form := range contracts.TopicForms(subject) {
 			forms = append(forms, form)
 			if track {
@@ -1583,6 +1630,14 @@ func (s *SessionConsumers) update(ctx context.Context, sessionID, name string, i
 	passedOver, err := s.passedOverBy(ctx, name, info, filters, max(info.Delivered.Stream, ackFloor(info))+1)
 	if err != nil {
 		return false, err
+	}
+	s.pendingMu.Lock()
+	fault := s.updateFault
+	s.pendingMu.Unlock()
+	if fault != nil {
+		if err := fault(name); err != nil {
+			return false, err
+		}
 	}
 	if _, err := s.upsert(ctx, name, next, "update"); err != nil {
 		return false, err
@@ -1666,25 +1721,39 @@ func (s *SessionConsumers) reportUnansweredDelete(ctx context.Context, sessionID
 	}
 }
 
-// passedOverBy is, for each subject of consumer name's filter, as info read it, that filters drop
-// and no subject of filters contains (SubjectContains), how many messages the stream holds on it
-// from stream sequence from on, read on the subject itself (pendingOn), so the count is that
-// subject's own whatever the new filter adds or keeps. A subject a new one contains, as
-// notifications.team.foo replaced by notifications.team.>, passes nothing over, and a subject
-// with no message waiting on it is left out. A connection loss returns no counts, so the caller
-// retries before it changes the filter. It reads nothing when no narrowed hook is set.
+// passedOverBy counts pending messages on each dropped filter. A narrowed GitHub wildcard that
+// still covers all ordinary kinds passes over only separately named kinds it no longer follows.
+// A lost connection aborts the change so the caller counts again before changing the filter.
 func (s *SessionConsumers) passedOverBy(ctx context.Context, name string, info *jetstream.ConsumerInfo, filters []string, from uint64) (map[string]uint64, error) {
 	if s.narrowed == nil {
 		return nil, nil
 	}
-	var dropped []string
-	for _, subject := range append(slices.Clone(info.Config.FilterSubjects), info.Config.FilterSubject) {
-		if subject != "" && !slices.ContainsFunc(filters, func(kept string) bool { return SubjectContains(kept, subject) }) {
-			dropped = append(dropped, subject)
-		}
+	kept := func(subject string) bool {
+		return slices.ContainsFunc(filters, func(filter string) bool { return SubjectContains(filter, subject) })
 	}
 	passedOver := map[string]uint64{}
-	for _, subject := range dropped {
+	for _, subject := range append(slices.Clone(info.Config.FilterSubjects), info.Config.FilterSubject) {
+		if subject == "" || kept(subject) {
+			continue
+		}
+		namedOnly := contracts.GithubNamedOnlyFromWildcard(subject)
+		if len(namedOnly) != 0 && !slices.ContainsFunc(contracts.GithubSessionTopics(subject), func(filter string) bool {
+			return !kept(filter)
+		}) {
+			for _, part := range namedOnly {
+				if kept(part) {
+					continue
+				}
+				pending, err := s.pendingOutsideFilters(ctx, name, part, filters, from)
+				if err != nil {
+					return nil, err
+				}
+				if pending > 0 {
+					passedOver[part] = pending
+				}
+			}
+			continue
+		}
 		pending, err := s.pendingOn(ctx, name, subject, from)
 		if err != nil {
 			return nil, err
@@ -1694,6 +1763,41 @@ func (s *SessionConsumers) passedOverBy(ctx context.Context, name string, info *
 		}
 	}
 	return passedOver, nil
+}
+
+// The retained filters are disjoint, so a surviving message is subtracted at most once.
+func (s *SessionConsumers) pendingOutsideFilters(ctx context.Context, name, subject string, filters []string, from uint64) (uint64, error) {
+	pending, err := s.pendingOn(ctx, name, subject, from)
+	for _, filter := range filters {
+		if err != nil || pending == 0 {
+			break
+		}
+		if overlap := filterIntersection(subject, filter); overlap != "" {
+			var retained uint64
+			retained, err = s.pendingOn(ctx, name, overlap, from)
+			pending -= min(pending, retained)
+		}
+	}
+	return pending, err
+}
+
+// A pair of overlapping NATS filters intersects at the more specific token of each pair.
+func filterIntersection(a, b string) string {
+	left, right := strings.Split(a, "."), strings.Split(b, ".")
+	if !tokensOverlap(left, right) {
+		return ""
+	}
+	for i := range left {
+		switch {
+		case left[i] == ">":
+			return strings.Join(append(left[:i], right[i:]...), ".")
+		case right[i] == ">":
+			return strings.Join(left, ".")
+		case left[i] == "*":
+			left[i] = right[i]
+		}
+	}
+	return strings.Join(left, ".")
 }
 
 // passedOverConsumerPrefix begins the name of the consumer pendingOn counts through, in place of
@@ -1708,6 +1812,8 @@ const passedOverConsumerPrefix = "p-"
 // so the filter change goes on.
 func (s *SessionConsumers) pendingOn(ctx context.Context, name, subject string, from uint64) (uint64, error) {
 	counter := passedOverConsumerPrefix + strings.TrimPrefix(name, sessionConsumerPrefix)
+	// No Replicas: the counter takes the stream's copies, since nats-server refuses a consumer with
+	// fewer copies than an interest stream (server/consumer.go, v2.15.4).
 	info, err := s.upsert(ctx, counter, jetstream.ConsumerConfig{
 		Name:              counter,
 		FilterSubject:     subject,
@@ -1716,7 +1822,6 @@ func (s *SessionConsumers) pendingOn(ctx context.Context, name, subject string, 
 		AckPolicy:         jetstream.AckNonePolicy,
 		InactiveThreshold: time.Minute,
 		MemoryStorage:     true,
-		Replicas:          1,
 	}, "create")
 	if err != nil {
 		if errors.Is(err, ErrRequestLostWithConnection) {

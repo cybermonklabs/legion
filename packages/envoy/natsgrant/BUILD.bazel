@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 go_library(
     name = "natsgrant",
     srcs = [
+        "grants.go",
         "intake.go",
         "lanes.go",
         "natsgrant.go",
@@ -24,19 +25,25 @@ go_library(
 
 go_test(
     name = "natsgrant_test",
+    size = "small",
     srcs = [
         "ci_lane_grant_test.go",
         "clickhouse_test.go",
+        "dispatch_ci_grant_test.go",
+        "dispatch_runner_events_grant_test.go",
         "edge_selection_test.go",
         "expiry_notice_grant_live_test.go",
         "expiry_notice_live_test.go",
         "intake_calls_test.go",
         "intake_scope_test.go",
         "intake_test.go",
+        "kv_read_test.go",
         "lanes_test.go",
         "natsgrant_jsapi_live_test.go",
         "natsgrant_live_test.go",
         "natsgrant_test.go",
+        "private_projects_live_test.go",
+        "private_projects_test.go",
         "privatehub_test.go",
         "room_subjects_test.go",
         "session_fixture_test.go",
@@ -64,36 +71,47 @@ go_test(
         "@com_github_stretchr_testify//require",
     ] + select({
         "@rules_go//go/platform:aix": [
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/intake/bodies",
         ],
         "@rules_go//go/platform:android": [
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/intake/bodies",
         ],
         "@rules_go//go/platform:darwin": [
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/intake/bodies",
         ],
         "@rules_go//go/platform:dragonfly": [
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/intake/bodies",
         ],
         "@rules_go//go/platform:freebsd": [
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/intake/bodies",
         ],
         "@rules_go//go/platform:illumos": [
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/intake/bodies",
         ],
         "@rules_go//go/platform:ios": [
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/intake/bodies",
         ],
         "@rules_go//go/platform:linux": [
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/intake/bodies",
         ],
         "@rules_go//go/platform:netbsd": [
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/intake/bodies",
         ],
         "@rules_go//go/platform:openbsd": [
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/intake/bodies",
         ],
         "@rules_go//go/platform:solaris": [
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/intake/bodies",
         ],
         "//conditions:default": [],

@@ -15,18 +15,12 @@ go_library(
 
 go_analysis_test(
     name = "fixtureimports_test",
-    srcs = [
-        "fixtureimports_test.go",
-        "packages_test.go",
-    ],
-    data = glob(["testdata/**"]) + [
-        # A census test stats each module file or package directory the analyzer's data names.
-        "//packages/envoy:go_tree",  # keep
-    ],
+    size = "small",
+    srcs = ["fixtureimports_test.go"],
+    data = glob(["testdata/**"]),
     embed = [":fixtureimports"],
     deps = [
         "//packages/envoy/internal/lint/internal/linttest",
-        "//packages/envoy/internal/lint/issuecolumns",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
 )

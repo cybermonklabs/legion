@@ -137,29 +137,27 @@ type profileView struct {
 	Name, Source                                string
 	Accounts, Repositories, Permissions, Target string
 	// AppToken is what a profile whose github.value is githubname.ValueApp grants, which has no
-	// account, repository, permission or target to print: the App's own JSON Web Token, and its
-	// default or selected proxy scope. It is "" for every other profile, which prints the four
-	// fields before.
+	// account, repository, permission or target to print: the App's own JSON Web Token, and where
+	// the proxy lets it go. It is "" for every other profile, which prints the four fields before.
 	AppToken     string
 	GoogleScopes string
 	ProxyHosts   string
 	ProxyHeaders string
 }
 
-// appTokenGrant is the default App JWT scope. A selected operation set replaces it rather than
-// adding to it, since the approval must name only the capabilities the proxy admits.
+// appTokenGrant is what an approval of a profile whose github.value is githubname.ValueApp
+// grants: the App's JSON Web Token has no account and no permission, and the proxy lets it into
+// no route but GET and HEAD under /app of the GitHub API host, which read every installation of
+// the App, whatever accounts and permissions the profile names. That is a limit, not a promise of
+// every such route: the secret's kind and the profile can refuse more (proxy's serveBound).
 const appTokenGrant = "the App's own JSON Web Token: GET and HEAD under /app on the GitHub API host, for every installation of the App"
-
-// appWebhookDeliveryGrant is the selected scope for this App's delivery list and redelivery.
-const appWebhookDeliveryGrant = "the App's own JSON Web Token: only GET /app/hook/deliveries (query keys per_page, cursor, status) and POST /app/hook/deliveries/<decimal-id>/attempts (no query or body) on the GitHub API host. List and redeliver this App's webhook deliveries only, not another App's"
 
 // profileViewOf is p as the page prints it, from the live profiles file, the record's own target
 // and the hosts its credential may go to (requests.RecordProfile, hostsWords). A GitHub profile
 // that names no repository reaches every repository its installations on its accounts reach.
 // A record that names no target asks for the whole profile.
-// A profile of the App's own token says its default scope (appTokenGrant) or selected
-// scope (appWebhookDeliveryGrant) in place of both and of the accounts and permissions, none of
-// which it has.
+// A profile of the App's own token says what that token is granted (appTokenGrant) in place of
+// both and of the accounts and permissions, none of which it has.
 func profileViewOf(p requests.RecordProfile) profileView {
 	v := profileView{Name: p.Name, Source: p.Profile.Source, ProxyHosts: hostsWords(p),
 		ProxyHeaders: strings.Join(p.Headers, ", "), GoogleScopes: strings.Join(p.Scopes, ", ")}
@@ -168,9 +166,6 @@ func profileViewOf(p requests.RecordProfile) profileView {
 	}
 	if block := p.Profile.GitHub; block != nil && block.Value == githubname.ValueApp {
 		v.AppToken = appTokenGrant
-		if block.Operations == githubname.OperationsWebhookDeliveries {
-			v.AppToken = appWebhookDeliveryGrant
-		}
 	} else if block != nil {
 		v.Accounts = strings.Join(block.Accounts, ", ")
 		v.Repositories = "every repository the App's installations on these accounts reach"
@@ -346,9 +341,6 @@ func (p *Page) ServeRecord(w http.ResponseWriter, r *http.Request, sess Session)
 		writeUnavailable(w, "read the decided requests", err)
 		return
 	}
-	// printed is each record the page prints with buttons, in page order, and digests the digest
-	// of the scope each shows: the one map the token signs and the hidden fields are written from
-	// (pageForm).
 	var printed []string
 	digests := make(map[string]string)
 	if main.Buttons {
@@ -371,8 +363,6 @@ func (p *Page) ServeRecord(w http.ResponseWriter, r *http.Request, sess Session)
 		other, err := p.cfg.Machine.ReadRecordFor(r.Context(), s.RecordID, sess.Login)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows), errors.Is(err, requests.ErrProjectAccessUnavailable):
-			// Listed a moment ago, and since then hidden from the person, or Dispatch could not
-			// answer for its projects: left off, as the list itself leaves off such a request.
 			continue
 		case err != nil:
 			writeUnavailable(w, "read a pending request", err)
@@ -797,7 +787,6 @@ func (p *Page) ServeDecide(w http.ResponseWriter, r *http.Request, sess Session)
 	if p.refuseHeld(w, r, sess.Login) {
 		return
 	}
-	// A restricted member decides no secret request; refuse before any scope is disclosed.
 	restricted := approve && p.restrictedDecider(r.Context(), sess.Login)
 	var ended, stale bool
 	var refused, committed []string
@@ -812,8 +801,6 @@ func (p *Page) ServeDecide(w http.ResponseWriter, r *http.Request, sess Session)
 		slog.Info("approval page decision", "login", sess.Login, "record", id, "decision", form.Get("decision"),
 			"outcome", outcome)
 		if code == codePolicyStale {
-			// This broker process cannot use the committed policy revision, so no record after
-			// this one is decided either: the form stops here and answers which it decided.
 			stale = true
 			break
 		}
@@ -821,15 +808,9 @@ func (p *Page) ServeDecide(w http.ResponseWriter, r *http.Request, sess Session)
 			refused = append(refused, id+":"+code)
 		}
 		if ended {
-			// The session ended after the route read it, so nothing after this record is
-			// decided either; what this POST did decide before it is recorded below all the same.
 			break
 		}
 	}
-	// One write for the POST, however many records it named, and none at all when it decided
-	// none: what GET /signin/status answers is when a person last approved or denied something
-	// on a page (status.go), and the rollout's step 3 opens on that answer. A form resent after
-	// its records were decided, or one a person may not decide, must leave the time where it was.
 	if len(committed) > 0 {
 		p.recordDecision(r.Context())
 	}
@@ -1029,10 +1010,6 @@ func (p *Page) decide(ctx context.Context, id string, approve bool, sess Session
 	case errors.Is(err, requests.ErrProjectAccessUnavailable), errors.Is(err, podperson.ErrRosterUnavailable):
 		return "unavailable: " + err.Error(), "", false, false
 	case errors.As(err, new(*projectaccess.MemberKindUncheckable)):
-		// Dispatch could not say whether the request's person or the deciding person is a
-		// restricted member, which a decision asks (requests.Machine.ApplyPageDecision): nothing was
-		// decided, and the person decides again once Dispatch answers. Dispatch not answering is no
-		// fault of the page's, so no ERROR line; the decision line logs the outcome.
 		return "unavailable: " + err.Error(), refusedError, false, false
 	case errors.Is(err, requests.ErrJudgeHolds):
 		return "refused: the model judge is deciding this request", "", false, false

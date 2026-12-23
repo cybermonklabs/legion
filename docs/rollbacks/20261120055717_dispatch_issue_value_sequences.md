@@ -15,13 +15,13 @@ The earlier release names none of the new columns, so it writes its rows as befo
 Each value that the earlier release writes therefore keeps an old sequence beside it.
 After a roll forward, a reading older than such a value can replace it, and the copy then holds a value that Dispatch has changed since.
 The way back in the header of `20261120055717_dispatch_issue_value_sequences.up.sql` marks each project that has rows again, so the next boot of that project on this release refills its rows.
-Run it with every daemon of the database stopped, in its place among [the ways back of the rollback](../kubernetes.md#the-ways-back-a-rollback-runs), before the earlier image is pinned.
+Run it with every daemon of the database stopped, in its place among [the ways back of the rollback](../kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs), before the earlier image is pinned.
 
 The refill makes no call to Dispatch of its own.
 At the next boot of each project on this release, the daemon deletes the rows of that project and writes one row for each issue of the listing that every boot reads.
 No other statement is necessary: the earlier release reads none of the new columns and the new table, so they can stay.
 
 **Every daemon sharing the database moves together.**
-Several projects' daemons can share one database ([Daemon-launched controller](../kubernetes.md#daemon-launched-controller), step 3), and `dispatch_issues` and `dispatch_issue_refills` hold the rows of every project.
+Several projects' daemons can share one database ([Daemon-launched controller](../kubernetes/daemon-launched-controller.md#daemon-launched-controller), step 3), and `dispatch_issues` and `dispatch_issue_refills` hold the rows of every project.
 A daemon of the earlier release writes rows whose sequences fall behind their values, in its own project and in the rows of other projects that its controller tick reads for blockers.
 Upgrade, and roll back, every daemon of one database in the same change.

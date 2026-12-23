@@ -1,27 +1,3 @@
-// For each CPU profile of one remote character, the main-thread time of the margin's placement
-// work: every sample whose stack holds a frame that maps, through the dashboard's source maps, into
-// a placement region, counted once. A commit holds one or both of two readers of the placements:
-// `block-places`, the margin measuring the blocks itself (`watchBlockPlaces`), and
-// `editor-placements`, the editor handle's `readPlacements` in `packages/proof-editor/src/lib.ts`
-// running `createPlacementReader`'s read, which `LiveDocumentBody`'s `publishPlacements` calls.
-// READERS below lists each reader's regions as repository paths, each a whole file or the bodies of
-// named functions. A reader counts when every file and every function of it is in the commit; the
-// regions are those of each reader that counts. The dashboard's maps carry no source text, so the
-// bodies are read from <sources>, the build Job's copy of `packages/dispatch/web/src` and
-// `packages/proof-editor/src` from the commit the dashboard was built from, at their repository
-// paths. A frame's position is where its function starts, so a region holds a function's own frames
-// and those of each closure written inside it. The answer also names the outermost placement
-// function of each such sample with the source line it maps to, and apart from that the card-stack
-// time: every sample with a card-stack.ts frame, by its innermost card-stack function, and whether
-// it ran under another region (the report's pass) or on its own (the commit's pass, the stack's
-// ResizeObserver).
-// It prints one JSON object, with `readers` (the readers that count), the regions they give,
-// `missingRegions` (when no reader counts, each file and function of each reader that is not in the
-// commit), `mappedFrames` (the distinct script frames a map placed in a source) and
-// `unmappedScripts` (the scripts with no map). analyze.mjs decides whether a profiled verdict
-// stands from `profiles`, `functions`, `missingRegions`, `mappedFrames` and `unmappedScripts`.
-//   T=<run directory> bun placement-profile.mjs <dist> <sources> <profile>...
-// It reads @jridgewell/trace-mapping from the install under $T/src.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { median } from "./stats.mjs";
@@ -60,9 +36,6 @@ const READERS = {
   ],
 };
 
-/** The line after which the braces of the declaration starting at column `column` of line `from`
- *  close, 1-based: braces count only outside parentheses, strings, template text and comments, so a
- *  parameter's object type does not end it. */
 function bodyEnd(lines, from, column) {
   const text = lines
     .slice(from - 1)
@@ -121,9 +94,6 @@ function bodyEnd(lines, from, column) {
   throw new Error(`the declaration at line ${from} has no closing brace`);
 }
 
-/** Each named function's lines in a source: [name, first line, last line]. A function is a
- *  `function` declaration, a `const` or `let` that holds an arrow, a function or a `useCallback` of
- *  one (whose body is read from inside the call), or a method whose line opens its body. */
 function functionRegions(content, names) {
   const lines = content.split("\n");
   const regions = [];
@@ -137,7 +107,6 @@ function functionRegions(content, names) {
     lines.forEach((text, index) => {
       const match = declarations.map((pattern) => pattern.exec(text)).find(Boolean);
       if (!match) return;
-      // A `useCallback` declaration's body is the function inside the call.
       const column = match[0].endsWith("useCallback(") ? match[0].length : 0;
       regions.push([name, index + 1, bodyEnd(lines, index + 1, column)]);
     });
@@ -145,8 +114,6 @@ function functionRegions(content, names) {
   return regions;
 }
 
-/** One reader's regions, by repository path ("whole", or a list of [name, first line, last line]),
- *  and each of its files and functions that the commit lacks. */
 function readerRegions(reader) {
   const found = new Map();
   const missing = [];
@@ -168,8 +135,6 @@ function readerRegions(reader) {
   return { found, missing };
 }
 
-/** The regions of every reader that counts, a whole file winning over a function list of the same
- *  path. With no reader that counts, `missingRegions` names what each one lacks. */
 const regions = new Map();
 const readers = [];
 const missingRegions = [];
@@ -188,7 +153,6 @@ for (const [name, reader] of Object.entries(READERS)) {
   }
 }
 if (readers.length === 0) missingRegions.push(...lacks);
-/** The regions of one mapped source, which a map names by its repository path, or null. */
 function regionsOf(source) {
   if (source.includes("node_modules")) return null;
   for (const [path, found] of regions)
@@ -250,7 +214,7 @@ for (const path of profiles) {
   const outer = new Map();
   const card = new Map();
   for (let i = 0; i < profile.samples.length; i++) {
-    const us = profile.timeDeltas[i + 1] ?? 0; // a sample's time is the delta to the next sample
+    const us = profile.timeDeltas[i + 1] ?? 0;
     const leaf = byId.get(profile.samples[i]);
     if (leaf.callFrame.functionName === "(idle)") continue;
     total += us;

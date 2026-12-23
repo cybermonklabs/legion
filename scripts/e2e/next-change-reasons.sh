@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# Run only in an isolated external Job. This proof stops and waits for owned processes.
-# Inputs: loopback PG18 with pgvector (LEGION_TEST_PG_DSN), a separate real JetStream
-# broker (LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL), Go, Bun, git,
-# jj >= 0.38, compiled gh, tmux, python3, curl, psql and awk. Run bun install at this checkout first.
-# The supplied normal daemon, not the driver build, is the executable under judgment.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -11,6 +6,8 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
 # shellcheck source-path=SCRIPTDIR source=../../packages/envoy/scripts/lib/exec-env.sh
 . "$root/packages/envoy/scripts/lib/exec-env.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/host-tools.sh
+. "$root/scripts/e2e/lib/host-tools.sh"
 
 usage() {
   echo 'Usage: next-change-reasons.sh (--daemon-bin ABSOLUTE_FILE | --external-daemon-dir ABSOLUTE_DIR) --expect joined|missed --cases all|CASE[,CASE...] --evidence ABSOLUTE_DIR'
@@ -67,7 +64,6 @@ for selected_case in "${selected[@]}"; do
 done
 pass
 
-# Capture service inputs before removing all caller/session credentials from the driver's environment.
 pg_dsn=${LEGION_TEST_PG_DSN:-}
 nats_url=${LEGION_TEST_NATS_URL:-}
 nats_monitor=${LEGION_TEST_NATS_MONITOR_URL:-}
@@ -83,17 +79,12 @@ mkdir -p "$evidence"
 transcript_to "$evidence/transcript.log"
 work=$(mktemp -d "${TMPDIR:?TMPDIR must name external scratch storage}/ncr-run.XXXXXXXX")
 started=$SECONDS
-# The script's one end is its last statement, which calls run_end (lib/run-verdict.sh, which
-# lib/live-daemon-proof.sh sources), and nothing else marks the run's end. cleanup_reasons prints
-# the last line through run_verdict, which exits with the trap's status, 130 and 143 for the INT
-# and TERM traps below, or 1 for a status of 0 that did not reach run_end.
 cleanup_reasons() {
   local rc=$?
   trap - EXIT
   if run_passed "$rc"; then
     rm -rf "$work"
   else
-    # A daemon whose stop was never confirmed may still use these files, so a failed run keeps them until the Job ends.
     echo "kept the work directory $work" >&2
   fi
   run_verdict "$rc" \
@@ -125,6 +116,8 @@ psql "$pg_dsn" -X -A -t -v ON_ERROR_STOP=1 -c "select version(); select name,def
 [ "$(psql "$pg_dsn" -X -A -t -v ON_ERROR_STOP=1 -c 'show server_version_num')" -lt 190000 ] || refuse 'PostgreSQL 18 is required'
 [ "$(psql "$pg_dsn" -X -A -t -v ON_ERROR_STOP=1 -c "select count(*) from pg_available_extensions where name='vector'")" -eq 1 ] || refuse 'pgvector is unavailable'
 { go version; bun --version; git --version; jj --version; tmux -V; python3 --version; } >"$evidence/tools.txt"
+host_bin=$(host_tools "$work/host-bin" bun python3 tmux) ||
+  fail "bun, python3 or tmux has no path of its own; host_tool said why above"
 pass
 begin driver
 driver=$work/next-change-reasons.test
@@ -136,11 +129,8 @@ argv=("$driver" -test.count=1 -test.timeout=20m -test.v -test.run '^TestANewChec
 printf '%q ' "${argv[@]}" | tee "$evidence/driver-argv.txt"
 printf '\n'
 gopath=${GOPATH:-$work/go}
-# exec_with_env gives the driver exactly these settings through its environment, never as env's
-# arguments, so the database DSN is in no process's argument vector (docs/lib/source-scan.md,
-# "The start scan"); it takes every export off first, readonly ones included.
 (
-  exec_with_env PATH="$PATH" HOME="$work/home" TMPDIR="$work" \
+  exec_with_env PATH="$host_bin:$PATH" HOME="$work/home" TMPDIR="$work" \
     XDG_CONFIG_HOME="$work/home/config" XDG_STATE_HOME="$work/home/state" XDG_CACHE_HOME="$work/home/cache" \
     GOPATH="$gopath" GOCACHE="${GOCACHE:-$work/go-build}" GOMODCACHE="${GOMODCACHE:-$gopath/pkg/mod}" \
     GOPROXY='https://proxy.golang.org|direct' \

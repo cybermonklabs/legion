@@ -449,7 +449,7 @@ func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T
 	// a claim that lands between the batch's resolution of the role and its keep does.
 	publisher := &keptUnderAClaim{Client: harness.client, nth: 2, claim: func() {
 		lane.register(t, holder)
-		if _, err := harness.registry.SetRole(holder, "test-machine", role, false); err != nil {
+		if _, _, err := harness.registry.SetRole(holder, "test-machine", role, false); err != nil {
 			t.Errorf("claim %s for %s under the keep: %v", role, holder, err)
 		}
 	}}
@@ -486,7 +486,7 @@ func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T
 	// event rather than forwarding it, and the claim comes back under that keep. The claim this
 	// lane's route wrote names no process, so the release that frees it is the forced one
 	// DELETE /v1/interests/<session_id> makes (store.RoleReleaseAuthority.Force).
-	if _, err := harness.registry.Remove(ctx, holder, []string{contracts.RoleTopicPrefix + role}, store.RoleReleaseAuthority{Force: true}); err != nil {
+	if _, err := harness.registry.Remove(ctx, holder, []string{contracts.RoleTopicPrefix + role}, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
 		t.Fatalf("release %s's claim of %s: %v", holder, role, err)
 	}
 	second := outboxIssueEvent(t, database, broker, key, "9f2c6e18-40b7-4d35-8a91-5e07c3b8df42", "the issue's next event")

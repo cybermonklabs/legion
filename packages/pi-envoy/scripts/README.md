@@ -118,11 +118,12 @@ predecessor that is gone or is the claimant's own client instance (dispatch://IN
 A5 of its spec); and once a session that holds a role restarts, the role lookup and the session
 listing name the same holder (dispatch://INFRA-2747). It is the only smoke here that needs
 neither a model provider nor a deployment, only the tools its prerequisites (below) list, so CI
-runs it as the Bazel target `//packages/pi-envoy:smoke_role_takeover`, in the `test-arm64` leg.
+runs it as five Bazel targets, `//packages/pi-envoy:smoke_role_takeover_<group>`, each a group of
+its rows (`--rows`).
 
 It builds natsd, fixturebuckets and the listener from the checkout, or uses those binaries from
-the directory `LEGION_ENVOY_STACK_BIN` names, which in CI the `test-arm64` leg's prepare step
-(`.github/scripts/ci-leg.sh prepare`) builds all three into, once, and sets for the target. It
+the directory `LEGION_ENVOY_STACK_BIN` names, which each Bazel target sets to the declared
+`envoy_stack` tool. It
 provisions the local NATS server with the copied buckets before starting the listener, as
 [`packages/envoy-client/test/envoy-stack.ts`](../../envoy-client/test/envoy-stack.ts) does.
 Real client processes drive the listener on loopback:
@@ -154,7 +155,7 @@ Slack events and reads which sessions were shown them (`ENVOY_ROLE_TOPICS`, in t
 README). `{"op":"entries"}` answers the session's branch, the `envoy-role-claim` records among
 them, so that test compares the client instance id a claim recorded with the one the listener's
 role lookup names. It runs only with `LEGION_E2E_ENVOY_STACK=1`, which the env of its target
-`//packages/pi-envoy:bun_test_role_topics` sets, in the `test-arm64` leg.
+`//packages/pi-envoy:bun_test_role_topics` sets.
 
 [`scripts/e2e/nats-callout-sessions.sh`](../../../scripts/e2e/docs/nats-callout-sessions.md#nats-callout-sessionssh)
 drives the same two clients as the sessions of its stack behind the NATS auth service, with no
@@ -250,8 +251,9 @@ The run ends with `SMOKE ROLE TAKEOVER PASS:`, or with the rows that did not hol
 ```bash
 bash packages/pi-envoy/scripts/smoke-role-takeover.sh
 LEGION_ENVOY_STACK_BIN=<dir> bash packages/pi-envoy/scripts/smoke-role-takeover.sh
-bash packages/pi-envoy/scripts/smoke-role-takeover.sh --base-rev main@origin   # every row passes at b601d25b
+bash packages/pi-envoy/scripts/smoke-role-takeover.sh --base-rev 'remote_bookmarks(exact:"main", exact:"origin")'
 bash packages/pi-envoy/scripts/smoke-role-takeover.sh --listener-bin <built listener>
+bash packages/pi-envoy/scripts/smoke-role-takeover.sh --rows row9_no_instance,row10_live_restart
 SMOKE_DROP_ROLE_FROM_COPY=1 bash packages/pi-envoy/scripts/smoke-role-takeover.sh \
   --listener-bin <scratch build that serves the drop route>   # the INFRA-2747 row's control
 ```
@@ -266,11 +268,14 @@ go build -o <dir>/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixture
 The smoke uses those binaries even if you edit `packages/envoy` after the build. It refuses with
 exit 2 if the directory is not absolute or any of the three files is missing or not executable.
 
+`--rows <row>,<row>` drives only the named rows, in that order, against one stack; it refuses a
+name that is not one of the smoke's row functions (`row1_omp` to `row10_live_restart`).
+
 `--base-rev <rev>` builds only the listener from that revision, leaving every client as it is in
 the working copy. Against `main@origin` at `b601d25b` (2026-11-13) none of the eighteen rows
 fail. The eleven of seventeen that once failed there were counted in cybermonklabs/legion#2875
 (`277768d83e`, 2026-11-07) against the main of that day, which did not yet have the listener rule
-those rows drive; main has carried that change since, so `--base-rev main@origin` is no longer a
+those rows drive; main has carried that change since, so using origin's `main` is no longer a
 negative control for them. The INFRA-2747 row passes there too: with nothing taken out of its
 copy, that listener's copy names the restarted holder's role as the claim record does, and that
 row's negative control is `SMOKE_DROP_ROLE_FROM_COPY=1` against a scratch build, below. It reads

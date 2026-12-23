@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -612,7 +613,7 @@ func (s *server) claimCommentDeliveryAttempt(
 	// The lowest pending attempt, and whether nobody holds it.
 	var takeable bool
 	pending, err := scanCommentDelivery(tx.QueryRow(ctx, `
-		select `+commentDeliveryColumns+`, `+model.DeliveryClaimFreeSQL+`
+		select `+inboxsql.CommentDeliveryColumns+`, `+model.DeliveryClaimFreeSQL+`
 		from comment_deliveries
 		where comment_id = $1 and target = $2 and state = 'pending'
 		order by attempt
@@ -712,14 +713,14 @@ func (s *server) supersedeCommentDelivery(
 				where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending'
 				  and (`+model.DeliveryClaimFreeSQL+` or `+model.DeliveryClaimSinceSQL("$4")+`)
 				  and `+model.MentionAttemptDeliveredLaterSQL("comment_deliveries")+`
-				returning `+commentDeliveryColumns,
+				returning `+inboxsql.CommentDeliveryColumns,
 				comment.ID, bound.Target, claim.attempt, claim.claimedAt, mentionSupersededError,
 			))
 		},
 		func(ctx context.Context, tx pgx.Tx) (model.CommentDelivery, bool, *string, error) {
 			var mine bool
 			answered, err := scanCommentDelivery(tx.QueryRow(ctx, `
-				select `+commentDeliveryColumns+`, claimed_at is not distinct from $4
+				select `+inboxsql.CommentDeliveryColumns+`, claimed_at is not distinct from $4
 				from comment_deliveries
 				where comment_id = $1 and target = $2 and attempt = $3
 			`, comment.ID, bound.Target, claim.attempt, claim.claimedAt), &mine)
@@ -893,19 +894,7 @@ func commentEventOwner(comment model.Comment) (column, id string) {
 	return "issue_key", ""
 }
 
-// commentDeliveryColumns is the comment_deliveries select list scanCommentDelivery reads, in
-// scan order. commentSideTablesQuery unions it with commentMentionColumns, which must change with
-// it.
-const commentDeliveryColumns = `comment_id::text, target, attempt, delivery, session_id, envelope_id, duplicate, state, error, resolve_error, reply_id::text, created_at`
-
-// commentMentionColumns is the comment_mentions select list that commentSideTablesQuery unions
-// with commentDeliveryColumns. It must list the same columns in the same order and types as
-// commentDeliveryColumns, a typed null where a mention has no value: a column it lacks fails the
-// union, and a column out of place is read as another. scanCommentSideTables reads a mention's
-// comment id, target, delivery and resolved session id by their places in this list.
-const commentMentionColumns = `comment_id::text, target, null::integer, delivery, resolved_session_id, null::text, null::boolean, null::text, null::text, null::text, null::text, null::timestamptz`
-
-// scanCommentDelivery decodes one commentDeliveryColumns row; extra receives any columns
+// scanCommentDelivery decodes one inboxsql.CommentDeliveryColumns row; extra receives any columns
 // selected after them.
 func scanCommentDelivery(row pgx.Row, extra ...any) (model.CommentDelivery, error) {
 	var attempt model.CommentDelivery
@@ -922,7 +911,7 @@ func scanCommentDelivery(row pgx.Row, extra ...any) (model.CommentDelivery, erro
 
 func loadCommentDelivery(ctx context.Context, q queryer, commentID, target string, attemptNumber int) (model.CommentDelivery, error) {
 	return scanCommentDelivery(q.QueryRow(ctx, `
-		select `+commentDeliveryColumns+`
+		select `+inboxsql.CommentDeliveryColumns+`
 		from comment_deliveries
 		where comment_id = $1 and target = $2 and attempt = $3
 	`, commentID, target, attemptNumber))
@@ -1356,7 +1345,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	attempt, err := scanCommentDelivery(tx.QueryRow(r.Context(), `
-		select `+commentDeliveryColumns+`
+		select `+inboxsql.CommentDeliveryColumns+`
 		from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update
 	`, comment.ID, target, input.Attempt))
 	if err != nil {
@@ -1371,7 +1360,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		pinned, err := scanCommentDelivery(tx.QueryRow(r.Context(), `
 			update comment_deliveries set session_id = $4
 			where comment_id = $1 and target = $2 and attempt = $3 and session_id is null and state = 'queued'
-			returning `+commentDeliveryColumns,
+			returning `+inboxsql.CommentDeliveryColumns,
 			comment.ID, attempt.Target, input.Attempt, actor.ID,
 		))
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -1407,7 +1396,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		pinned, err := scanCommentDelivery(tx.QueryRow(r.Context(), `
 			update comment_deliveries set session_id = $4
 			where comment_id = $1 and target = $2 and attempt = $3
-			returning `+commentDeliveryColumns,
+			returning `+inboxsql.CommentDeliveryColumns,
 			comment.ID, attempt.Target, input.Attempt, actor.ID,
 		))
 		if err != nil {
@@ -1449,7 +1438,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			update comment_deliveries
 			set state = 'failed', error = $4
 			where comment_id = $1 and target = $2 and attempt = $3
-			returning `+commentDeliveryColumns,
+			returning `+inboxsql.CommentDeliveryColumns,
 			comment.ID, attempt.Target, input.Attempt, *input.Error,
 		))
 		if err != nil {
@@ -1524,7 +1513,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			insert into comments (id, issue_key, artifact_id, author, body, reply_to, ask_id, turn, replies_to_block,
 			                      replies_to_quote, replies_to_occurrence, answers, node_kind, node_address, created_at)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
-			returning `+commentColumns+`
+			returning `+inboxsql.CommentColumns+`
 		`, plan.id, comment.IssueKey, comment.ArtifactID, author, *input.Body, plan.thread.ReplyTo, plan.thread.AskID, turn,
 			plan.thread.ReplyBlock.nodeID(), quote, occurrence, plan.thread.Answers, nodeKind, nodeAddress, plan.createdAt).QueryRow(func(row pgx.Row) error {
 			var err error

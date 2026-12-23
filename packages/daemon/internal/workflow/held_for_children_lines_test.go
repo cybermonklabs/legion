@@ -22,12 +22,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // heldParent is LEGION-208 held for its children on one line: the rig its record stands in and the
@@ -98,7 +99,7 @@ var errReaderRolledBack = errors.New("the reader's transaction is rolled back")
 func (h heldParent) rolledBack(t *testing.T, read func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error)) any {
 	t.Helper()
 	var got any
-	err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), countedFixturePool(h.r.pool), func(ctx context.Context, tx pgx.Tx) error {
+	err := store.TransactScoped(t.Context(), testpg.ForProject(h.r.pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = h.r.engine.OpenFact(ctx)
 		issue, err := h.r.engine.store.Issue(ctx, tx, "LEGION-208")
 		if err != nil {
@@ -260,7 +261,7 @@ func (r *retroRig) applying(fact intake.Fact) rigWrite {
 func (r *retroRig) written(t *testing.T, key string, writes ...rigWrite) string {
 	t.Helper()
 	var got string
-	err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), countedFixturePool(r.pool), func(ctx context.Context, tx pgx.Tx) error {
+	err := store.TransactScoped(t.Context(), testpg.ForProject(r.pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		mark := lastOutboxID(t, tx)
 		refused := []string{}
 		for _, write := range writes {
@@ -431,8 +432,16 @@ func (c retriedClaims) Machine(token claim.Token) (*supervise.Machine, bool) {
 	return m, ok
 }
 
-func (c retriedClaims) Create(_ context.Context, created supervise.Claim, _ string) (*supervise.Machine, bool, error) {
-	return nil, false, fmt.Errorf("the retry route creates no claim, and it created %s", created.Token)
+func (c retriedClaims) MachineOf(_ context.Context, token claim.Token) (*supervise.Machine, func(), bool, error) {
+	m, ok := c.Machine(token)
+	if !ok {
+		return nil, nil, false, nil
+	}
+	return m, func() {}, true, nil
+}
+
+func (c retriedClaims) Create(_ context.Context, created supervise.Claim, _ string) (*supervise.Machine, func(), bool, error) {
+	return nil, nil, false, fmt.Errorf("the retry route creates no claim, and it created %s", created.Token)
 }
 
 // The claims reads, each the store's own with retriedProject in SQL, as the daemon's supervisor
@@ -508,7 +517,7 @@ func (relaunchSpecs) SpawnSpec(context.Context, supervise.Claim) (runtime.SpawnS
 func (h heldParent) operatorsRetries(t *testing.T, roles []claim.Role) []string {
 	t.Helper()
 	const key, operator = "LEGION-208", "operator-bearer"
-	st, err := store.Open(context.Background(), h.r.pool.Config().ConnString())
+	st, err := testpg.OpenStore(context.Background(), h.r.pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store over the rig's pool: %v", err)
 	}
@@ -691,7 +700,7 @@ func heldParentReaders() []heldParentReader {
 					for _, role := range roles {
 						for _, step := range steps {
 							answers = append(answers, fmt.Sprintf("%s ask of %s, %s %s: %q", ask.Role, ask.Phase, role, step,
-								leftMergeForwardAt(issue, s.standsAt(), false, &asked, h.r.engine.Deployment(), role, step, ask.Head, withdrawnAt{})))
+								leftMergeForwardAt(issue, s.standsAt(), false, &asked, role, step, ask.Head, withdrawnAt{})))
 						}
 					}
 				}
@@ -834,8 +843,9 @@ func heldParentReaders() []heldParentReader {
 						return nil, err
 					}
 					merged := h.pr(t)
-					_, _, fence, err := MergeForwardAt(ctx, h.r.engine.store, tx, h.r.engine.Deployment(), key, record.MergeForwardMessage{Repo: merged.Repo,
+					_, _, fence, err := MergeForwardAt(ctx, h.r.engine.store, tx, key, record.MergeForwardMessage{Repo: merged.Repo,
 						PullRequest: merged.Number, Role: role, Step: record.MergeForwardAsk, Head: ask.Head})
+
 					if err != nil {
 						return nil, err
 					}

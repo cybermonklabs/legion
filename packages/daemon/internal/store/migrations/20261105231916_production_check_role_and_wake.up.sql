@@ -17,7 +17,7 @@
 -- production_checks read and write, because its statements name pending_cause_kind and
 -- pending_cause_detail, which this migration drops; going back therefore needs the database
 -- restored from a backup. Several projects' daemons can share one database
--- (`docs/kubernetes.md`), so those daemons move to this release together.
+-- (`docs/kubernetes/the-ways-back-a-rollback-runs.md`), so those daemons move to this release together.
 --
 -- It carries no way back: this migration is one way, and going back needs the database restored
 -- from a backup.

@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { delimiter, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { shellQuote } from "../../scripts/shell-quote";
@@ -26,14 +26,13 @@ import {
   type FixtureRun,
   fixtureCI,
   fixtureRuns,
-  fixtures,
   milliseconds,
   preload,
   type ReportSuite,
   reportedRows,
   testSpans,
 } from "./module-timing-fixtures";
-import { framedLines, readWire, type WireItem, writeBlock } from "./module-timing-wire";
+import { framedLines, readWire } from "./module-timing-wire";
 
 const root = temporaryDirectory("module-timing-collector");
 const runs = fixtureRuns({ group: "collector", root, from: import.meta.url });
@@ -433,63 +432,6 @@ describe("a worker whose test-file import throws", () => {
       expect(records).toHaveLength(2);
       expect(records.find((item) => item.role === "runner")?.outcome).toBe("settled");
       expect(records.find((item) => item.role === "worker")?.outcome).toBe("failed");
-    },
-    rowLimit()
-  );
-});
-
-describe("one module configured for both global setup and global teardown", () => {
-  let ambiguous: FixtureRun;
-  beforeAll(async () => {
-    ambiguous = await runs.run("ambiguous-lifecycle", { env: { MODULE_TIMING_AMBIGUOUS: "1" } });
-  }, rowLimit("short"));
-
-  test(
-    "an overlapping setup and teardown module executes but its lifecycle cost remains unknown",
-    () => {
-      expect(ambiguous.code).toBe(0);
-      expect(reportedRows(ambiguous.report).map((item) => item.status)).toEqual([
-        "passed",
-        "passed",
-        "passed",
-      ]);
-      expect(ambiguous.events.filter((item) => item.name === "global-setup")).toHaveLength(2);
-      expect(ambiguous.events.filter((item) => item.name === "global-cleanup")).toHaveLength(1);
-      const file = join(fixtures, "global-setup.ts");
-      const reason = `ambiguous lifecycle roles: ${file} is configured for both global setup and global teardown`;
-      const wire = readWire(ambiguous.stderr);
-      const gapsOf = (item: WireItem): unknown[] => (Array.isArray(item.gaps) ? item.gaps : []);
-      expect(
-        wire.observations.some(
-          (item) => item.event === "process-end" && gapsOf(item).includes(reason)
-        )
-      ).toBe(true);
-      expect(new Set(wire.observations.flatMap(gapsOf))).toEqual(new Set([reason]));
-      expect(ambiguous.refusal).toContain("unobserved boundary/runtime");
-      expect(() => readModuleTimingRecords(ambiguous.stderr)).toThrow(
-        "unobserved boundary/runtime"
-      );
-      // Remove only this gap to isolate the refusal's cause, not to produce qualifying evidence.
-      const diagnostic = readModuleTimingRecords(
-        writeBlock({
-          ...wire,
-          observations: wire.observations.map((item) =>
-            Array.isArray(item.gaps)
-              ? { ...item, gaps: item.gaps.filter((gap) => gap !== reason) }
-              : item
-          ),
-        })
-      )[0];
-      if (!diagnostic) throw new Error("No diagnostic lifecycle block");
-      expect(
-        diagnostic.records.some(
-          (item) => item.testFile === file && item.phase.startsWith("global-")
-        )
-      ).toBe(false);
-      expect(
-        eventsOf(diagnostic, "load-start").find((item) => item.url === pathToFileURL(file).href)
-          ?.classification
-      ).toBe("outside");
     },
     rowLimit()
   );

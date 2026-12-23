@@ -6,6 +6,7 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -82,6 +83,30 @@ func (r *ownerStepsRig) implementAfterTheTestersFail() {
 	}
 	implementer := r.worker(claim.RoleImplementer)
 	told := implementer.take().Message
+	testwait.Eventually(t, "the send-back event of the tester's failed handoff", func() bool {
+		for _, publish := range r.notices.acceptedOn("notifications.legion." + r.project + ".worker") {
+			var message struct {
+				Events []struct {
+					Kind, Issue, Role, From, To, Reason string
+					TextSHA256                          string `json:"text_sha256"`
+				} `json:"events"`
+			}
+			if err := json.Unmarshal([]byte(publish.Payload), &message); err != nil {
+				t.Fatal(err)
+			}
+			for _, event := range message.Events {
+				if event.Kind != "send_back" || event.Issue != r.key {
+					continue
+				}
+				if event.Role != "tester" || event.From != "testing" || event.To != "implementing" ||
+					event.Reason != "tester_failed" || event.TextSHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(told))) {
+					t.Fatalf("send-back = %+v, want tester's move from testing to implementing and digest of the actual prompt", event)
+				}
+				return true
+			}
+		}
+		return false
+	})
 	for _, want := range []string{
 		fmt.Sprintf("Handoff: test version %d (dispatch handoff-read --issue %s --phase test --version %d), written for the tester's session %s.",
 			tested.HandoffVersion, r.key, tested.HandoffVersion, tested.HandoffSession),
@@ -119,17 +144,20 @@ func (r *ownerStepsRig) launchedInOrder(steps []claim.Role) error {
 }
 
 // A step that reads the implementer's pull request waits for an implementer step before it:
-// register_plan of `tester implementer` is refused (testerFirstRefused). register_plan of
-// `implementer planner` answers 200, and the issue walks it: no planner starts while the
+// register_plan of `tester implementer reviewer` is refused (testerFirstRefused), and so is
+// `implementer planner`, since no step attests a's work (unattestedRefused). register_plan of
+// `implementer planner tester` answers 200, and the issue walks it: no planner starts while the
 // implementer works, GitHub lists the pull request from the implementer's completion on, the
-// planner starts after that completion with the pull request recorded open, and its pass moves the
-// issue to merging with the retro beside the merge; the retro and the merge end the walk at done.
+// planner starts after that completion with the pull request recorded open, its pass moves the
+// issue to testing, and the tester's pass to merging with the retro beside the merge; the retro and
+// the merge end the walk at done.
 func TestAStepThatReadsAPullRequestWaitsForAnImplementer(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
 	r.testerFirstRefused()
+	r.unattestedRefused("implementer", "planner")
 
-	r.givePlan("implementer", "planner")
+	r.givePlan("implementer", "planner", "tester")
 	r.openGate(phase.Implementing)
 	implementer := r.worker(claim.RoleImplementer)
 	implementer.take()
@@ -146,22 +174,24 @@ func TestAStepThatReadsAPullRequestWaitsForAnImplementer(t *testing.T) {
 		pr := r.pullRequest()
 		return pr != nil && pr.Number == r.number && pr.State == record.PullRequestOpen
 	})
-	r.runStep("planner", answerPass, phase.Merging)
+	r.runStep("planner", answerPass, phase.Testing)
+	r.runStep("tester", answerPass, phase.Merging)
 	r.retro()
 	r.merge()
 }
 
-// testerFirstReason is the one reason register_plan gives the plan `tester implementer`: its
-// first step reads the pull request of an implementer no step before it names.
-const testerFirstReason = "step 1 of task a names tester, and no step before it names the role implementer, whose pull request tester reads; a role of this deployment that reports pass or fail needs none. This release of Legion does not carry it out yet."
+// testerFirstReason is the one reason register_plan gives the plan `tester implementer reviewer`:
+// its first step reads the pull request of an implementer no step before it names.
+const testerFirstReason = "step 1 of task a names tester, and no step before it names the role implementer, whose pull request tester reads; a role of the issue's plan that reports pass or fail needs none. This release of Legion does not carry it out yet."
 
-// testerFirstRefused is the architect of the walk's issue giving the plan `tester implementer`
-// (register_plan): it answers 409 PLAN_REFUSED with the one reason testerFirstReason for task a,
-// and the issue holds no plan rows. It answers the refusal's body.
+// testerFirstRefused is the architect of the walk's issue giving the plan `tester implementer
+// reviewer` (register_plan): it answers 409 PLAN_REFUSED with the one reason testerFirstReason for
+// task a, and the issue holds no plan rows. It answers the refusal's body. The reviewer attests a's
+// work, so the tester before the implementer is the plan's one cause.
 func (r *ownerStepsRig) testerFirstRefused() string {
 	t := r.t
 	t.Helper()
-	status, body := r.registerPlan(r.document("tester-first.md", planOf("tester", "implementer")), 1)
+	status, body := r.registerPlan(r.document("tester-first.md", planOf("tester", "implementer", "reviewer")), 1)
 	var refusal api.PlanRefusal
 	if status == http.StatusConflict {
 		if err := json.Unmarshal([]byte(body), &refusal); err != nil {
@@ -170,12 +200,35 @@ func (r *ownerStepsRig) testerFirstRefused() string {
 	}
 	want := []api.PlanReason{{Task: "a", Reason: testerFirstReason}}
 	if status != http.StatusConflict || refusal.Code != "PLAN_REFUSED" || !slices.Equal(refusal.Reasons, want) {
-		t.Fatalf("register_plan of the plan `tester implementer` = %d %s, want 409 PLAN_REFUSED with the one reason %+v", status, body, want)
+		t.Fatalf("register_plan of the plan `tester implementer reviewer` = %d %s, want 409 PLAN_REFUSED with the one reason %+v", status, body, want)
 	}
 	if rows := r.planRows(); rows != 0 {
 		t.Fatalf("the refused plan left %d plan rows on %s, want none", rows, r.key)
 	}
 	return body
+}
+
+// unattestedRefused is the architect of the walk's issue giving the plan of one task a naming steps
+// (planOf), whose first step is its one step of the type implementation, the implementer's, and no
+// step after it attests a's work (register_plan): it answers 409 PLAN_REFUSED with the one reason
+// unattestedReason, and the issue holds no plan rows.
+func (r *ownerStepsRig) unattestedRefused(steps ...string) {
+	t := r.t
+	t.Helper()
+	status, body := r.registerPlan(r.document("unattested.md", planOf(steps...)), 1)
+	var refusal api.PlanRefusal
+	if status == http.StatusConflict {
+		if err := json.Unmarshal([]byte(body), &refusal); err != nil {
+			t.Fatalf("decode the refusal of register_plan %q: %v", body, err)
+		}
+	}
+	want := []api.PlanReason{unattestedReason}
+	if status != http.StatusConflict || refusal.Code != "PLAN_REFUSED" || !slices.Equal(refusal.Reasons, want) {
+		t.Fatalf("register_plan of the plan `%s` = %d %s, want 409 PLAN_REFUSED with the one reason %+v", strings.Join(steps, " "), status, body, want)
+	}
+	if rows := r.planRows(); rows != 0 {
+		t.Fatalf("the refused plan left %d plan rows on %s, want none", rows, r.key)
+	}
 }
 
 // pullRequest is the pull request the daemon's store records for the walk's issue, nil for none.

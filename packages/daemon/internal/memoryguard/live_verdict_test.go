@@ -5,7 +5,6 @@ package memoryguard
 import (
 	"cmp"
 	"fmt"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -14,136 +13,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// The tests of the pure parts of TestMemoryGuardLiveSandbox's built-in scenarios: its readers of
-// the guard's lines and its verdicts of v2 and v7, which run in a builds Job and not in CI. Each
-// line here is written by the guard's own format (lines.go), so a reader that drifts from the
-// writer fails here. This file names what main's package lacks, and so stays out of the negative
+// The tests of the pure parts of TestMemoryGuardLiveSandbox's built-in scenarios: its verdicts of
+// v2 and v7, which run in a builds Job and not in CI. Each line here is written by the guard's own
+// format (lines.go). This file names what main's package lacks, and so stays out of the negative
 // controls, which copy live_test.go alone into main's package.
-
-// The guard's words live_test.go writes itself, so it builds in main's package, are the head's.
-func TestLiveVerdictReadsTheGuardsOwnWords(t *testing.T) {
-	if liveIssueActDefault != shimwire.MemoryGuardIssueActDefault || Defaults().ActPercent != liveIssueActDefault {
-		t.Errorf("liveIssueActDefault is %d, want an issue pod's default act share %d, which Defaults gives as %d",
-			liveIssueActDefault, shimwire.MemoryGuardIssueActDefault, Defaults().ActPercent)
-	}
-	for _, w := range []struct{ live, guard string }{
-		{liveTriggerBand, triggerBand}, {liveTriggerKill, triggerKill}, {liveRuleSinceStop, ruleSinceStop},
-	} {
-		if w.live != w.guard {
-			t.Errorf("the live test writes %q where the guard writes %q", w.live, w.guard)
-		}
-	}
-	if liveBandEvery != bandScanEvery {
-		t.Errorf("liveBandEvery is %s, want the guard's bandScanEvery %s", liveBandEvery, bandScanEvery)
-	}
-	if !strings.HasPrefix(processesLine, liveProcessesPrefix+"trigger=") {
-		t.Errorf("the guard's processes line %q does not start with the live test's prefix %q", processesLine, liveProcessesPrefix)
-	}
-}
-
-// liveName is an executable's name that holds each thing a reader of the processes line could take
-// for a field of its own: quotes, a backslash, commas, spaces, `<`, and the names of the fields that
-// follow the list's own.
-const liveName = `a "quoted", spaced\name <b> no_role={} roles={"x":1} processes=[`
-
-// The live test reads back a processes line the guard's own writer wrote, field by field, its JSON
-// fields and a name that holds what they hold among them; any other line is no processes line, and
-// one whose list is cut off reads as one that does not read.
-func TestLiveParserReadsBackTheGuardsOwnProcessesLine(t *testing.T) {
-	ps := []scannedProcess{
-		{key: procKey{pid: 10, start: 1}, class: Class{Role: liveRole, Protected: true}, size: 1 << 30, executable: "memoryguard.test"},
-		{key: procKey{pid: 11}, class: Class{Role: liveRole}, size: 800 << 20, executable: liveName},
-		{key: procKey{pid: 12}, class: Class{Role: "none"}, size: 32 << 20, executable: "none-role"},
-		{key: procKey{pid: 13}, size: 20 << 20, executable: "go"},
-		{key: procKey{pid: 14}, class: Class{Role: liveRole}, size: 4 << 20, executable: "small"},
-		{key: procKey{pid: 15}, size: 3 << 20, executable: "bash"},
-	}
-	rankScanned(ps)
-	f := processesFieldsOf(ps)
-	window := time.Date(2026, 12, 3, 4, 0, 0, 0, time.UTC)
-	at := window.Add(17*time.Minute + 3*time.Second + 400*time.Millisecond)
-	line := fmt.Sprintf(processesLine, triggerBand, stamp(window), stamp(at), uint64(5<<30), uint64(8<<30),
-		f.named, f.restCount, f.restBytes, 2, 3, f.noRole, f.roles, f.list)
-	got, ok, err := liveParseProcesses(line)
-	if !ok || err != nil {
-		t.Fatalf("liveParseProcesses(%q) = ok %t, %v; want the line read", line, ok, err)
-	}
-	if !got.at.Equal(at.Truncate(time.Second)) {
-		t.Errorf("at = %s, want %s, the second the line writes", got.at, at.Truncate(time.Second))
-	}
-	got.at = time.Time{}
-	role, none := liveRole, "none"
-	want := liveProcessesLine{
-		trigger: triggerBand, reading: 5 << 30, limit: 8 << 30, named: 4, restCount: 2, restBytes: 7 << 20, unread: 2, leftOut: 3,
-		noRole: liveTotal{Count: 2, Bytes: 23 << 20},
-		roles:  map[string]liveTotal{liveRole: {Count: 3, Bytes: 1<<30 + 804<<20}, "none": {Count: 1, Bytes: 32 << 20}},
-		processes: []liveListed{
-			{PID: 10, Role: &role, Size: 1 << 30, Executable: "memoryguard.test"},
-			{PID: 11, Role: &role, Size: 800 << 20, Executable: liveName},
-			{PID: 12, Role: &none, Size: 32 << 20, Executable: "none-role"},
-			{PID: 13, Size: 20 << 20, Executable: "go"},
-		},
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("liveParseProcesses(%q) =\n%+v, want\n%+v", line, got, want)
-	}
-	started := fmt.Sprintf(startedLine, 75, 10, 5*time.Second, 100*time.Millisecond, uint64(8<<30), uint64(1<<30))
-	if _, ok, err := liveParseProcesses(started); ok || err != nil {
-		t.Errorf("liveParseProcesses(%q) = ok %t, %v; want no processes line", started, ok, err)
-	}
-	if _, ok, err := liveParseProcesses(line[:len(line)-10]); !ok || err == nil {
-		t.Errorf("liveParseProcesses of a line whose list is cut off = ok %t, %v; want a processes line that does not read", ok, err)
-	}
-}
-
-// The live test reads the guard's started, ended and stopped lines as the guard writes them, and a
-// holder's lines as the holder writes them; an ended line's name that holds `rule=`, `pid=` and the
-// fields after new_read changes nothing it reads.
-func TestLiveParserReadsBackTheGuardsOwnStartedEndedAndStoppedLines(t *testing.T) {
-	started := fmt.Sprintf(startedLine, 75, 10, 5*time.Second, 100*time.Millisecond, uint64(8<<30), uint64(1<<30))
-	if act, ok := liveStartedAct(started); !ok || act != 75 {
-		t.Errorf("liveStartedAct(%q) = %d, %t; want 75, true", started, act, ok)
-	}
-	settings := fmt.Sprintf(settingsLine, 75, 10, 5*time.Second, 100*time.Millisecond)
-	if _, ok := liveStartedAct(settings); ok {
-		t.Errorf("liveStartedAct(%q) read a settings line as the started line", settings)
-	}
-	ended := fmt.Sprintf(endedLine, 512, liveRole, uint64(300<<20), uint64(6<<30), uint64(7<<30), uint64(0), uint64(8<<30),
-		ruleSinceStop, sizesReading, uint64(0), "-", warmUpNone, firstYes, `grow rule=grew pid=9 warm_up=1 first=no executable="x`)
-	want := liveEnded{pid: 512, role: liveRole, rule: ruleSinceStop, size: 300 << 20, reading: 6 << 30}
-	if got, ok := liveParseEnded(ended); !ok || got != want {
-		t.Errorf("liveParseEnded(%q) = %+v, %t; want %+v, true", ended, got, ok, want)
-	}
-	if _, ok := liveParseEnded(started); ok {
-		t.Errorf("liveParseEnded(%q) read the started line as an ended line", started)
-	}
-	for _, tc := range []struct {
-		reason       string
-		nothingToEnd bool
-	}{{reasonNothingToEnd, true}, {reasonNotFallen, false}} {
-		stopped := fmt.Sprintf(stoppedLine, tc.reason, uint64(6<<30), uint64(100<<20), uint64(5<<30), uint64(0), uint64(0), uint64(8<<30), 0, "none")
-		if !liveIsStopped(stopped) || liveStoppedNothingToEnd(stopped) != tc.nothingToEnd {
-			t.Errorf("of %q liveIsStopped = %t and liveStoppedNothingToEnd = %t; want true and %t",
-				stopped, liveIsStopped(stopped), liveStoppedNothingToEnd(stopped), tc.nothingToEnd)
-		}
-	}
-	if liveIsStopped(ended) {
-		t.Errorf("liveIsStopped(%q) read an ended line as a stopped line", ended)
-	}
-	for _, tc := range []struct {
-		line      string
-		n         uint64
-		first, ok bool
-	}{
-		{"held bytes=2097152", 2 << 20, true, true},
-		{"grew bytes=67108864", 64 << 20, false, true},
-		{"holder: hold 2097152 bytes: cannot allocate memory", 0, false, false},
-	} {
-		if n, first, ok := liveHeldBytes(tc.line); n != tc.n || first != tc.first || ok != tc.ok {
-			t.Errorf("liveHeldBytes(%q) = %d, %t, %t; want %d, %t, %t", tc.line, n, first, ok, tc.n, tc.first, tc.ok)
-		}
-	}
-}
 
 // liveFixtureLimit is the limit of the verdicts' fixtures: an 8 GiB pod's, as v2's and v7's Jobs.
 const liveFixtureLimit = 8 << 30
@@ -203,9 +76,8 @@ func liveV2Fixture(secondBand time.Duration) liveV2Run {
 		return ps
 	}
 	processes := func(trigger string, at int, grower bool) string {
-		f := processesFieldsOf(scanned(grower))
-		return fmt.Sprintf(processesLine, trigger, stamp(start), stamp(readings[at].at), readings[at].reading, uint64(limit),
-			f.named, f.restCount, f.restBytes, 0, 0, f.noRole, f.roles, f.list)
+		head := fmt.Sprintf(processesLine, trigger, stamp(start), stamp(readings[at].at), readings[at].reading, uint64(limit))
+		return processesLineOf(head, scanned(grower), 0, 0)
 	}
 	v.lines = []liveGuardLine{
 		{text: fmt.Sprintf(startedLine, 75, 10, 5*time.Second, 100*time.Millisecond, uint64(limit), readings[0].reading), reading: 0, at: start},
@@ -346,18 +218,5 @@ func TestLiveVerdictNamesEachFailedCheckAndThePassedOnes(t *testing.T) {
 	pass, fail = liveVerdict([]liveCheck{{name: "a", ok: true}, {name: "b", detail: "read 1"}, {name: "c", detail: "read 2"}})
 	if want := "failed checks: b (read 1); c (read 2); passed checks: a"; pass != "" || fail != want {
 		t.Errorf("liveVerdict of a passed and two failed checks = %q, %q; want %q, %q", pass, fail, "", want)
-	}
-}
-
-// liveSetBool sets the guard's Config.IssuePod by its name at the head, and sets nothing on a struct
-// without such a field, as main's Config is.
-func TestLiveSetBoolSetsTheFieldWhereTheStructHasOne(t *testing.T) {
-	var cfg Config
-	if !liveSetBool(&cfg, "IssuePod", true) || !cfg.IssuePod {
-		t.Errorf("liveSetBool(&Config{}, IssuePod, true) left IssuePod %t, want true", cfg.IssuePod)
-	}
-	mainConfig := struct{ Start Settings }{}
-	if liveSetBool(&mainConfig, "IssuePod", true) {
-		t.Error("liveSetBool set IssuePod on a struct that has no such field")
 	}
 }

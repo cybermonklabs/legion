@@ -22,10 +22,12 @@ import (
 
 // twoRunningTasks writes key's plan at generation of three tasks, each with the steps `implementer
 // reviewer tester` of agents of its own: a running at the implementer's step 1, b running at the
-// reviewer's step 2, and c stopped at the tester's step 3. The rows are written through the record
-// directly, so each task stands where the case puts it without driving its moves, and then the
-// copy of where they put key (standAsRows). It answers the issue as the store reads it, whose
-// running steps are the implementer's and the reviewer's: a stopped task's step is no running step.
+// reviewer's step 2, and c stopped at the tester's step 3; and z, `implementer`, needing the three
+// and never started, the plan's one task that no task needs, as intake requires
+// (record.HoldPlanSinks). The rows are written through the record directly, so each task stands
+// where the case puts it without driving its moves, and then the copy of where they put key
+// (standAsRows). It answers the issue as the store reads it, whose running steps are the
+// implementer's and the reviewer's: a stopped task's step is no running step.
 func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) record.Issue {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -41,6 +43,10 @@ func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 				Type: roles[role].Type, Agent: claim.Agent(role + "-" + task)})
 		}
 	}
+	tasks = append(tasks, record.PlanTask{Issue: key, Generation: generation, Task: "z", PlanVersion: 1, BlockText: "Do z.",
+		State: record.TaskWaiting, Needs: []string{"a", "b", "c"}})
+	steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: "z", Position: 1, Role: "implementer",
+		Type: roles["implementer"].Type, Agent: "implementer-z"})
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		store := record.NewStore()
 		if err := store.PutPlan(t.Context(), tx, v, tasks, steps); err != nil {
@@ -134,7 +140,7 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 		}
 	})
 
-	// An issue of one task at a step of a role the deployment defines: the boot's resume by rule
+	// An issue of one task at a step of a role the issue's plan defines: the boot's resume by rule
 	// starts its suspended worker again, at step.
 	t.Run("the boot's resume of a step of the deployment", func(t *testing.T) {
 		const atStep = "LEGION-210"

@@ -53,10 +53,10 @@ func TestTheHeldNoticeNamesTheTopicNotifyServes(t *testing.T) {
 func TestAMergeAtAnotherHeadEndsAHeldCompletion(t *testing.T) {
 	t.Parallel()
 	words := "pull request acme/widgets#42 of task a is merged at head h1, not at this completion's commit h2, so this completion cannot move the task; nothing was recorded. " +
-		"If h1 holds your work, complete again with a report whose head is h1; otherwise your architect decides this issue's phase."
+		"If h1 holds your work, complete again with a report whose head is h1; otherwise open a pull request of the task's branch to its base and complete again."
 	intoIssue := heldPullRequest("h1")
 	intoIssue.State, intoIssue.MergedIntoIssueBase = PullRequestMerged, true
-	got, effects := Step(held(), pullRequestAt(300, intoIssue, true, true))
+	got, effects := Step(held(), pullRequestAt(300, intoIssue, true))
 	var owes, ends bool
 	for _, f := range effects {
 		switch f.Kind {
@@ -81,7 +81,7 @@ func TestAMergeAtAnotherHeadEndsAHeldCompletion(t *testing.T) {
 	toMain := heldPullRequest("h1")
 	toMain.State = PullRequestMerged
 	for _, start := range []State{held(), with(held(), func(s *State) { s.Tasks[0].PullState, s.Tasks[0].PullHead = PullRequestMerged, "h1" })} {
-		got, effects := Step(start, pullRequestAt(300, toMain, true, true))
+		got, effects := Step(start, pullRequestAt(300, toMain, true))
 		for _, f := range effects {
 			if f.Kind == EffectRefuse || f.Kind == EffectOweTask && f.Owe.Role == Implementer {
 				t.Errorf("merged to main at h1, the merge emitted %s: the hold ends as work on main, with no refusal and no implementer owed", encoded([]Effect{f}))
@@ -97,8 +97,38 @@ func TestAMergeAtAnotherHeadEndsAHeldCompletion(t *testing.T) {
 	}
 	mergedHere := heldPullRequest("h2")
 	mergedHere.State, mergedHere.MergedIntoIssueBase = PullRequestMerged, true
-	if got, _ := Step(held(), pullRequestAt(300, mergedHere, true, true)); got.Tasks[0].At != 3 {
+	if got, _ := Step(held(), pullRequestAt(300, mergedHere, true)); got.Tasks[0].At != 3 {
 		t.Errorf("the merge at the completion's own head h2 into another issue's branch left task a at %d, want 3: the completion applies", got.Tasks[0].At)
+	}
+}
+
+// After an into-issue merge at another head ends a held completion, the implementer opens a new pull
+// request (#43) of the task's branch to its base at the completion's commit h2. That pull request
+// becomes the task's own (MergedAsOwn is false for an into-issue merge, so followsMerge skips it and
+// ownPullRequest picks #43), and the implementer's next completion at h2 applies.
+func TestAnIntoIssueMergeEndsThenANewPullRequestApplies(t *testing.T) {
+	t.Parallel()
+	intoIssue := heldPullRequest("h1")
+	intoIssue.State, intoIssue.MergedIntoIssueBase = PullRequestMerged, true
+	ended, _ := Step(held(), pullRequestAt(300, intoIssue, true))
+	if ended.Tasks[0].At != 2 {
+		t.Fatalf("the into-issue merge left task a at %d, want 2: the hold ended and the implementer is owed again", ended.Tasks[0].At)
+	}
+	if run, ok := entryRun(ended.Runs, "a", 2, Implementer); !ok || run.Entry != 2 || !run.MovedBack || !run.Given {
+		t.Fatalf("the into-issue merge raised no new implementer entry at place 2: %+v", run)
+	}
+	if row := rowAt(ended.Rows, "a", 2, Implementer); row.Commit != "" || row.Record != "" {
+		t.Fatalf("the into-issue merge left the implementer's row holding the completion: %+v", row)
+	}
+	newPR := PullRequest{State: PullRequestOpen, Head: "h2", Repo: "acme/widgets", Number: 43, Branch: "legion/LEG-7",
+		WorkingCopy: `"$LEGION_WORKSPACE"`, Task: "a", MergeState: MergeStateClean}
+	ended, _ = Step(atPullRequest(ended, newPR), pullRequestAt(310, newPR, true))
+	ended.Tasks[0].PullState, ended.Tasks[0].PullHead = PullRequestOpen, "h2"
+	report := implementerReport()
+	report.Entry = 2
+	got, effects := Step(ended, NewReport(200, report))
+	if got.Tasks[0].At != 3 {
+		t.Fatalf("the completion at h2 on PR #43 left task a at %d, want 3: the completion applies; effects %s", got.Tasks[0].At, encoded(effects))
 	}
 }
 
@@ -114,7 +144,7 @@ func TestACloseEndsAHeldCompletion(t *testing.T) {
 	for _, head := range []string{"h1", "h2"} {
 		closed := heldPullRequest(head)
 		closed.State = PullRequestClosed
-		got, effects := Step(held(), pullRequestAt(300, closed, true, true))
+		got, effects := Step(held(), pullRequestAt(300, closed, true))
 		var owes, ends bool
 		for _, f := range effects {
 			switch f.Kind {
@@ -131,7 +161,7 @@ func TestACloseEndsAHeldCompletion(t *testing.T) {
 		}
 		lingering := held()
 		lingering.Lingers = true
-		if _, effects := Step(lingering, pullRequestAt(300, closed, true, true)); len(effects) != 0 {
+		if _, effects := Step(lingering, pullRequestAt(300, closed, true)); len(effects) != 0 {
 			t.Errorf("closed at %s while the tree lingers: the close emitted\n%s\nwant nothing", head, encoded(effects))
 		}
 	}
@@ -140,7 +170,7 @@ func TestACloseEndsAHeldCompletion(t *testing.T) {
 // A task whose steps passed holds no completion, so its own pull request's close (or its merge at
 // another head) ends no hold. Standing reads a passed task at its implementation step as
 // implementing, so without the guard the step would owe the implementer's start again and leave
-// the task passed, which the copy's one-live-start guarantee refutes (Workflow.Faults.PassedHoldEnd).
+// the task passed.
 // Its control: the same state with the task still running its step, where the close ends the hold.
 func TestAPassedTasksCloseEndsNoHold(t *testing.T) {
 	t.Parallel()
@@ -154,7 +184,7 @@ func TestAPassedTasksCloseEndsNoHold(t *testing.T) {
 		Rows: []Row{{Task: "a", Place: 1, Role: Implementer, Claim: "i", Commit: "a1", Completed: 1}},
 		Runs: []Run{{Task: "a", Place: 1, Role: Implementer, Claim: "i", Entry: 1, Given: true}},
 	}
-	got, effects := Step(passed, pullRequestAt(300, passed.PullRequest, true, true))
+	got, effects := Step(passed, pullRequestAt(300, passed.PullRequest, true))
 	if len(effects) != 0 || !reflect.DeepEqual(got.Tasks, passed.Tasks) || len(got.Owed) != 0 ||
 		len(got.RunningAgents) != 0 || len(got.AgentWaiters) != 0 {
 		t.Errorf("the close of a passed task's own pull request emitted\n%s\nand left tasks %+v, owed %+v, agents %+v and waiters %+v;"+
@@ -164,14 +194,45 @@ func TestAPassedTasksCloseEndsNoHold(t *testing.T) {
 	running := passed
 	running.Tasks = []Task{{ID: "a", Line: []LineStep{implementing}, At: 1, State: TaskRunning, PullState: PullRequestClosed,
 		PullHead: "a1"}}
-	if _, effects := Step(running, pullRequestAt(300, running.PullRequest, true, true)); len(effects) == 0 {
+	if _, effects := Step(running, pullRequestAt(300, running.PullRequest, true)); len(effects) == 0 {
 		t.Errorf("the close of a running task's own pull request emitted nothing; want the hold ended, its implementer owed again")
+	}
+}
+
+// A task whose steps passed holds no completion, on main or not, so its own pull request open at
+// another head tells nothing and open at its passed head moves nothing (record.PhaseAt reads a
+// passed task as done, so main's engine never raised the event for it). Each case starts from the
+// passed state of TestAPassedTasksCloseEndsNoHold with the pull request open. Its control: the same
+// state with the task still running its step, where the other head is told and the passed head
+// moves the task on.
+func TestAPassedTasksOpenPullRequestMovesAndTellsNothing(t *testing.T) {
+	t.Parallel()
+	implementing := LineStep{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true}
+	for _, head := range []string{"a2", "a1"} {
+		open := PullRequest{State: PullRequestOpen, Head: head, Repo: "acme/widgets", Number: 42}
+		passed := State{
+			Attests: true, RunningAgentsKnown: true, Generation: 1, PullRequest: open,
+			Tasks: []Task{{ID: "a", Line: []LineStep{implementing}, At: 1, State: TaskPassed, PassedHead: "a1",
+				JoinedHead: "a1", JoinedInputs: []Input{{Key: "head:a", Head: "a1"}}, PullState: PullRequestOpen, PullHead: head}},
+			Rows: []Row{{Task: "a", Place: 1, Role: Implementer, Claim: "i", Commit: "a1", Completed: 1}},
+			Runs: []Run{{Task: "a", Place: 1, Role: Implementer, Claim: "i", Entry: 1, Given: true}},
+		}
+		got, effects := Step(passed, pullRequestAt(300, open, true))
+		if len(effects) != 0 || !reflect.DeepEqual(got.Tasks, passed.Tasks) {
+			t.Errorf("the pull request of a passed task open at %s emitted\n%s\nand left tasks %+v; want nothing emitted and the task as it was",
+				head, encoded(effects), got.Tasks)
+		}
+		running := passed
+		running.Tasks = []Task{{ID: "a", Line: []LineStep{implementing}, At: 1, State: TaskRunning, PullState: PullRequestOpen, PullHead: head}}
+		if _, effects := Step(running, pullRequestAt(300, open, true)); len(effects) == 0 {
+			t.Errorf("the pull request of a running task open at %s emitted nothing; want the other head told or the task moved on", head)
+		}
 	}
 }
 
 // The loader computes PassedHeadOnMain at the task's passed head (WF-OM1), so the end of a hold as
 // work on main, which writes the head on main as the passed head, keeps the fact only where that
-// head is the passed head it was computed at, as a pass at a new head does (the copy's applyOnMain).
+// head is the passed head it was computed at, as a pass at a new head does.
 // Task a holds its completion at h2, and a person merged its passed head h0 to main outside its own
 // pull request. That pull request merged to main at h1 ends the hold at passed head h1, which the
 // loader never read, so the fact falls. The control: the pull request closed without merging ends
@@ -192,10 +253,19 @@ func TestAHoldEndedOnMainKeepsTheOnMainFactOnlyAtItsHead(t *testing.T) {
 		{"merged to main at h1", toMain, "h1", false},
 		{"closed without merging", closed, "h0", true},
 	} {
-		got, _ := Step(start, pullRequestAt(300, c.pr, true, true))
+		got, effects := Step(start, pullRequestAt(300, c.pr, true))
 		if a := got.Tasks[0]; a.At != 3 || a.PassedHead != c.head || a.PassedHeadOnMain != c.onMain {
 			t.Errorf("%s, task a is at %d with passed head %q and PassedHeadOnMain %v; want it at 3, its passed head %s, PassedHeadOnMain %v",
 				c.name, a.At, a.PassedHead, a.PassedHeadOnMain, c.head, c.onMain)
+		}
+		// The end of the hold as work on main (applyOnMain) carries the implementer's report, its
+		// record among it, to the step it moves the task to.
+		carried := false
+		for _, e := range effects {
+			carried = carried || e.Kind == EffectOweTask && e.Owe.Place == 3 && e.Owe.Report.Record == "rec-impl" && e.Owe.Report.Body == implBody
+		}
+		if !carried {
+			t.Errorf("%s, the move to step 3 carries no implementer's report with record rec-impl: %+v", c.name, effects)
 		}
 	}
 }
@@ -229,14 +299,16 @@ func held() State {
 func toldAt(id core.EffectID, head string) Effect {
 	return Effect{ID: id, Kind: EffectNotice, Notice: Notice{To: owner, Kind: "pull-request-missing", Task: "a", Place: 2, Why: "LEG-7's implementer completed at h2, and its pull request #42 on acme/widgets legion/LEG-7 is open at " + head +
 		" as the daemon records it, so LEG-7 stays in implementing: the daemon moves it on only on a pull request at the commit the completion reports. " +
-		"Tell its implementer (envoy_publish to `notifications.role.LEG-7/implementer`): if " + head + " holds h2, to stand on it (`jj -R \"$LEGION_WORKSPACE\" git fetch`, then `jj -R \"$LEGION_WORKSPACE\" new legion/LEG-7@origin`), and complete again with a report whose `head` is " + head + "; " +
+		"Tell its implementer (envoy_publish to `notifications.role.LEG-7/implementer`): if " + head + " holds h2, to stand on it (`jj -R \"$LEGION_WORKSPACE\" git fetch`, then, if it succeeds, `jj -R \"$LEGION_WORKSPACE\" new 'exactly(remote_bookmarks(exact:\"legion/LEG-7\", exact:\"origin\"), 1)'`), and complete again with a report whose `head` is " + head + "; " +
 		"if h2 is newer, GitHub did not move the pull request onto the push, so to carry it with an empty commit of its own (`jj -R \"$LEGION_WORKSPACE\" new --no-edit --insert-after @- -m 'LEG-7: carry the pull request to the pushed commit'`), push it, and complete there with a report whose `head` is that new `@-`. " +
 		"The daemon moves LEG-7 to the next step of its task once the pull request's head is the commit its completion reports. " +
 		"When the work should not go on, decide LEG-7's phase as for a pull request closed without merging."}}
 }
 
-func pullRequestAt(at core.Time, pr PullRequest, own, tells bool) Event {
-	return NewPullRequest(at, PullRequestEvent{Task: "a", PullRequest: pr, Own: own, Tells: tells})
+// pullRequestAt is a pull request event of task a's pr. Whether pr is the task's own pull request is
+// the core's judgement, from the State it applies to (State.OwnsPullRequest).
+func pullRequestAt(at core.Time, pr PullRequest, tells bool) Event {
+	return NewPullRequest(at, PullRequestEvent{Task: "a", PullRequest: pr, Tells: tells})
 }
 
 func atPullRequest(s State, pr PullRequest) State {
@@ -248,6 +320,9 @@ func heldSequences() []sequence {
 	closedAtCommit.State = PullRequestClosed
 	another := heldPullRequest("h2")
 	another.Number = 43
+	otherRepository := heldPullRequest("h2")
+	otherRepository.Repo = "other/widgets"
+	noneRecorded := atPullRequest(held(), PullRequest{})
 	stacked := heldPullRequest("h2")
 	stacked.State, stacked.MergedIntoIssueBase = PullRequestMerged, true
 	lingering := with(held(), func(s *State) { s.Lingers = true })
@@ -273,16 +348,17 @@ func heldSequences() []sequence {
 			start: heldAt("h1"),
 			steps: []step{
 				{NewReport(200, unread(implementerReport())), held(), []Effect{toldAt(1, "h1")}},
-				{pullRequestAt(300, heldPullRequest("h3"), true, true), with(atPullRequest(held(), heldPullRequest("h3")), func(s *State) { s.LastEffect = 2 }),
+				{pullRequestAt(300, heldPullRequest("h3"), true), with(atPullRequest(held(), heldPullRequest("h3")), func(s *State) { s.LastEffect = 2 }),
 					[]Effect{toldAt(2, "h3")}},
-				{pullRequestAt(400, heldPullRequest("h2"), true, true), with(atPullRequest(held(), heldPullRequest("h2")), func(s *State) {
+				{pullRequestAt(400, heldPullRequest("h2"), true), with(atPullRequest(held(), heldPullRequest("h2")), func(s *State) {
 					s.MovedAt = 400
 					s.Tasks[0].At = 3
 					s.Runs = append(s.Runs, run(3, Tester, cTester, 1))
 					s.Owed = []Owed{{Effect: 3, Claim: cTester, Task: "a", Place: 3, Role: Tester, Entry: 1}}
 					s.LastEffect = 6
 				}), []Effect{{ID: 3, Kind: EffectOweTask, Owe: Owe{Claim: cTester, Role: Tester, Task: "a", Place: 3, Phase: Testing, Entry: 1,
-					Report: Handoff{Word: "implement", Version: 1, Role: Implementer, Session: "s-impl", Head: "h2", Summary: "implemented", Body: implBody}}},
+					Report: Handoff{Word: "implement", Version: 1, Role: Implementer, Session: "s-impl", Head: "h2", Summary: "implemented", Body: implBody,
+						Record: "rec-impl"}}},
 					openStep(4, "LEG-7/a/3/tester/1", 3), finished(5, "a", 2, Implementer, Implementing, "implemented", ""),
 					stepEnd(6, StepRecord{Task: "a", Place: 2, Role: Implementer, Claim: cImplementer, Entry: 1, Result: ResultPassed,
 						Record: "rec-impl", Commit: "h2"})}},
@@ -293,15 +369,31 @@ func heldSequences() []sequence {
 			control: "Tells is not read, so a head already told is told again",
 			start:   held(),
 			steps: []step{
-				{pullRequestAt(300, heldPullRequest("h1"), true, false), held(), nil},
+				{pullRequestAt(300, heldPullRequest("h1"), false), held(), nil},
 			},
 		},
 		{
 			name:    "a pull request event of a pull request that is not the task's own moves nothing and changes nothing",
-			control: "Own is not read, so another pull request at the completion's commit moves the task on",
+			control: "the core does not compare the event's pull request with the one State holds, so another pull request at the completion's commit moves the task on",
 			start:   held(),
 			steps: []step{
-				{pullRequestAt(300, another, false, true), held(), nil},
+				{pullRequestAt(300, another, true), held(), nil},
+			},
+		},
+		{
+			name:    "a pull request event of the same number in another repository is not the task's own and changes nothing",
+			control: "the core compares the event's pull request with State's by number alone, so a pull request of another repository at the completion's commit moves the task on",
+			start:   held(),
+			steps: []step{
+				{pullRequestAt(300, otherRepository, true), held(), nil},
+			},
+		},
+		{
+			name:    "a pull request event where State holds no pull request is no task's own and changes nothing",
+			control: "the core takes a pull request event as the task's own where State holds none, so it moves the task on at the completion's commit",
+			start:   noneRecorded,
+			steps: []step{
+				{pullRequestAt(300, heldPullRequest("h2"), true), noneRecorded, nil},
 			},
 		},
 		{
@@ -309,7 +401,7 @@ func heldSequences() []sequence {
 			control: "the test of the implementer's completion removed, so the event tells of a completion no row holds",
 			start:   heldAt("h1"),
 			steps: []step{
-				{pullRequestAt(300, heldPullRequest("h3"), true, true), heldAt("h3"), nil},
+				{pullRequestAt(300, heldPullRequest("h3"), true), heldAt("h3"), nil},
 			},
 		},
 		{
@@ -317,7 +409,7 @@ func heldSequences() []sequence {
 			control: "the test of where the task stands removed, so the event moves a task at testing on",
 			start:   pastImplementing,
 			steps: []step{
-				{pullRequestAt(300, heldPullRequest("h2"), true, true), atPullRequest(pastImplementing, heldPullRequest("h2")), nil},
+				{pullRequestAt(300, heldPullRequest("h2"), true), atPullRequest(pastImplementing, heldPullRequest("h2")), nil},
 			},
 		},
 		{
@@ -325,8 +417,8 @@ func heldSequences() []sequence {
 			control: "the move on a pull request event does not read Lingers; and the notice of another head reads it",
 			start:   lingering,
 			steps: []step{
-				{pullRequestAt(300, heldPullRequest("h2"), true, true), atPullRequest(lingering, heldPullRequest("h2")), nil},
-				{pullRequestAt(400, heldPullRequest("h3"), true, true), with(atPullRequest(lingering, heldPullRequest("h3")), func(s *State) { s.LastEffect = 2 }),
+				{pullRequestAt(300, heldPullRequest("h2"), true), atPullRequest(lingering, heldPullRequest("h2")), nil},
+				{pullRequestAt(400, heldPullRequest("h3"), true), with(atPullRequest(lingering, heldPullRequest("h3")), func(s *State) { s.LastEffect = 2 }),
 					[]Effect{toldAt(2, "h3")}},
 			},
 		},
@@ -335,7 +427,7 @@ func heldSequences() []sequence {
 			control: "the notice names the claim the step's start ran under",
 			start:   checkerCompleted,
 			steps: []step{
-				{pullRequestAt(300, heldPullRequest("h3"), true, true), with(atPullRequest(checkerCompleted, heldPullRequest("h3")), func(s *State) { s.LastEffect = 1 }),
+				{pullRequestAt(300, heldPullRequest("h3"), true), with(atPullRequest(checkerCompleted, heldPullRequest("h3")), func(s *State) { s.LastEffect = 1 }),
 					[]Effect{toldAt(1, "h3")}},
 			},
 		},
@@ -347,7 +439,7 @@ func heldSequences() []sequence {
 			control: "the end of a hold does not read Lingers; or the move on a pull request event does not ask whether the pull request lets an implementation move",
 			start:   lingering,
 			steps: []step{
-				{pullRequestAt(300, closedAtCommit, true, true), atPullRequest(lingering, closedAtCommit), nil},
+				{pullRequestAt(300, closedAtCommit, true), atPullRequest(lingering, closedAtCommit), nil},
 			},
 		},
 		{
@@ -366,7 +458,8 @@ func heldSequences() []sequence {
 					s.Owed = []Owed{{Effect: 1, Claim: cTester, Task: "a", Place: 3, Role: Tester, Entry: 1}}
 					s.LastEffect = 4
 				}), []Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cTester, Role: Tester, Task: "a", Place: 3, Phase: Testing, Entry: 1,
-					Report: Handoff{Word: "implement", Version: 1, Role: Implementer, Session: "s-impl", Head: "h2", Summary: "implemented", Body: implBody}}},
+					Report: Handoff{Word: "implement", Version: 1, Role: Implementer, Session: "s-impl", Head: "h2", Summary: "implemented", Body: implBody,
+						Record: "rec-impl"}}},
 					openStep(2, "LEG-7/a/3/tester/1", 1), finished(3, "a", 2, Implementer, Implementing, "implemented", ""),
 					stepEnd(4, StepRecord{Task: "a", Place: 2, Role: Implementer, Claim: cImplementer, Entry: 1, Result: ResultPassed,
 						Record: "rec-impl", Commit: "h2"})}},

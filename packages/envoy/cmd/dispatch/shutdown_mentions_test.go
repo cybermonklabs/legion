@@ -375,6 +375,8 @@ func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnce(t *test
 // start. It does not call t.Parallel, as at the base; the successor's outbox takes the hold the
 // old process gave up as it stopped, so no claim lease or sweep interval stands between the old
 // process's exit and the sends, and the bound is read off when the listener took the last send.
+//
+//nolint:paralleltest // as at the base: it runs its old process and its successor in two reserved Dispatch slots.
 func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
 	listener := newHandoverListener(t)

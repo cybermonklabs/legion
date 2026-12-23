@@ -14,13 +14,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
-// taskRecords holds the report snapshot under test and a transaction that minted its runs.
+// taskRecords holds the report snapshot under test and a transaction that minted its runs, with
+// the runner's context of that transaction (scoped: its commit scope and its held record of the
+// project barrier, runnerTx).
 type taskRecords struct {
 	record.Store
-	tx    pgx.Tx
-	issue *record.Issue
-	plan  *record.StoredPlan
-	rows  []record.PhaseRow
+	tx     pgx.Tx
+	scoped context.Context
+	issue  *record.Issue
+	plan   *record.StoredPlan
+	rows   []record.PhaseRow
 }
 
 func (s taskRecords) Issue(context.Context, pgx.Tx, string) (*record.Issue, error) {
@@ -226,10 +229,10 @@ func TestAReviewersStartNamesTheRoundOfItsOwnTask(t *testing.T) {
 	}
 }
 
-// A custom review step reads the commit from the stored run selected by claim, task and entry, and
-// from that run's recorded type. Another task's report row, a later plan type, or an already named
-// task must not add a sentence.
-func TestADeploymentReviewNamesOnlyTheRoundOfItsSelectedRun(t *testing.T) {
+// A review step of a role the plan defines reads the commit from the stored run selected by claim,
+// task and entry, and from that run's recorded type, through its agent's review history. Another
+// task's report row, a later plan type, or an already named task must not add a sentence.
+func TestAPlanRolesReviewNamesOnlyTheRoundOfItsSelectedRun(t *testing.T) {
 	t.Parallel()
 	const work = "Review the task."
 	for _, tc := range []struct {
@@ -283,11 +286,14 @@ func TestADeploymentReviewNamesOnlyTheRoundOfItsSelectedRun(t *testing.T) {
 					issue.Running[i].Role, issue.Running[i].Phase = "critic", phase.Step
 				}
 			}
+			first, second := agentClaim(t, roundKey, "reviewer"), agentClaim(t, roundKey, "reviewer-2")
 			rows := []record.PhaseRow{
-				{Issue: roundKey, Role: "critic", Claim: agentClaim(t, roundKey, "reviewer"), StepTask: "a", StepPlace: 3,
-					Entry: 1, EntryTask: work, ReviewedHead: stepCommitX},
-				{Issue: roundKey, Role: "critic", Claim: agentClaim(t, roundKey, "reviewer-2"), StepTask: "b", StepPlace: 3,
-					Entry: 2, EntryTask: work, ReviewedHead: stepCommitY},
+				{Issue: roundKey, Role: "critic", Claim: first, StepTask: "a", StepPlace: 3,
+					Entry: 1, EntryTask: work, ReviewedHead: stepCommitX,
+					Reviews: map[claim.Token]record.ReviewRead{first: {Head: stepCommitX, Entry: 1}}},
+				{Issue: roundKey, Role: "critic", Claim: second, StepTask: "b", StepPlace: 3,
+					Entry: 2, EntryTask: work, ReviewedHead: stepCommitY,
+					Reviews: map[claim.Token]record.ReviewRead{second: {Head: stepCommitY, Entry: 2}}},
 			}
 			records := taskRecordsAt(t, issue, stored, rows)
 			if tc.planChanged {

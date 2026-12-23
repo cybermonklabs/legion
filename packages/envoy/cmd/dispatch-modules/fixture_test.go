@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -12,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
-// The paths of a fixture repository, from its root.
 const (
 	dispatchDir = tables.EnvoyTree + "/internal/dispatch"
 	fixtureLint = tables.EnvoyTree + "/" + lintFile
@@ -20,11 +20,8 @@ const (
 	fixtureMod  = "example.com/fixture"
 )
 
-// fixtureList is the fixture's lint-packages.txt, from its root.
-var fixtureList = tables.EnvoyTree + "/" + lintPackagesFile
+var fixtureMarkers = tables.EnvoyTree + "/" + lintPackagesDir
 
-// handLintFile is a lint file with rules and exclusions written by hand before and after each pair
-// of markers.
 var handLintFile = `version: "2"
 linters:
   default: none
@@ -38,8 +35,6 @@ linters:
             - pkg: example.com/forbidden
               desc: written by hand
         ` + rulesSection.begin + `
-        stale-rule-that-write-replaces:
-          files: ['$all']
         ` + rulesSection.end + `
     forbidigo:
       forbid:
@@ -57,15 +52,12 @@ issues:
   max-same-issues: 0
 `
 
-// fixture is a repository with dispatch-server.md, packages/envoy/go.mod of the module
-// example.com/fixture, the lint file, an empty baseline and lint list, and files added.
 func fixture(files map[string]string) map[string]string {
 	repo := map[string]string{
 		tables.ArchitectureDir + "/dispatch-server.md": "---\ntitle: Dispatch server\n---\nDispatch.\n",
 		tables.EnvoyTree + "/go.mod":                   "module " + fixtureMod + "\n\ngo 1.26\n",
 		fixtureLint:                                    handLintFile,
 		fixtureBase:                                    "",
-		fixtureList:                                    "",
 	}
 	for name, data := range files {
 		repo[name] = data
@@ -73,20 +65,17 @@ func fixture(files map[string]string) map[string]string {
 	return repo
 }
 
-// moduleSpec is one module note of a fixture: its depends_on and its claims.
 type moduleSpec struct {
 	deps   []string
 	claims []string
 }
 
-// moduleRepo is a fixture repository with the module notes and the files.
 func moduleRepo(modules map[string]*moduleSpec, files map[string]string) map[string]string {
 	repo := fixture(files)
 	maps.Copy(repo, moduleNotes(modules))
 	return repo
 }
 
-// moduleNotes are the module notes' files alone, to write over a fixture's notes.
 func moduleNotes(modules map[string]*moduleSpec) map[string]string {
 	notes := map[string]string{}
 	for id, m := range modules {
@@ -96,12 +85,10 @@ func moduleNotes(modules map[string]*moduleSpec) map[string]string {
 	return notes
 }
 
-// moduleNote is the note dispatch-<id>.md of a module, with its depends_on and claims.
 func moduleNote(id string, dependsOn []string, claims ...string) (string, string) {
 	return tables.ArchitectureDir + "/dispatch-" + id + ".md", noteText("dispatch-server", dependsOn, claims...)
 }
 
-// noteText is a note's file with its parent, depends_on and claims.
 func noteText(parent string, dependsOn []string, claims ...string) string {
 	text := "---\nparent: " + parent + "\n"
 	if len(dependsOn) > 0 {
@@ -114,7 +101,6 @@ func noteText(parent string, dependsOn []string, claims ...string) string {
 	return text + "---\nA note.\n"
 }
 
-// writeRepo writes a fixture repository under a directory of the test's and returns its root.
 func writeRepo(t *testing.T, files map[string]string) string {
 	t.Helper()
 	root := t.TempDir()
@@ -131,16 +117,12 @@ func putFiles(t *testing.T, root string, files map[string]string) {
 	}
 }
 
-// runCommand runs the command line from the fixture's packages/envoy and returns its exit status
-// and its standard error.
 func runCommand(t *testing.T, root string, args ...string) (int, string) {
 	t.Helper()
 	status, _, stderr := runCommandOutput(t, root, args...)
 	return status, stderr
 }
 
-// runCommandOutput runs the command line from the fixture's packages/envoy and returns its exit
-// status, its standard output and its standard error.
 func runCommandOutput(t *testing.T, root string, args ...string) (int, string, string) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
@@ -148,36 +130,53 @@ func runCommandOutput(t *testing.T, root string, args ...string) (int, string, s
 	return status, stdout.String(), stderr.String()
 }
 
-// mustWrite runs write in the fixture, fails the test where it fails, and returns the rules it
-// wrote, by name.
 func mustWrite(t *testing.T, root string) map[string]rule {
 	t.Helper()
 	if status, stderr := runCommand(t, root, "write"); status != 0 {
 		t.Fatalf("write exits %d: %s", status, stderr)
 	}
-	rules, _ := readFixtureLint(t, root)
+	rules, _ := readConfig(t, root)
 	return rules
 }
 
-// readFixtureLint reads back the rules and the depguard exclusions of the fixture's lint file.
-func readFixtureLint(t *testing.T, root string) (map[string]rule, []exclusion) {
+func mustConfig(t *testing.T, root string) []byte {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(fixtureLint)))
+	repo, err := findRepository(filepath.Join(root, tables.EnvoyTree))
 	if err != nil {
 		t.Fatal(err)
 	}
-	rules, exclusions, err := readLintFile(data)
+	m, err := buildModel(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := lintConfigOf(repo, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func readConfig(t *testing.T, root string) (map[string]rule, []exclusion) {
+	t.Helper()
+	rules, exclusions, err := readLintFile(mustConfig(t, root))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return rules, exclusions
 }
 
-// outputs returns the bytes of write's three outputs in the fixture.
 func outputs(t *testing.T, root string) map[string]string {
 	t.Helper()
+	names := []string{fixtureLint, fixtureBase}
+	entries, err := os.ReadDir(filepath.Join(root, filepath.FromSlash(fixtureMarkers)))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		names = append(names, fixtureMarkers+"/"+entry.Name())
+	}
 	read := map[string]string{}
-	for _, name := range []string{fixtureLint, fixtureList, fixtureBase} {
+	for _, name := range names {
 		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(name)))
 		if err != nil {
 			t.Fatal(err)
@@ -187,7 +186,69 @@ func outputs(t *testing.T, root string) map[string]string {
 	return read
 }
 
-// compiled compiles a rule as depguard reads it.
+func listText(t *testing.T, root string) string {
+	t.Helper()
+	patterns, err := tables.ReadLintPackages(os.DirFS(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(patterns) == 0 {
+		return ""
+	}
+	return strings.Join(patterns, "\n") + "\n"
+}
+
+func markerFiles(t *testing.T, patterns ...string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	for _, pattern := range patterns {
+		name, err := tables.LintMarker(pattern)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[fixtureMarkers+"/"+name] = pattern + "\n"
+	}
+	return files
+}
+
+func editList(t *testing.T, root string, edit func(string) string) {
+	t.Helper()
+	text := edit(listText(t, root))
+	if err := os.RemoveAll(filepath.Join(root, filepath.FromSlash(fixtureMarkers))); err != nil {
+		t.Fatal(err)
+	}
+	putFiles(t, root, markerFiles(t, listPatterns([]byte(text))...))
+}
+
+func swapMarkers(t *testing.T, root string) {
+	t.Helper()
+	dir := filepath.Join(root, filepath.FromSlash(fixtureMarkers))
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) < 2 {
+		t.Fatalf("the fixture's markers are %v, %v; want two at least", entries, err)
+	}
+	first, second := filepath.Join(dir, entries[0].Name()), filepath.Join(dir, entries[1].Name())
+	a, errA := os.ReadFile(first)
+	b, errB := os.ReadFile(second)
+	if err := errors.Join(errA, errB); err != nil {
+		t.Fatal(err)
+	}
+	putFiles(t, root, map[string]string{
+		fixtureMarkers + "/" + entries[0].Name(): string(b),
+		fixtureMarkers + "/" + entries[1].Name(): string(a),
+	})
+}
+
+func listPatterns(data []byte) []string {
+	var patterns []string
+	for line := range strings.Lines(string(data)) {
+		if line = strings.TrimSpace(line); line != "" {
+			patterns = append(patterns, line)
+		}
+	}
+	return patterns
+}
+
 func compiled(t *testing.T, r rule) compiledRule {
 	t.Helper()
 	c, err := compileRule(r)
@@ -197,7 +258,6 @@ func compiled(t *testing.T, r rule) compiledRule {
 	return c
 }
 
-// ruleNames gives the names of the rules that start with prefix, sorted.
 func ruleNames(rules map[string]rule, prefix string) []string {
 	var names []string
 	for name := range rules {
@@ -209,7 +269,6 @@ func ruleNames(rules map[string]rule, prefix string) []string {
 	return names
 }
 
-// entriesNaming gives the rules whose deny or allow list holds entry.
 func entriesNaming(rules map[string]rule, entry string) []string {
 	var names []string
 	for name, r := range rules {

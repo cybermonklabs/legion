@@ -6,6 +6,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -53,6 +54,9 @@ func startResultBroker(t *testing.T, status int, answer map[string]any) *resultB
 			http.Error(w, "the stand-in broker answers its token endpoint alone", http.StatusNotFound)
 			return
 		}
+		if got := r.UserAgent(); got != brokerUserAgent {
+			t.Errorf("result-grant exchange User-Agent = %q, want %q", got, brokerUserAgent)
+		}
 		b.mu.Lock()
 		b.forms = append(b.forms, r.PostForm)
 		b.proofs = append(b.proofs, r.Header.Get("DPoP"))
@@ -93,6 +97,15 @@ func placeholderGrantOf(t *testing.T, held string, hosts ...string) map[string]a
 			Names: map[string]oauthwire.AirlockName{oauthwire.AirlockResultsName: {Value: held, Slots: map[string]string{"value": held}, Hosts: hosts}},
 		},
 	}
+}
+
+func placeholderGrantWithProxyPassword(t *testing.T, password string) map[string]any {
+	t.Helper()
+	answer := placeholderGrant(t)
+	release := answer[oauthwire.ExtraProxy].(oauthwire.AirlockRelease)
+	release.ProxyPassword = password
+	answer[oauthwire.ExtraProxy] = release
+	return answer
 }
 
 // runnerTokenEndpoint is the stand-in for the runner's OIDC token endpoint, which answers the
@@ -207,10 +220,11 @@ const capturedResultsHost = "dispatch.ci-results.test"
 
 // TestResultGrantGivesGitTheRunsProxy: result-grant's command is a child of an airlock release as
 // the exec form's is, so git under it takes the run's proxy for the host the results name binds
-// (gitProxyPairs): one pair at index 0, whose value is the command's HTTPS_PROXY, a
-// GIT_CONFIG_COUNT of 1, and no credential pair, since the results name binds no GitHub host. The
-// stand-in token endpoint answers what a real broker answered the trade (result-grant-answer.json,
-// its placeholder one of the test's own, readCapture), and DISPATCH_URL names the host it binds.
+// (gitProxyPairs): at index 0 the proxy pair, whose value is the command's HTTPS_PROXY, and at 1
+// its auth-method pair, a GIT_CONFIG_COUNT of 2, and no credential pair, since the results name
+// binds no GitHub host. The stand-in token endpoint answers what a real broker answered the trade
+// (result-grant-answer.json, its placeholder one of the test's own, readCapture), and DISPATCH_URL
+// names the host it binds.
 func TestResultGrantGivesGitTheRunsProxy(t *testing.T) {
 	var answer map[string]any
 	if err := json.Unmarshal(readCapture(t, "result-grant-answer.json"), &answer); err != nil {
@@ -228,7 +242,7 @@ func TestResultGrantGivesGitTheRunsProxy(t *testing.T) {
 	if proxy == "" {
 		t.Fatal("the child has no HTTPS_PROXY")
 	}
-	requireGitPairs(t, envEntries(stdout), proxyPair(capturedResultsHost, proxy))
+	requireGitPairs(t, envEntries(stdout), proxyPairs(capturedResultsHost, proxy)...)
 }
 
 // TestResultGrantsCommandGetsNoOIDCRequest: result-grant asks GitHub for the run's token with the
@@ -305,45 +319,108 @@ func TestResultGrantRefusesADispatchURLOutsideTheGrant(t *testing.T) {
 	}
 }
 
-// TestResultGrantMasksThePlaceholderInAGitHubJob: in a GitHub job the placeholder is the proxy's
-// password, which a proxy's error can quote, so the first thing printed masks it in the job's log.
-func TestResultGrantMasksThePlaceholderInAGitHubJob(t *testing.T) {
+// TestResultGrantsUnboundHostRefusalQuotesNoHostOfTheBroker: the refusal of a DISPATCH_URL whose
+// host the grant does not bind prints before the mask, on stderr, which the step that runs
+// result-grant sends to the job's log, so it names DISPATCH_URL's host and none of the hosts the
+// broker's answer binds. Here one of those holds a line break and a workflow command, which would
+// write a workflow command of the answer's own into the log, and one holds the placeholder, which
+// the log would show unmasked. In a GitHub job and outside one, result-grant exits 1 with nothing
+// on stdout, and stderr names DISPATCH_URL's host and holds no line that starts "::", no line of a
+// host the broker bound and no placeholder.
+func TestResultGrantsUnboundHostRefusalQuotesNoHostOfTheBroker(t *testing.T) {
 	t.Parallel()
-	broker := startResultBroker(t, http.StatusOK, placeholderGrant(t))
-	stdout, stderr, exit := runResultGrant(t, broker, "GITHUB_ACTIONS=true")
-	if exit != 0 || !strings.HasPrefix(stdout, "::add-mask::"+resultPlaceholder+"\n") {
-		t.Fatalf("result-grant in a GitHub job = exit %d, stdout %q (%s); want it to start ::add-mask::%s", exit, stdout, stderr, resultPlaceholder)
+	const unbound = "dispatch.elsewhere.test"
+	bound := []string{"evil.example.test\n::warning::planted", resultPlaceholder + ".example.test", resultHost}
+	for _, job := range []struct {
+		name string
+		env  []string
+	}{{"github-job", []string{"GITHUB_ACTIONS=true"}}, {"no-job", nil}} {
+		t.Run(job.name, func(t *testing.T) {
+			broker := startResultBroker(t, http.StatusOK, placeholderGrant(t, bound...))
+			stdout, stderr, exit := runResultGrant(t, broker, append([]string{"DISPATCH_URL=https://" + unbound}, job.env...)...)
+			if exit != 1 || stdout != "" || !strings.Contains(stderr, unbound) {
+				t.Errorf("result-grant with DISPATCH_URL=https://%s = exit %d, stdout %q, stderr %q; want exit 1, nothing on stdout and a refusal naming %s", unbound, exit, stdout, stderr, unbound)
+			}
+			for _, line := range strings.Split(stderr, "\n") {
+				if strings.HasPrefix(line, "::") {
+					t.Errorf("result-grant's stderr holds the line %q, which the job's log reads as a workflow command", line)
+				}
+			}
+			for _, host := range bound {
+				for _, line := range strings.Split(host, "\n") {
+					if strings.Contains(stderr, line) {
+						t.Errorf("result-grant's stderr %q holds %q, of a host the broker bound", stderr, line)
+					}
+				}
+			}
+			if strings.Contains(stderr, resultPlaceholder) {
+				t.Errorf("result-grant's stderr %q holds the placeholder, which no mask covers yet", stderr)
+			}
+		})
 	}
 }
 
-// TestResultGrantRefusesAPlaceholderOutsideTheBrokersForm: the placeholder goes on stdout in the
-// mask's workflow command, so one that holds a line break would let the broker's answer write
-// workflow commands of its own into the job's log. A placeholder that is not the result grant's
-// prefix and exactly placeholder.Length characters of placeholder.Alphabet, as the broker mints
-// one, is refused in a GitHub job and outside one: result-grant exits 1 with nothing on stdout -
-// no mask, and no environment printed by a command it ran - and stderr is exactly the one fixed
-// refusal line, which names the form by its public prefix and placeholder.Length, so a refusal
-// that quotes any part of the answered placeholder, of any length, fails. Each row but R7 breaks
-// one clause of the form and keeps the others: R1 to R3 the prefix, R4 and R5 the length, R6 the
-// alphabet, and R8 and R9 the result grant's kind, with a well-formed placeholder of another
-// kind. R7 is the attack the check stops, and breaks the length and the alphabet at once.
-// TestResultGrantMasksThePlaceholderInAGitHubJob is the control: resultPlaceholder is of the
-// form, and runs.
+func TestResultGrantMasksCredentialsBeforeTheChildRuns(t *testing.T) {
+	t.Parallel()
+	const password = "airlock-AaBbCcDdEeFfGgHhIiJjKkLl01234567"
+	for _, c := range []struct{ name, proxyPassword, masks string }{
+		{"legacy", resultPlaceholder, "::add-mask::" + resultPlaceholder + "\n"},
+		{"distinct", password, "::add-mask::" + resultPlaceholder + "\n::add-mask::" + password + "\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			broker := startResultBroker(t, http.StatusOK, placeholderGrantWithProxyPassword(t, c.proxyPassword))
+			stdout, stderr, exit := runResultGrant(t, broker, "GITHUB_ACTIONS=true")
+			if exit != 0 {
+				t.Fatalf("result-grant exited %d: %s", exit, stderr)
+			}
+			basic := base64.StdEncoding.EncodeToString([]byte("agent-secrets:" + c.proxyPassword))
+			childOutput, ok := strings.CutPrefix(stdout, c.masks+"::add-mask::"+basic+"\n")
+			if !ok || strings.Contains(childOutput, "::add-mask::") {
+				t.Fatal("result-grant did not emit exactly the expected masks before the child output")
+			}
+			if got, _ := childVar(childOutput, oauthwire.AirlockResultsName); got != resultPlaceholder {
+				t.Error("the child's results token is not the application placeholder")
+			}
+			proxy, _ := childVar(childOutput, "HTTPS_PROXY")
+			parsed, err := url.Parse(proxy)
+			if err != nil || parsed.Host != "127.0.0.1:13381" {
+				t.Fatal("the child did not get the airlock proxy URL")
+			}
+			if got, _ := parsed.User.Password(); got != c.proxyPassword {
+				t.Error("the child's proxy URL did not use the broker's proxy password")
+			}
+		})
+	}
+}
+
+func TestResultGrantRejectsWorkflowCommandInProxyPassword(t *testing.T) {
+	t.Parallel()
+	answer := placeholderGrantWithProxyPassword(t, "airlock-test\n::warning::planted")
+	broker := startResultBroker(t, http.StatusOK, answer)
+	stdout, stderr, exit := runResultGrant(t, broker, "GITHUB_ACTIONS=true")
+	if exit != 1 || stdout != "" {
+		t.Fatalf("result-grant with an invalid proxy password = exit %d, stdout %q; want refusal before any mask or child output", exit, stdout)
+	}
+	if !strings.Contains(stderr, "invalid proxy_password") || strings.Contains(stderr, "airlock-test") || strings.Contains(stderr, "planted") {
+		t.Fatal("result-grant did not diagnose the invalid proxy password without printing it")
+	}
+}
+
+// TestResultGrantRefusesAPlaceholderOutsideTheBrokersForm: the client refuses a placeholder that
+// is not of the form the broker mints a result grant's in (cipherclient.ErrPlaceholderForm, whose
+// own test breaks each clause of the form), and result-grant prints that refusal in a GitHub job
+// and outside one: it exits 1 with nothing on stdout - no mask, and no environment printed by a
+// command it ran - and stderr is exactly the one fixed refusal line, so a refusal that quotes any
+// part of the answered placeholder, of any length, fails. R7 is the attack the check stops: a line
+// break and a workflow command after a well-formed placeholder, which the mask's line would write
+// into the job's log. R8 and R9 are well-formed placeholders of another kind than the result
+// grant's. TestResultGrantMasksCredentialsBeforeTheChildRuns is the control: resultPlaceholder is
+// of the form, and runs.
 func TestResultGrantRefusesAPlaceholderOutsideTheBrokersForm(t *testing.T) {
 	t.Parallel()
-	results := placeholder.MintedPrefix(oauthwire.AirlockResultsWord)
-	refusal := fmt.Sprintf("agent-secrets result-grant: the broker answered a placeholder that is not of the form it mints a result grant's in (%s and %d letters and digits); nothing was run\n",
-		results, placeholder.Length)
-	tail := resultPlaceholder[len(results):]
-	changed := []byte(resultPlaceholder)
-	changed[len(results)/2]++
+	refusal := fmt.Sprintf(placeholderFormRefusal, cipherclient.ErrPlaceholderForm)
+	tail := resultPlaceholder[len(placeholder.MintedPrefix(oauthwire.AirlockResultsWord)):]
 	for _, c := range []struct{ row, name, held string }{
-		{"R1", "the tail alone", tail},
-		{"R2", "a middle byte of the prefix changed", string(changed)},
-		{"R3", "a space before", " " + resultPlaceholder},
-		{"R4", "one character too few", resultPlaceholder[:len(resultPlaceholder)-1]},
-		{"R5", "one character too many", resultPlaceholder + "c"},
-		{"R6", "a line break in place of the last character", resultPlaceholder[:len(resultPlaceholder)-1] + "\n"},
 		{"R7", "a line break and a workflow command after it", resultPlaceholder + "\n::warning::planted"},
 		{"R8", "a secret release's placeholder", placeholder.Prefix + tail},
 		// cmd/cipher does not import internal/cipher/oauth, which names the approve kind's word.
@@ -364,6 +441,38 @@ func TestResultGrantRefusesAPlaceholderOutsideTheBrokersForm(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestResultGrantNamesABadExpiresInBeforeThePlaceholdersForm: an answer with both a placeholder
+// outside the result grant's form and expires_in 0 is refused for its expires_in, not for the
+// form: exit 1, nothing on stdout, and stderr exactly the line of expires_in 0 beside a placeholder
+// of the form, from another broker whose address alone differs. A client that checks the form
+// first prints the form's refusal here.
+func TestResultGrantNamesABadExpiresInBeforeThePlaceholdersForm(t *testing.T) {
+	t.Parallel()
+	zero := func(held string) map[string]any {
+		answer := placeholderGrantOf(t, held)
+		answer["expires_in"] = 0
+		return answer
+	}
+	for _, job := range []struct {
+		name string
+		env  []string
+	}{{"github-job", []string{"GITHUB_ACTIONS=true"}}, {"no-job", nil}} {
+		t.Run(job.name, func(t *testing.T) {
+			alone := startResultBroker(t, http.StatusOK, zero(resultPlaceholder))
+			_, want, _ := runResultGrant(t, alone, job.env...)
+			if !strings.Contains(want, "answered no usable expires_in") {
+				t.Fatalf("result-grant beside expires_in 0 alone printed %q; want its expires_in refusal", want)
+			}
+			both := startResultBroker(t, http.StatusOK, zero(resultPlaceholder+"\n::warning::planted"))
+			want = strings.ReplaceAll(want, alone.Listener.Addr().String(), both.Listener.Addr().String())
+			stdout, stderr, exit := runResultGrant(t, both, job.env...)
+			if exit != 1 || stdout != "" || stderr != want {
+				t.Errorf("result-grant beside a placeholder outside the form and expires_in 0 = exit %d, stdout %q, stderr %q; want exit 1, nothing on stdout and exactly %q", exit, stdout, stderr, want)
+			}
+		})
 	}
 }
 

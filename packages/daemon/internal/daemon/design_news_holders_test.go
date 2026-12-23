@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -345,7 +346,7 @@ func TestADesignNewsOfAStepAKeyedAgentWorksReachesThatAgentsClaim(t *testing.T) 
 	}
 
 	ownMachine := r.machine(reconcileRoot, claim.RoleTester, supervise.StateIdle, "", 1)
-	keyedMachine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: keyed, Project: "legion", Tree: reconcileRoot, Issue: reconcileRoot,
+	keyedMachine, _, err := createPinnedForTest(t, r.sup, r.ctx, supervise.Claim{Token: keyed, Project: "legion", Tree: reconcileRoot, Issue: reconcileRoot,
 		Role: claim.RoleTester, State: supervise.StateIdle, Generation: 1, Session: "ses-keyed", SessionFile: "/tmp/keyed.jsonl",
 		GivenEntry: 1}, "")
 	if err != nil {
@@ -358,7 +359,7 @@ func TestADesignNewsOfAStepAKeyedAgentWorksReachesThatAgentsClaim(t *testing.T) 
 		!reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{heldItem(reconcileRoot, 4)}) {
 		t.Fatalf("the keyed agent's task carries %+v, want the news-only item of the spec from 4 to 5", news)
 	}
-	ownMachine.Wait()
+	testwait.Returns(t, "the tester's own machine's decisions in flight to end", ownMachine.Wait)
 	if pending := ownMachine.Claim().Pending; pending != nil {
 		t.Fatalf("the tester's own claim holds %+v, want nothing: the keyed agent works the tester's step", pending)
 	}
@@ -762,7 +763,7 @@ func TestTwoClaimsOfOneRoleAreEachToldAtTheirOwnStepsEntryAndTask(t *testing.T) 
 
 	machines := map[string]*supervise.Machine{}
 	for task, claimed := range held {
-		machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: claimed.token, Project: "legion", Tree: reconcileRoot, Issue: reconcileRoot,
+		machine, _, err := createPinnedForTest(t, r.sup, r.ctx, supervise.Claim{Token: claimed.token, Project: "legion", Tree: reconcileRoot, Issue: reconcileRoot,
 			Role: claim.RoleTester, State: supervise.StateIdle, Generation: 1, Session: "ses-" + string(claimed.agent),
 			SessionFile: "/tmp/" + string(claimed.agent) + ".jsonl", GivenEntry: claimed.entry}, "")
 		if err != nil {
@@ -787,7 +788,7 @@ func TestTwoClaimsOfOneRoleAreEachToldAtTheirOwnStepsEntryAndTask(t *testing.T) 
 		}
 	}
 	tells("a")
-	machines["b"].Wait()
+	testwait.Returns(t, "the task b tester's machine's decisions in flight to end", machines["b"].Wait)
 	if pending := machines["b"].Claim().Pending; pending != nil {
 		t.Fatalf("task a's news-only start left task b's claim %s holding %+v, want nothing: it tells its own claim alone", held["b"].token, pending)
 	}

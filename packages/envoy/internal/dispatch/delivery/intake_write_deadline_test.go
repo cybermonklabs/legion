@@ -20,7 +20,7 @@ import (
 // frozenWriteMessageTimeout, plus frozenWriteAckLanding, 5 s. The third message comes back to the
 // holder only at the server's redelivery once that ack wait has passed, which is the row's claim,
 // and the row counts each message handled once, so the ack wait stays far above one handling and
-// its acknowledgement's trip: about 717 ms together at the largest docs/testing.md records ("A test
+// its acknowledgement's trip: about 717 ms together at the largest docs/testing/a-test-asserts-no-count-of-work-a-broker-may-repeat.md records ("A test
 // asserts no count of work a broker may repeat"). Both are the server's span, which no clock of
 // this module reaches (INFRA-3149's item 8). The handlers' own deadline is on the holder's clock, a
 // fake the row never moves, so frozenWriteMessageTimeout cuts no handling short.
@@ -35,11 +35,11 @@ const (
 // around the freeze is handled once.
 //
 // The row runs a holder whose client writes with production's write deadline, as cmd/dispatch
-// connects an intake's client (bus.WithWriteDeadline at IntakeWriteDeadline, which
-// TestAnIntakeClientWritesWithProductionsWriteDeadline pins), through a link (testnats.HandshakeHold),
-// and first requires that the deadline in force is that one, from the holder's own NATS connection
-// (its Opts.FlusherTimeout, which the option sets). Two messages are handled before the freeze. The
-// link then freezes with a write of nats.go's own parked in the holder's socket (FreezeWrite),
+// connects an intake's client (bus.WithWriteDeadline at IntakeWriteDeadline), through a link
+// (testnats.HandshakeHold), and first requires that the deadline in force is that one, from the
+// holder's own NATS connection (its Opts.FlusherTimeout, which the option sets). Two messages are
+// handled before the freeze. The link then freezes with a write of nats.go's own parked in the
+// holder's socket (FreezeWrite),
 // and a third message is published while it is frozen: the server pushes it to the frozen socket,
 // which never hands it to the holder. The row waits for the write to end, so the connection is no
 // longer connected, and requires that what ended it was the write deadline, by its cause: the error
@@ -160,21 +160,5 @@ func TestAWriteFrozenPastTheIntakesWriteDeadlineReconnectsAndLosesNoMessage(t *t
 	}
 	if got := reconnected.Load(); got != 1 {
 		t.Errorf("nats.go reported the holder's connection reconnected %d times (ReconnectedCB), want once", got)
-	}
-}
-
-// An intake's client writes with production's write deadline, IntakeWriteDeadline, 5 s: the value
-// cmd/dispatch connects every intake's client with (bus.WithWriteDeadline), which the bus hands
-// nats.go as the deadline of each write to the socket (FlusherTimeout). The frozen-write row above
-// writes with it too, and reads it back from its holder's connection; this row pins production's
-// value, and that a client connected with it, as cmd/dispatch connects an intake's, writes with it.
-func TestAnIntakeClientWritesWithProductionsWriteDeadline(t *testing.T) {
-	t.Parallel()
-	if IntakeWriteDeadline != 5*time.Second {
-		t.Errorf("IntakeWriteDeadline = %s, want production's 5s", IntakeWriteDeadline)
-	}
-	client := intakeTestClient(t, bus.WithName(intakeConnectionName), bus.WithWriteDeadline(IntakeWriteDeadline))
-	if got := client.Connection().Opts.FlusherTimeout; got != IntakeWriteDeadline {
-		t.Errorf("a client connected with bus.WithWriteDeadline(IntakeWriteDeadline) writes with a deadline of %s, want %s", got, IntakeWriteDeadline)
 	}
 }

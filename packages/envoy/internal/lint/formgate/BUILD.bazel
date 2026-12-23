@@ -14,14 +14,11 @@ go_library(
 
 go_analysis_test(
     name = "formgate_test",
+    size = "small",
     srcs = ["formgate_test.go"],
-    data = glob(["testdata/**"]) + [
-        # A census test stats each module file or package directory the analyzer's data names.
-        "//packages/envoy:go_tree",  # keep
-    ],
+    data = glob(["testdata/**"]),
     deps = [
         ":formgate",
-        "//packages/envoy/internal/lint/internal/linttest",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
 )
