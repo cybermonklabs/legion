@@ -424,8 +424,6 @@ func LaunchFailure(err error) error {
 	return err
 }
 
-// rateLimitWait is the wait GitHub's rate limit asked for in the answer err carries (AnswerError),
-// and zero where that answer is no rate limit or err carries none.
 func rateLimitWait(err error) time.Duration {
 	var answered *AnswerError
 	if errors.As(err, &answered) && answered.Answer != nil && answered.Answer.RateLimited {

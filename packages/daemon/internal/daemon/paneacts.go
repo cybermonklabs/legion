@@ -331,11 +331,6 @@ type paneActRun struct {
 	tokenErr      error
 }
 
-// failed is err, the error the act answers for the helper's own, carrying the token callback's
-// error where its last answer failed (tokenErr): the helper relays that error only as text, and a
-// launch reads the class of a failed mint off the error itself (appauth.LaunchFailure), so a
-// refusal or GitHub's trouble met in the act holds or waits the launch rather than charging it.
-// err's text stays the act's, which already says what the helper made of the callback's.
 func (a *paneActRun) failed(err error) error {
 	if a.tokenErr == nil {
 		return err
@@ -347,14 +342,12 @@ func (a *paneActRun) interrupted(err error) error {
 	if a.tokenErr != nil {
 		mint := appauth.LaunchFailure(a.tokenErr)
 		if errors.As(mint, new(*runtime.CredentialRefused)) || errors.As(mint, new(*runtime.CredentialWaits)) {
-			// The helper can fill the claim's error text limit with its own stderr.
 			return fmt.Errorf("%w: %w", mint, err)
 		}
 	}
 	return err
 }
 
-// actTokenError is an act's error that carries the error of the token callback it met (failed).
 type actTokenError struct{ act, token error }
 
 func (e *actTokenError) Error() string   { return e.act.Error() }

@@ -100,9 +100,6 @@ func TestALaunchWhoseGitHubTokenWaitsBacksOffHonouringRetryAfterChargingNothing(
 	if c := h.claim(); !strings.Contains(c.LastStartFailure, outage) {
 		t.Fatalf("the waiting claim records %q as its last start failure, want the outage", c.LastStartFailure)
 	}
-	// Each wait is drawn from between half its step and the whole of it (backoff.Wait), the step
-	// doubling from the launch backoff; the rate limit's 10 minutes outlast its step. A wait runs
-	// from its try, the moment the claim recorded that try's failure.
 	for try, wait := range []struct{ least, most time.Duration }{
 		{testLaunchBackoff / 2, testLaunchBackoff},
 		{testLaunchBackoff, 2 * testLaunchBackoff},
@@ -173,26 +170,17 @@ func TestAHeldLaunchOfNoStartsWorkFailsAtItsBound(t *testing.T) {
 	work := StartWork{Phase: phase.Implementing, Generation: 1, Obligation: obligation}
 	refused := &runtime.CredentialRefused{Err: errors.New(refusal)}
 	for _, tc := range []struct {
-		name  string
-		start StartWork
-		// died is a launch held for 40 minutes, whose process then runs idle for 30 and dies, so the
-		// hold under test is its relaunch's; failedBetween is a launch held for 50 minutes whose
-		// next try fails for a reason of its own, which is charged, so the hold under test is the
-		// try after that.
+		name                string
+		start               StartWork
 		died, failedBetween bool
 		answer              error
-		// retry is how long after each try the next comes: credentialHoldRetry for a hold, the
-		// Retry-After GitHub named for this wait, which outlasts the launch backoff.
-		retry time.Duration
-		// fails is the cause the claim fails with at the first try at or after its hour, and ""
-		// for a claim that goes on being held.
-		fails FailureCause
+		retry               time.Duration
+		fails               FailureCause
 	}{
 		{name: "an operator's spawn held", answer: refused, retry: credentialHoldRetry, fails: failureCause(runtime.OutcomeLaunchFailed)},
 		{name: "a start's work held", start: work, answer: refused, retry: credentialHoldRetry},
 		{name: "an operator's spawn waiting out GitHub's rate limit", retry: 25 * time.Minute, fails: failureCause(runtime.OutcomeLaunchFailed),
 			answer: &runtime.CredentialWaits{Err: errors.New(limit), RetryAfter: 25 * time.Minute}},
-		// The relaunch keeps the cause its process's death left pending (failLaunch).
 		{name: "a relaunch after its process died", start: work, died: true, answer: refused, retry: credentialHoldRetry, fails: CauseDied},
 		{name: "an operator's spawn held again after a charged failure", failedBetween: true, answer: refused, retry: credentialHoldRetry,
 			fails: failureCause(runtime.OutcomeLaunchFailed)},
@@ -217,8 +205,6 @@ func TestAHeldLaunchOfNoStartsWorkFailsAtItsBound(t *testing.T) {
 				from = h.clock.Now()
 				h.observe(runtime.Gone)
 			case tc.failedBetween:
-				// The charged try and the try after it run in one decision, so the runtime's
-				// script answers both: the start fails, and the try after it is held again.
 				h.advance(50 * time.Minute)
 				h.specs.err = nil
 				held := []fake.SpawnResult{{Err: errBoom}}
@@ -288,8 +274,6 @@ func TestASpecThatWaitedAnHourStillWaitsAnHourOnItsGitHubToken(t *testing.T) {
 		t.Fatalf("the claim is %s (%s, %q) at its first wait on its GitHub token, %s after its launch was raised, want launching, waiting",
 			c.State, c.FailureCause, c.Failure, first.Sub(raised))
 	}
-	// The try GitHub's wait asked for meets the spec's wait again, and the try after it GitHub's
-	// rate limit, whose wait then sets every later try.
 	h.specs.err = specWaits
 	h.advance(10 * time.Minute)
 	if c := h.claim(); c.State != StateLaunching || !strings.Contains(c.LastStartFailure, "has not caught up") {

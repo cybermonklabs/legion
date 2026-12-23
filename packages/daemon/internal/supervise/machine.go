@@ -2040,9 +2040,6 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			err = m.reviewRefusal(starting, err)
 		}
 		m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
-		// A mint's answer decides before any other mark the error carries: a reviewer's read of its
-		// pull request whose token mint met GitHub's rate limit also waits for what its spec reads
-		// (ErrLaunchWaits), and the wait GitHub asked for is the one to keep.
 		var trouble *runtime.CredentialWaits
 		if errors.As(err, &trouble) {
 			return m.credentialRetry(ctx, starting, l, err, trouble)
@@ -2085,9 +2082,6 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		}
 		err = errors.Join(err, m.stopPrevious(starting))
 		spent := m.chargeLaunch(runtime.OutcomeLaunchFailed)
-		// A charged failure ends whatever wait on its GitHub token this launch retried, the hour's
-		// wait for the claim's failed launches included (waitOutLaunchFailures): the next hold or
-		// wait is a new one.
 		m.credentialSince = time.Time{}
 		m.logFarSideError(ctx, slog.LevelWarn, "supervise: launch failed", err,
 			"generation", m.claim.Generation, "launchFailures", m.claim.Budgets.LaunchFailures, "limit", m.deps.Limits.LaunchFailures)
@@ -2323,20 +2317,12 @@ type podRoundWait struct {
 	since time.Time
 }
 
-// credentialHoldRetry is how long a launch held for GitHub's refusal of its GitHub token waits
-// before it is tried again (credentialRetry): the refusal is about the App's installation on the
-// owner, which a person changes, so the launch asks again each minute, as a start waiting on a
-// session store or a pod's round does.
 const credentialHoldRetry = time.Minute
 
 const credentialHeldLine = "supervise: GitHub refused this launch's GitHub token; holding the launch, charging nothing, and trying it again after retryAfter"
 
 const credentialWaitLine = "supervise: this launch's GitHub token could not be minted yet; trying it again after retryAfter, charging nothing"
 
-// credentialRetry holds a refusal (trouble is nil), or waits on a temporary mint error.
-// It stops any previous process and parks the launch without returning the credential error, so
-// an operator's spawn can keep its task. The retry takes an ordinary launch turn: keeping a
-// plugin refresh credit during a credential wait could block the refresh lane.
 func (m *Machine) credentialRetry(ctx, starting context.Context, l launchTry, answer error, trouble *runtime.CredentialWaits) error {
 	stopped := m.stopPrevious(starting)
 	if m.credentialSince.IsZero() {
@@ -2361,40 +2347,17 @@ func (m *Machine) credentialRetry(ctx, starting context.Context, l launchTry, an
 	return errors.Join(stopped, m.persist(starting))
 }
 
-// credentialWaitBound is how long after its first hold or wait on its GitHub token
-// (credentialSince) a launch with no start's obligation goes on being held or waiting
-// (credentialWaitEnds): an operator's spawn, the controller, and every relaunch that carries no
-// new obligation — after a death, a plugin refresh, a pod update, a displacement or a wake — since
-// a launch's obligation is done with once its process starts (launchTries). A launch that carries
-// an obligation has that obligation's deadline, which tells its owner and the controller of a
-// launch that does not start; these have none, so nothing else would end a hold that nobody reads.
-// The claim fails at its first try at or after the hour that still meets a hold or a wait, which
-// the wait GitHub's rate limit names can put well past the hour: the broker reports at most an
-// hour, and key mode reads a Retry-After of up to a day (githubrest's maxRetryAfter). The bound is
-// the hour the daemon already holds a claim's failing launches to (launchFailureWindow): the claim
-// fails as a claim whose launches ran out does, and the controller's keeper or the operator
-// retries it.
 const credentialWaitBound = launchFailureWindow
 
-// credentialWaitEnds is whether the launch's hold or wait on its GitHub token has reached its
-// bound: the claim carries no start's obligation, and the launch first met a hold or a wait
-// credentialWaitBound ago or earlier.
 func (m *Machine) credentialWaitEnds() bool {
 	return !m.claim.Start.Obligation.Valid() && !m.deps.Clock.Now().Before(m.credentialSince.Add(credentialWaitBound))
 }
 
-// credentialWaitFails fails a claim whose hold or wait on its GitHub token reached its bound
-// (credentialWaitEnds), with GitHub's last answer in its failure, as a claim whose launch budget
-// ran out fails (failLaunch). stopped is what the stop of the process the launch let go answered.
 func (m *Machine) credentialWaitFails(ctx context.Context, answer, stopped error) error {
 	return m.failLaunch(ctx, errors.Join(answer, stopped),
 		fmt.Sprintf("the launch's GitHub token was not minted within %s of its first hold or wait: %v", credentialWaitBound, answer))
 }
 
-// recordStartFailure records err, a refused start, against the obligation of the start's work
-// that raised the launch (Deps.RecordStartFailure), where the claim carries one: the obligation's
-// alert at its deadline names it. A record that does not commit is logged and costs the launch
-// nothing.
 func (m *Machine) recordStartFailure(ctx context.Context, err error) {
 	if !m.claim.Start.Obligation.Valid() || m.deps.RecordStartFailure == nil {
 		return

@@ -518,8 +518,6 @@ func (d *launchers) serveLeakCheck(ctx context.Context, token claim.Token, podUI
 	}
 	served, err := d.leakCheck.Get(ctx, tag)
 	if err != nil {
-		// A read whose token mint GitHub refused, or met GitHub's own trouble on, refused nothing
-		// of the check: it is that mint's answer, which the supervisor holds or waits out.
 		if marked := appauth.LaunchFailure(err); errors.As(marked, new(*runtime.CredentialRefused)) || errors.As(marked, new(*runtime.CredentialWaits)) {
 			return nil, fmt.Errorf("read it at %s: %w", tag, marked)
 		}

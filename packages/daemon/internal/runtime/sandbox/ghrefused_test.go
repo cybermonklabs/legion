@@ -167,7 +167,6 @@ func TestALaunchWhoseMintGitHubRefusesOrTroublesFailsAsAHoldOrAWait(t *testing.T
 	}
 }
 
-// failingTokens fails every provisioning token with err.
 type failingTokens struct{ err error }
 
 func (f failingTokens) Token(context.Context, ghrepo.Repository) (string, error) { return "", f.err }

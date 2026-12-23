@@ -737,9 +737,6 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 			t.Fatalf("SpawnSpec = %v, want a failure of the read itself, which the launch is charged for", err)
 		}
 	})
-	// The role file is read with the implement App's read token, and the copy a read keeps is the
-	// daemon's memory alone, so after a restart a mint GitHub refuses has no copy to fall back on.
-	// The launch fails as GitHub's refusal, which the supervisor holds rather than charges.
 	t.Run("a read whose token GitHub refuses, with no copy kept, fails the launch as that refusal", func(t *testing.T) {
 		github := newRoleFileGitHub(t, nil)
 		branches := newDefaultBranches(roleTokens{}, nil, github.url, time.Minute, time.Now)
@@ -808,8 +805,6 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 	})
 }
 
-// refusingRoleTokens refuses every lease, as GitHub answers a mint for an owner the App is not
-// installed on.
 type refusingRoleTokens struct{}
 
 func (refusingRoleTokens) Token(_ context.Context, _ appauth.AppRole, owner string) (appauth.Lease, error) {

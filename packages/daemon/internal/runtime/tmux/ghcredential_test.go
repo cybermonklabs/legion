@@ -358,8 +358,6 @@ func TestSpawnWritesTheClaimsGhBundleAndNamesItOnThePane(t *testing.T) {
 		t.Errorf("the refused launch left a gh directory (%v)", err)
 	}
 
-	// A mint GitHub refused for the owner's installation fails the launch as that refusal, which
-	// the supervisor holds rather than charges, and a mint under GitHub's trouble as a wait.
 	for _, tc := range []struct {
 		mint           error
 		refused, waits bool

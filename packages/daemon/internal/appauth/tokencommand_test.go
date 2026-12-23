@@ -371,11 +371,7 @@ func TestALaunchHoldsOnGitHubsRefusalOfItsMintAndWaitsOnTrouble(t *testing.T) {
 		refused    bool
 		waits      bool
 		retryAfter time.Duration
-		// listed is the installations the last release of every installation named, which the
-		// test holds before it mints the owner's own token (Token), as a launch's read of one
-		// repository does; a row with none builds a bundle, whose read of the owners makes a new
-		// release first.
-		listed map[string]string
+		listed     map[string]string
 	}{
 		{name: "an owner with no installation", owner: "stranger", refused: true},
 		{name: "a narrowing the broker cannot serve", owner: "acme", refused: true,

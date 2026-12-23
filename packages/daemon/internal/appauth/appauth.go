@@ -386,11 +386,6 @@ func (m *Manager) lease(ctx context.Context, request mintRequest) (Lease, error)
 	}
 }
 
-// waitEnded is ctx's end for a caller that waited on a read of GitHub another caller started: a
-// deadline that ended first is GitHub not answering within the caller's bound, which a later try
-// may pass, so it is GitHub's trouble (TransientError) with the deadline inside it, as
-// runTokenCommand answers a caller past its deadline (ErrCommandPending). A cancellation is the
-// caller's own going, answered as it is. what names the read waited on.
 func waitEnded(ctx context.Context, what string) error {
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return &TransientError{Err: fmt.Errorf("%s did not end within the caller's deadline: %w", what, ctx.Err())}
