@@ -7,6 +7,7 @@ go_library(
         "census.go",
         "fold.go",
         "messages.go",
+        "passless.go",
         "patterns.go",
         "stale.go",
         "tagsets.go",
@@ -28,7 +29,10 @@ go_library(
 go_analysis_test(
     name = "textreaders_test",
     size = "small",
-    srcs = ["textreaders_test.go"],
+    srcs = [
+        "passless_test.go",
+        "textreaders_test.go",
+    ],
     # The census test, which stats each file or directory of the module that messages.txt names as a
     # writer: it runs on this test's binary with the module's paths alone (go_analysis_test).
     census = ["TestEveryWriterOfAMessageIsInTheModule"],  # keep

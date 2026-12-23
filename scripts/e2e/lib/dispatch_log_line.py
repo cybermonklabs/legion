@@ -16,10 +16,8 @@ named as Cloud Logging names it (slog's WARN is WARNING), and a text line's valu
 import json
 import re
 
-# A text line's fields as Go's dispatchlog.TextLine reads them: a key holds no space, quote or equals
-# sign, and a value is a quoted Go string that ends at a space or the line's end, or a word that does
-# not open with a quote. TextLine refuses a line with any other field whole, so line_fields does too
-# rather than read the fields around it.
+# Validate the whole line before collecting fields so a malformed quoted value cannot become a
+# valid prefix and leave the rest unread.
 TEXT_VALUE = r'(?:"(?:[^"\\]|\\.)*"|[^" ][^ ]*)?'
 TEXT_LINE = re.compile(rf'time={TEXT_VALUE} level={TEXT_VALUE} msg={TEXT_VALUE}(?: [^ "=]+={TEXT_VALUE})* ?')
 TEXT_FIELD = re.compile(rf'(?:^| )([^ "=]+)=({TEXT_VALUE})')

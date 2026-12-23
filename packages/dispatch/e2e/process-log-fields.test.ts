@@ -53,8 +53,6 @@ test("a JSON value that is no object, a line of no form and a line still being w
     '"dispatch: listening"',
     '{"time":"2026-12-18T17:51:17Z","level":"INFO"}',
     "  ✓  1 [chromium] › e2e/doc-links.e2e.ts › a row",
-    // The listening line with its message run on past its closing quote, which Go's
-    // dispatchlog.TextLine refuses.
     'time=2026-12-18T17:50:20.860Z level=INFO msg="dispatch: listening"x addr=127.0.0.1:17431 since_start_ms=40795',
     json[0]?.slice(0, -1) ?? "",
     slogJson[0]?.slice(0, -1) ?? "",

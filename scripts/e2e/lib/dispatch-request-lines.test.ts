@@ -134,10 +134,6 @@ host.test("line_fields and fields read no text line that does not open as slog's
   expect(jq(JSON.stringify(entries), "fromjson | map(fields)")).toEqual([]);
 });
 
-// Lines that open as slog's do but hold a field Go's dispatchlog.TextLine refuses, so it refuses the
-// whole line: a quoted value that runs on past its closing quote, in the message or a later field
-// and after an escaped quote, and a value that opens with a quote it never closes. `quoted` holds
-// an escaped quote inside its quoted message, which TextLine takes and unquotes.
 const fieldNearMisses = [
   'time=2026-12-18T17:51:17Z level=INFO msg="dispatch: listening"x addr=127.0.0.1:1',
   'time=2026-12-18T17:51:17Z level=INFO msg="dispatch: listening" addr="127.0.0.1:1"x',

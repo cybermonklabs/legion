@@ -84,30 +84,17 @@ const (
 	censusPass      = "internal/lint/textreaders: "
 )
 
-// Without the stale mode, a census line that says nothing is not reported (an entry that admits no
-// read or fewer than its count, one whose file or package is gone, a writer of messages.txt that
-// holds no text of its message), so a change that deletes a read fails nothing; a raw read no entry
-// admits is, in a file no linux tag set compiles too, which is read by its syntax, and in a package
-// none of whose files a set compiles, which the census's package reads, but not in one a tag set
-// compiles and this build leaves out; and the census package's literals are no reads.
+// A package's ignored files need its pass; packages with no pass are checked by CheckPassless.
 func TestAStaleEntryPassesWithoutTheMode(t *testing.T) {
 	t.Parallel()
 	got := linttest.Reported(t, filepath.Join(analysistest.TestData(), "stale"), newAnalyzer(staleCensus, rowMessages), linttest.Unmatched, "github.com/sjawhar/envoy/...")
 	linttest.Expect(t, got,
 		apiTestPass+"internal/dispatch/api/ignored_test.go:16: textreaders: internal/dispatch/api/ignored_test.go reads the server's text form raw",
 		apiPass+"internal/dispatch/api/ignored_test.go:16: textreaders: internal/dispatch/api/ignored_test.go reads the server's text form raw",
-		censusPass+"internal/forcedorder/forcedorder.go:14: textreaders: internal/forcedorder/forcedorder.go reads the server's text form raw",
 	)
 }
 
-// In the stale mode, an entry that admits fewer reads of its file than its count, or none, is
-// reported at that file's package clause by the passes that read the file alone, so an external
-// test file's entries are judged by the external test package's pass and never by the package's
-// own, a file no linux tag set compiles is judged by its syntax, one of a package none of whose
-// files a set compiles by the census's package, and one a set compiles that this build leaves out
-// is judged in that set, not here; an entry whose file is gone, or whose package is, is reported at
-// the census's package; and a writer of messages.txt, a file or a package's directory, whose strings
-// hold no text of its message is reported at its package clause.
+// A pass judges only the entries of files it reads, including ignored files no tag set builds.
 func TestAStaleEntryIsReportedInTheStaleMode(t *testing.T) {
 	t.Parallel()
 	analyzer := newAnalyzer(staleCensus, rowMessages)
@@ -125,8 +112,6 @@ func TestAStaleEntryIsReportedInTheStaleMode(t *testing.T) {
 		apiPass+`internal/dispatch/api/ignored_test.go:3: textreaders: internal/dispatch/api/ignored_test.go's entry "msg=\"dispatch: request\"" of textreaders.TextReaders admits no raw read`,
 		apiExternalPass+`internal/dispatch/api/external_test.go:1: textreaders: internal/dispatch/api/external_test.go's entry "msg=\"dispatch: listening\"" of textreaders.TextReaders admits no raw read`,
 		reconcilePass+`internal/dispatch/cireconcile/cireconcile.go:3: textreaders: messages.txt names internal/dispatch/cireconcile as a writer of "ci reconcile", and it holds no string with that text`,
-		censusPass+`internal/forcedorder/forcedorder.go:14: textreaders: internal/forcedorder/forcedorder.go reads the server's text form raw`,
-		censusPass+`internal/forcedorder/forcedorder.go:7: textreaders: internal/forcedorder/forcedorder.go's entry "msg=\"dispatch: request\"" of textreaders.TextReaders admits no raw read`,
 		censusPass+`internal/lint/textreaders/census.go:4: textreaders: internal/dispatch/api/gone_test.go is an entry of textreaders.TextReaders, and the module holds no such file`,
 		censusPass+`internal/lint/textreaders/census.go:4: textreaders: internal/dispatch/gone/gone_test.go is an entry of textreaders.TextReaders, and the module holds no such file`,
 	)

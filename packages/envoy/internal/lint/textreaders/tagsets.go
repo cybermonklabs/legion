@@ -138,7 +138,8 @@ func passless(fset *token.FileSet, root, goarch string, releaseTags []string) ([
 		}
 		return nil
 	}
-	return held, walk(root)
+	err := walk(root)
+	return held, err
 }
 
 // unbuilt is names, the Go files of one directory under root, parsed into fset, where no linux tag

@@ -12,9 +12,10 @@
 // name's GOOS and GOARCH alone decide (a race, odatrace, ignore, !linux, darwin or windows file, one
 // of another architecture, or one whose go1.N tag the vet's toolchain does not set), read by its
 // syntax alone; one that a set compiles is judged in that set. A package none of whose files a set
-// compiles has no pass, in go vet or in nogo, so the pass of this package reads its files by their
-// syntax, from the module's directory: go vet runs in the module's tree, code_rules_vet's and a
-// build Job's, while nogo's action holds this package's own files alone, so there it finds none.
+// compiles has no pass in go vet or nogo. The supplemental code-rule target
+// //packages/envoy/internal/lint/textreaders/passless:passless_test reads those packages by syntax
+// from a declared source tree containing the module's Go files and go.mod boundaries. It uses
+// the same predicate, census and stale reports without compiling the packages or their imports.
 //
 // It judges each string value a file holds as one value: a literal, a constant expression (a + of
 // literals and constants, whose value the type checker folds; in a file no set compiles, which it
@@ -57,37 +58,40 @@
 // scripts/text-readers.test.ts, which reads messages.txt and keys the access line as this rule does;
 // each case of testdata/cases.txt is judged by both, so the two cannot part.
 //
-// The rule fails on a raw read that no entry admits, and on nothing else. CI runs it in nogo, on
-// each package Bazel compiles, and in //packages/envoy:code_rules_vet. By hand it runs from
-// packages/envoy over ./..., which holds this package, once for each flag that
-// ../../.github/scripts/go_build_tags.py prints, with one empty GOCACHE across them, since a vet
-// result's cache key holds only the files the build compiles (internal/lint/livecommits says so
-// too):
+// The rule fails on a raw read that no entry admits, and on nothing else. CI runs it in nogo on
+// each package Bazel compiles; //packages/envoy:code_rules_vet checks those findings across the tag
+// sets. The supplement covers packages that have no pass. Run the default checks from the
+// repository root:
 //
-//	dir=$(mktemp -d) && go build -o "$dir/code-rules" ./cmd/code-rules && rc=0 && for flag in $(python3 ../../.github/scripts/go_build_tags.py . linux "$(go env GOARCH)"); do GOCACHE=$dir/cache go vet -vettool="$dir/code-rules" -textreaders "$flag" ./... || rc=1; done; rm -rf -- "$dir"; [ "$rc" -eq 0 ]
+//	bazel test //scripts:bun_test_text_readers //packages/envoy:code_rules_vet //packages/envoy/internal/lint/textreaders/passless:passless_test
+//
+// By hand, the analyzer runs from packages/envoy once per tag set, with one empty GOCACHE across
+// them, since a vet result's key holds only the files the build compiles. Run the supplement too:
+//
+//	dir=$(mktemp -d) && go build -o "$dir/code-rules" ./cmd/code-rules && rc=0 && for flag in $(python3 ../../.github/scripts/go_build_tags.py . linux "$(go env GOARCH)"); do GOCACHE=$dir/cache go vet -vettool="$dir/code-rules" -textreaders "$flag" ./... || rc=1; done; rm -rf -- "$dir"; [ "$rc" -eq 0 ] && go test -count=1 ./internal/lint/textreaders/passless
 //
 // (-textreaders runs this analyzer alone.) A census line that says nothing (an entry that admits
 // fewer reads than its count, or none, and a writer of messages.txt that holds no text of its
 // message) fails nothing, so a change that deletes a read or a line its writer logs, or the file
 // that holds it, fails no check because the census still names it. The stale mode reports each
-// such line, and fails on one; whoever merges main runs it, as two commands: the bun test's, from
-// the repository root,
+// such line, and fails on one; whoever merges main runs the stale checks. From the repository
+// root, the Bun rule and the supplement take the same variable:
 //
-//	bazel test //scripts:bun_test_text_readers --test_env=TEXT_READERS_STALE=1
+//	bazel test //scripts:bun_test_text_readers //packages/envoy/internal/lint/textreaders/passless:passless_test --test_env=TEXT_READERS_STALE=1
 //
-// and this analyzer's flag stale, from packages/envoy in a build Job (not a Bazel target), the loop
-// above with the flag:
+// Run the analyzer's stale mode from packages/envoy in a build Job, followed by the supplement
+// (TEXT_READERS_STALE=1 also works with its direct go test):
 //
-//	dir=$(mktemp -d) && go build -o "$dir/code-rules" ./cmd/code-rules && rc=0 && for flag in $(python3 ../../.github/scripts/go_build_tags.py . linux "$(go env GOARCH)"); do GOCACHE=$dir/cache go vet -vettool="$dir/code-rules" -textreaders -textreaders.stale "$flag" ./... || rc=1; done; rm -rf -- "$dir"; [ "$rc" -eq 0 ]
+//	dir=$(mktemp -d) && go build -o "$dir/code-rules" ./cmd/code-rules && rc=0 && for flag in $(python3 ../../.github/scripts/go_build_tags.py . linux "$(go env GOARCH)"); do GOCACHE=$dir/cache go vet -vettool="$dir/code-rules" -textreaders -textreaders.stale "$flag" ./... || rc=1; done; rm -rf -- "$dir"; [ "$rc" -eq 0 ] && TEXT_READERS_STALE=1 go test -count=1 ./internal/lint/textreaders/passless
 //
 // In that mode, an entry whose file the module lacks (os.Stat of its path under the module's
 // directory) is reported by the pass of this package, at its census, and an entry whose reads the
 // file does not hold, and a writer that holds no text of its message, by the pass that reads that
 // file. A package has several passes, each a variant of it (its test variant, its external _test
 // package, its build under another tag set), and a pass judges no entry of a file it does not
-// read: a file a tag set leaves out is judged under the set that compiles it, one no set compiles
-// in each pass that reads it by its syntax, and one of a package with no pass in this package's. A
-// writer that is a directory is judged in the pass of the package in it, and one that holds no
+// read: a file a tag set leaves out is judged under the set that compiles it, and one no set
+// compiles in each pass that reads it by syntax. The supplement judges files of packages with
+// no pass. A writer that is a directory is judged in that package's pass, and one that holds no
 // package of its own (internal/dispatch) by its being there alone.
 package textreaders
 
@@ -97,7 +101,6 @@ import (
 	"go/parser"
 	"go/types"
 	"maps"
-	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -128,8 +131,7 @@ func newAnalyzer(readers map[string]map[string]Entry, messages []Message) *analy
 	return analyzer
 }
 
-// censusPackage is this package's path within packages/envoy, whose pass judges whether each
-// entry's file is in the module, and reads the packages no pass reads.
+// censusPackage is this package's path within packages/envoy, whose stale pass checks entry paths.
 const censusPackage = "internal/lint/textreaders"
 
 // Passed are the packages, by their paths within packages/envoy, whose files the rule does not
@@ -200,11 +202,8 @@ func (r rule) run(pass *analysis.Pass) error {
 	return nil
 }
 
-// runCensus is the pass of this package's own files, which holds the census: in the stale mode it
-// reports each entry whose file is gone, and it judges the files of each package no pass reads
-// (passless). Its test variant reads the same directory, and does neither again.
 func (r rule) runCensus(pass *analysis.Pass) error {
-	if slices.ContainsFunc(pass.Files, func(file *ast.File) bool {
+	if !r.stale || slices.ContainsFunc(pass.Files, func(file *ast.File) bool {
 		return strings.HasSuffix(pass.Fset.PositionFor(file.Package, false).Filename, "_test.go")
 	}) {
 		return nil
@@ -213,25 +212,7 @@ func (r rule) runCensus(pass *analysis.Pass) error {
 	if err != nil {
 		return err
 	}
-	if r.stale {
-		if err := reportGone(pass, root, r.readers); err != nil {
-			return err
-		}
-	}
-	files, err := passless(pass.Fset, root, build.Default.GOARCH, build.Default.ReleaseTags)
-	if err != nil {
-		return err
-	}
-	for _, file := range files {
-		if slices.Contains(Passed, path.Dir(file.path)) {
-			continue
-		}
-		counts, _ := r.judge(pass, file)
-		if r.stale {
-			reportStale(pass, file, r.readers[file.path], counts)
-		}
-	}
-	return nil
+	return reportGone(pass, root, r.readers)
 }
 
 // judge reports each raw read of file that no entry of its census admits, and returns how many of

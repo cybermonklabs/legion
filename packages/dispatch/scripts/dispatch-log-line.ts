@@ -51,10 +51,8 @@ export function logFields(line: string): Readonly<Record<string, unknown>> | und
   return slogFields(fields);
 }
 
-// A text line's fields as Go's dispatchlog.TextLine reads them: a key holds no space, quote or
-// equals sign, and a value is a quoted Go string that ends at a space or the line's end, or a word
-// that does not open with a quote. TextLine refuses a line with any other field whole, so this
-// reader does too rather than read the fields around it.
+// Validate the whole line before collecting fields so a malformed quoted value cannot become a
+// valid prefix and leave the rest unread.
 const TEXT_VALUE = String.raw`(?:"(?:[^"\\]|\\.)*"|[^" ][^ ]*)?`;
 const SLOG_TEXT_LINE = new RegExp(
   `^time=${TEXT_VALUE} level=${TEXT_VALUE} msg=${TEXT_VALUE}(?: [^ "=]+=${TEXT_VALUE})* ?$`
