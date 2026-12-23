@@ -1,0 +1,21 @@
+.review-normal {
+  font-weight: normal;
+}
+.review-inherit {
+  font-weight: inherit;
+}
+.review-token {
+  font-weight: var(--weight-label);
+}
+.review-regular {
+  font-weight: 400;
+}
+.review-medium {
+  font-weight: 500;
+}
+.review-semibold {
+  font-weight: 600;
+}
+:root {
+  --color-review: #123456;
+}
