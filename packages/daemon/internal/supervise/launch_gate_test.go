@@ -884,6 +884,33 @@ func TestEveryLaunchSetterNamesItsOrigin(t *testing.T) {
 			h.mustPostTo(second, RequestAskedRetry{Claim: secondToken, By: AskedByOperator})
 			return h, secondToken
 		}, "asked", 0},
+		// The same takeover in the window after a refused claim write: the retry is the operator's,
+		// so it takes the launch over at once, and the launch is made at the window's end, once, as
+		// an asked start's is (revive); no process starts inside the window.
+		{"the paced launch an operator's retry takes over in the window", func(t *testing.T) (*harness, claim.Token) {
+			holds := true
+			h := pacedHarness(t, wakeRate, stepStandsAnswering(&holds, nil))
+			second := h.machineFor(wakeClaim(secondToken, StateQueued))
+			h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
+			if err := second.StartedBy(h.ctx, StartRow{ID: 7}); err != nil {
+				t.Fatal(err)
+			}
+			h.mustPostTo(second, RequestSpawn{Claim: secondToken, Start: startOfPhase, From: WorkflowLaunch(7)})
+			h.wantStarts(secondToken, 0)
+			until := holdWritesOver(second, h.clock.Now().Add(testProbe))
+			h.mustPostTo(second, RequestAskedRetry{Claim: secondToken, By: AskedByOperator})
+			if c := h.store.load(secondToken); c.State != StateLaunching || c.Locator != nil || c.LaunchFrom != AskedLaunch() {
+				t.Fatalf("after the retry inside the window the row is %s over %+v from %+v, want launching with no process, the operator's",
+					c.State, c.Locator, c.LaunchFrom)
+			}
+			h.advance(until.Sub(h.clock.Now()) - time.Second)
+			h.wantStarts(secondToken, 0)
+			h.advance(time.Second)
+			h.wantStarts(secondToken, 1)
+			h.advance(testProbe)
+			h.wantStarts(secondToken, 1)
+			return h, secondToken
+		}, "asked", 0},
 		{"the boot's relaunch of an asked launch", func(t *testing.T) (*harness, claim.Token) {
 			c := unfinished(LaunchFrom{Origin: "asked"})
 			c.Start = startOfPhase
@@ -1013,4 +1040,16 @@ func TestEveryLaunchSetterNamesItsOrigin(t *testing.T) {
 			}
 		})
 	}
+}
+
+// holdWritesOver opens on m the window after a refused claim write until until, as the read of the
+// row after a refusal opens it (reread), and answers until. It sets the window alone, without the
+// rebuild that read makes, since the rebuild gives back a wake the pacing parked, and the window
+// these cases ask about is one such a wake waits through: a launch the daemon raises inside the
+// window, which the pacing parks with its writes owed.
+func holdWritesOver(m *Machine, until time.Time) time.Time {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.writesWaitUntil = until
+	return until
 }
