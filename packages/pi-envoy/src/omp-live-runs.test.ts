@@ -52,6 +52,50 @@ function nested(live: OmpLiveRuns, t0: number) {
   return { away, child, frame, main, own, owned, worker };
 }
 
+/** The session S1's own subagent W, bound in this process from `t0` on, its first run ended, and
+ *  after a `/resume` away and back, a later run of it, a wake's, started at `t0 + 40`: the
+ *  bindings, W's lifecycle frame on the session's bus, a `/resume` of the host's agent from one
+ *  session to another, and whether a run of W this process saw start owns W's own work begun at
+ *  `at`. */
+function woken(live: OmpLiveRuns, t0: number) {
+  const main = live.bind(() => undefined, 0);
+  const agent = { id: "Main", kind: "main" } as const;
+  const frame = (status: string, at: number) =>
+    main.frame(
+      { id: "W", parentToolCallId: "t1", sessionFile: "/s/S1/W.jsonl", status },
+      at,
+      "/s/S1.jsonl"
+    );
+  main.sessionStarted(agent, "S1", false);
+  main.toolStarted(agent, "S1", { toolCallId: "t1" });
+  frame("started", t0);
+  const worker = live.bind(() => undefined, 0);
+  const spawned = { id: "W", kind: "sub", parentId: "Main" } as const;
+  worker.sessionStarted(
+    spawned,
+    "S1-W",
+    true,
+    () => [],
+    () => undefined,
+    () => undefined
+  );
+  worker.agentStarted(spawned, "S1-W");
+  worker.agentEnded(spawned, {
+    messages: [{ completedAt: t0 + 10, content: [], role: "assistant", stopReason: "stop" }],
+  });
+  frame("completed", t0 + 11);
+  const away = (from: string, to: string, at: number) => {
+    main.beforeSwitch(agent, from, false, at, `/s/${from}.jsonl`);
+    main.switched(agent, to, "resume");
+  };
+  away("S1", "S2", t0 + 20);
+  away("S2", "S1", t0 + 30);
+  frame("started", t0 + 40);
+  worker.agentStarted(spawned, "S1-W");
+  const owned = (at: number) => live.source("S1").owned(["W"], "t1", undefined, at);
+  return { away, frame, main, owned, spawned, worker };
+}
+
 describe("what this Oh My Pi process's events say of a session's subagents", () => {
   test("a subagent's own entry is read off its binding by id, an entry off its branch included, until the binding stops", () => {
     const live = new OmpLiveRuns();
@@ -406,39 +450,8 @@ describe("what this Oh My Pi process's events say of a session's subagents", () 
   // `session/agent-session.ts:7301`), the time the run's end keeps.
   test("a run owns the work its last reply's calls began after that reply, until the run settled, also once a later run started", () => {
     const live = new OmpLiveRuns();
-    const main = live.bind(() => undefined, 0);
-    const agent = { id: "Main", kind: "main" } as const;
     const t0 = Date.now() - 60_000;
-    const frame = (status: string, at: number) =>
-      main.frame(
-        { id: "W", parentToolCallId: "t1", sessionFile: "/s/S1/W.jsonl", status },
-        at,
-        "/s/S1.jsonl"
-      );
-    main.sessionStarted(agent, "S1", false);
-    main.toolStarted(agent, "S1", { toolCallId: "t1" });
-    frame("started", t0);
-    const worker = live.bind(() => undefined, 0);
-    const spawned = { id: "W", kind: "sub", parentId: "Main" } as const;
-    worker.sessionStarted(
-      spawned,
-      "S1-W",
-      true,
-      () => [],
-      () => undefined,
-      () => undefined
-    );
-    worker.agentStarted(spawned, "S1-W");
-    worker.agentEnded(spawned, {
-      messages: [{ completedAt: t0 + 10, content: [], role: "assistant", stopReason: "stop" }],
-    });
-    frame("completed", t0 + 11);
-    main.beforeSwitch(agent, "S1", false, t0 + 20, "/s/S1.jsonl");
-    main.switched(agent, "S2", "resume");
-    main.beforeSwitch(agent, "S2", false, t0 + 30, "/s/S2.jsonl");
-    main.switched(agent, "S1", "resume");
-    frame("started", t0 + 40);
-    worker.agentStarted(spawned, "S1-W");
+    const { frame, main, owned, spawned, worker } = woken(live, t0);
     const ran = [
       {
         completedAt: t0 + 50,
@@ -455,50 +468,18 @@ describe("what this Oh My Pi process's events say of a session's subagents", () 
       },
     ];
     worker.agentEnded(spawned, { messages: ran });
-    const owned = (at: number) => live.source("S1").owned(["W"], "t1", undefined, at);
     const settled = [owned(t0 + 60), owned(Date.now() + 60_000)];
     frame("started", Date.now());
-    const woken = owned(t0 + 60);
+    const later = owned(t0 + 60);
     worker.stop();
     main.stop();
-    expect([settled, woken]).toEqual([[true, false], true]);
+    expect([settled, later]).toEqual([[true, false], true]);
   });
 
   test("a run parked at a terminal yield owns the work its last reply's calls began until it settled, also once the process let go of it past the runs it keeps whole", () => {
     const live = new OmpLiveRuns();
-    const main = live.bind(() => undefined, 0);
-    const agent = { id: "Main", kind: "main" } as const;
     const t0 = Date.now() - 60_000;
-    const frame = (status: string, at: number) =>
-      main.frame(
-        { id: "W", parentToolCallId: "t1", sessionFile: "/s/S1/W.jsonl", status },
-        at,
-        "/s/S1.jsonl"
-      );
-    main.sessionStarted(agent, "S1", false);
-    main.toolStarted(agent, "S1", { toolCallId: "t1" });
-    frame("started", t0);
-    const worker = live.bind(() => undefined, 0);
-    const spawned = { id: "W", kind: "sub", parentId: "Main" } as const;
-    worker.sessionStarted(
-      spawned,
-      "S1-W",
-      true,
-      () => [],
-      () => undefined,
-      () => undefined
-    );
-    worker.agentStarted(spawned, "S1-W");
-    worker.agentEnded(spawned, {
-      messages: [{ completedAt: t0 + 10, content: [], role: "assistant", stopReason: "stop" }],
-    });
-    frame("completed", t0 + 11);
-    main.beforeSwitch(agent, "S1", false, t0 + 20, "/s/S1.jsonl");
-    main.switched(agent, "S2", "resume");
-    main.beforeSwitch(agent, "S2", false, t0 + 30, "/s/S2.jsonl");
-    main.switched(agent, "S1", "resume");
-    frame("started", t0 + 40);
-    worker.agentStarted(spawned, "S1-W");
+    const { frame, main, owned, spawned, worker } = woken(live, t0);
     const yielded = [
       {
         completedAt: t0 + 50,
@@ -515,9 +496,11 @@ describe("what this Oh My Pi process's events say of a session's subagents", () 
       },
     ];
     worker.agentEnded(spawned, { messages: yielded });
-    const owned = (at: number) => live.source("S1").owned(["W"], "t1", undefined, at);
+    const runs = () => live.source("S1").runs("W") ?? [];
+    const parked = runs().at(-1)?.index;
+    if (parked === undefined) throw new Error("W has no run");
     const held = owned(t0 + 60);
-    for (let index = 0; index < 8; index += 1) {
+    while ((runs()[0]?.index ?? Number.POSITIVE_INFINITY) <= parked) {
       const at = Date.now();
       frame("started", at);
       frame("completed", at);
@@ -526,5 +509,82 @@ describe("what this Oh My Pi process's events say of a session's subagents", () 
     worker.stop();
     main.stop();
     expect([held, letGo]).toEqual([true, true]);
+  });
+
+  test("a later run whose turn's first message moved its start after its session's view was dropped ran from that start on, as read while the host is away", () => {
+    const live = new OmpLiveRuns();
+    const t0 = Date.now() - 60_000;
+    const { away, child, frame, main, own, worker } = nested(live, t0);
+    frame("started", t0 + 40);
+    own.agentStarted(child, "S1-G");
+    away("S1", "S2", t0 + 50);
+    main.dropped("S1");
+    own.messageEnded(child, { content: "Wake", role: "user", timestamp: t0 + 35 });
+    const ran = (at: number) => live.source("S1").served().ran?.("G", at);
+    const seen = [ran(t0 + 30), ran(t0 + 37)];
+    own.stop();
+    worker.stop();
+    main.stop();
+    expect(seen).toEqual([false, true]);
+  });
+
+  // The move away cancels the job of W's wake, which ends that run alone; its `agent_end` comes
+  // once the host is back, in a serving that carried no run of W.
+  test("a later run whose end came only in a later serving owns no work begun after that end, its session's view dropped meanwhile", () => {
+    const live = new OmpLiveRuns();
+    const t0 = Date.now() - 60_000;
+    const { away, main, owned, spawned, worker } = woken(live, t0);
+    away("S1", "S2", t0 + 50);
+    main.dropped("S1");
+    away("S2", "S1", t0 + 55);
+    worker.agentEnded(spawned, {
+      messages: [{ completedAt: t0 + 52, content: [], role: "assistant", stopReason: "aborted" }],
+    });
+    const after = Date.now() + 1_000;
+    const seen = [owned(t0 + 45), owned(after), live.source("S1").served().ran?.("W", after)];
+    worker.stop();
+    main.stop();
+    expect(seen).toEqual([true, false, true]);
+  });
+
+  test("a worker subagent's later run whose end frame came only in a later serving owns no work begun after that end and runs no record of its own past it, its session's view dropped meanwhile", () => {
+    const live = new OmpLiveRuns();
+    const main = live.bind(() => undefined, 0);
+    const agent = { id: "Main", kind: "main" } as const;
+    const t0 = Date.now() - 60_000;
+    const frame = (status: string, at: number) =>
+      main.frame(
+        { id: "H", parentToolCallId: "t1", sessionFile: "/s/S1/H.jsonl", status },
+        at,
+        "/s/S1.jsonl"
+      );
+    main.sessionStarted(agent, "S1", false);
+    main.toolStarted(agent, "S1", { toolCallId: "t1" });
+    frame("started", t0);
+    frame("completed", t0 + 10);
+    frame("started", t0 + 40);
+    main.beforeSwitch(agent, "S1", false, t0 + 50, "/s/S1.jsonl");
+    main.switched(agent, "S2", "resume");
+    main.dropped("S1");
+    main.beforeSwitch(agent, "S2", false, t0 + 55, "/s/S2.jsonl");
+    main.switched(agent, "S1", "resume");
+    frame("aborted", t0 + 60);
+    const after = Date.now() + 1_000;
+    const source = live.source("S1");
+    const owned = (at: number) => source.owned(["H"], "t1", undefined, at);
+    const seen = [owned(t0 + 45), owned(after), source.served().ran?.("H", after)];
+    main.stop();
+    expect(seen).toEqual([true, false, false]);
+  });
+
+  test("a subagent the session's work forgot owns the work its later run began, as what was kept of its runs gives", () => {
+    const live = new OmpLiveRuns();
+    const t0 = Date.now() - 60_000;
+    const { main, owned, worker } = woken(live, t0);
+    live.source("S1").forgotten("W");
+    const seen = owned(t0 + 45);
+    worker.stop();
+    main.stop();
+    expect(seen).toBe(true);
   });
 });

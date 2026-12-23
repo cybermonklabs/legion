@@ -21,7 +21,7 @@ export interface OmpLiveWindow {
 
 /** `older` windows of the runs `newer` holds none of, with `newer`, oldest first: a run's window
  *  given later is the newer, though its start moved since. */
-export function mergeWindows(
+function mergeWindows(
   older: readonly OmpLiveWindow[],
   newer: readonly OmpLiveWindow[]
 ): OmpLiveWindow[] {
@@ -191,22 +191,27 @@ export class EndedServings {
   /** Keeps `earlier` of the subagent `id` of `session`, over what was kept of it before: windows
    *  of runs kept before that it does not hold stay, each apart, the newest `bound` of them, so no
    *  window spans the time between two runs, which another process may have served the session
-   *  in; and an end frame's time or the stop of its binding (`closedAt`) closes each window kept
-   *  that is open then, as no run of it went on past that in this process. */
-  keep(session: string, id: string, earlier: OmpLiveEarlier, closedAt?: number): void {
+   *  in. A run of it ended by `closed.owns`, an end that came later of the run that went on, its
+   *  `agent_end` or its end frame, or the stop of its binding, owns no work begun after that, and
+   *  one ended by `closed.until`, that end frame or that stop, wrote no record of its own since. */
+  keep(
+    session: string,
+    id: string,
+    earlier: OmpLiveEarlier,
+    closed?: { readonly owns: number; readonly until?: number }
+  ): void {
     const key = JSON.stringify([session, id]);
     const kept = this.#earlierEnds.get(key);
     const end = earlier.end ?? kept?.end;
     const start = earlier.start ?? kept?.start;
     const windows = mergeWindows(kept?.windows ?? [], earlier.windows ?? [])
       .slice(-this.#bound)
-      .map((window) =>
-        closedAt !== undefined &&
-        window.until === Number.POSITIVE_INFINITY &&
-        window.from <= closedAt
-          ? { ...window, owns: Math.min(window.owns, closedAt), until: closedAt }
-          : window
-      );
+      .map((window) => {
+        if (closed === undefined || window.from > closed.owns) return window;
+        const open = Number.POSITIVE_INFINITY;
+        const until = window.until === open ? (closed.until ?? open) : window.until;
+        return { ...window, owns: window.owns === open ? closed.owns : window.owns, until };
+      });
     if (windows.length === 0 && end === undefined) return;
     const now = {
       session,
@@ -242,10 +247,23 @@ export class EndedServings {
     });
   }
 
-  /** The windows this process ran the subagent `id` of `session` in, as what was kept of it gives
-   *  them (`OmpLiveEarlier.windows`). */
-  windows(session: string, id: string): readonly OmpLiveWindow[] | undefined {
-    return this.#earlierEnds.get(JSON.stringify([session, id]))?.windows;
+  /** Whether a run of the subagent `id` of `session` this process saw start holds `at`, up to its
+   *  `until` for a record of its own written then, up to its `owns` for the work begun then: one of
+   *  `held`, the windows of the runs its facts in the session's serving hold, which holds every run
+   *  of a subagent's own subagent an earlier serving saw that goes on, or one kept here but for a
+   *  run `held` holds, whose facts are the newer. Of the kept ones only a later run owns work: the
+   *  release reaps every job a subagent owns as the run its call began ends, but cancels only the
+   *  turn of a later run, whose work runs on (`task/executor.ts:3553-3581`, `:5413-5425`). */
+  covers(
+    session: string,
+    id: string,
+    held: readonly OmpLiveWindow[],
+    at: number,
+    to: "until" | "owns"
+  ): boolean {
+    const windows = this.#earlierEnds.get(JSON.stringify([session, id]))?.windows ?? [];
+    const kept = windows.filter(({ later }) => later || to === "until");
+    return mergeWindows(kept, held).some((window) => window.from <= at && at <= window[to]);
   }
 
   /** What was kept of the subagent `id` of `session` (`keep`); undefined where it gives neither a
