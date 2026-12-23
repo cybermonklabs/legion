@@ -89,7 +89,10 @@
   Use `"transferred"` with `archive_ref: null` when execution moves. Name the destination in `reason`.
   Use `"cancelled"` with `archive_ref: null` if the task has no unmerged implementation to retain. Otherwise record its archive as follows.
 - Before selecting a change that cancels unmerged implementation, send the worker your issue key and session ID with the archive request.
-  Ask for a link to its Dispatch comment. Read the repository, retained commit and full tag ref in the comment. Check that the remote tag points to that commit.
+  Tell the worker to use `refs/tags/legion-cancelled/REQUEST/HEAD`.
+  `REQUEST` is the request ID you intend to cancel. `HEAD` is the full commit ID to retain.
+  Ask for a link to its Dispatch comment. Read the repository, retained commit and full tag ref in the comment.
+  Check that the ref contains that request ID and commit ID in the stated format, and that the remote tag points to that commit.
   In the `plan_select` action's `dispositions`, set the task's `disposition` to `"cancelled"` and `archive_ref` to the full `refs/tags/` ref.
 - For each removed step, find the affected task's `open_requests` with that step's `role`.
   Add one action per matching `request_id`. Give a new `action_id`, `kind: "session_cancel"`, the `request_id`, and the `reason`. If no matching request is open, add none.
