@@ -204,23 +204,34 @@ private theorem afterEndAttempts (merge : OpaqueMerge.State) (faulty : Bool) :
           ((world (afterReboot merge)).daemon.attempts id).map _
     all_goals rw [put, ite_eq_right architect]
 
+private theorem afterEndMail (merge : OpaqueMerge.State) (faulty : Bool) :
+    (configuredReportAfterEndShutdown merge faulty).sender 40 = finalMail merge faulty := by
+  cases faulty <;> rfl
+
+private theorem afterEndNonWorkReply (merge : OpaqueMerge.State) (faulty : Bool) (req : RuleRunner.RequestRef)
+    (nonWork : ∀ id, req ≠ .work id) :
+    RuleRunner.DurableReply (afterEndFinal merge faulty) req = RuleRunner.DurableReply (final merge faulty) req := by
+  cases req with
+  | work id => exact (nonWork id rfl).elim
+  | grant id => cases faulty <;> rfl
+  | terminal id => cases faulty <;> rfl
+  | parent id => cases faulty <;> rfl
+
+private theorem afterEndLedger (merge : OpaqueMerge.State) (faulty : Bool) (i : IssueId) :
+    let s := afterEndFinal merge faulty
+    (∃ mode, (s.native.drain.ledger s.fleet i).phase = .active mode) ∧
+    (s.native.drain.ledger s.fleet i).process = .running := by
+  let s := afterEndFinal merge faulty
+  have untracked : s.native.drain.control i = none := by cases faulty <;> rfl
+  unfold NativeDrain.State.ledger
+  rw [untracked]
+  cases (NativeDrain.world s.fleet).dispatch.issues i <;> exact ⟨⟨_, rfl⟩, rfl⟩
+
 set_option maxHeartbeats 3000000 in
 private theorem afterEndCutQuiet (merge : OpaqueMerge.State) (faulty : Bool) :
     Settled.CutQuiet (afterEndFinal merge faulty) ((configuredReportAfterEndShutdown merge faulty).sender 40) := by
   let s := afterEndFinal merge faulty
   have observed := cutQuiet merge faulty
-  have mailSame : (configuredReportAfterEndShutdown merge faulty).sender 40 = finalMail merge faulty := by
-    cases faulty <;> rfl
-  have replySame (req : RuleRunner.RequestRef) : RuleRunner.DurableReply s req =
-      RuleRunner.DurableReply (final merge faulty) req := by
-    cases faulty <;> cases req <;> rfl
-  have ledger (i : IssueId) :
-      (∃ mode, (s.native.drain.ledger s.fleet i).phase = .active mode) ∧
-      (s.native.drain.ledger s.fleet i).process = .running := by
-    have untracked : s.native.drain.control i = none := by cases faulty <;> rfl
-    unfold NativeDrain.State.ledger
-    rw [untracked]
-    cases (NativeDrain.world s.fleet).dispatch.issues i <;> exact ⟨⟨_, rfl⟩, rfl⟩
   refine {
     unattached := ?_, ungapped := ?_, unbuffered := ?_, unqueued := ?_, ready := ?_, noReleaseActor := ?_,
     ended := fun id a found => observed.ended id a ((congrFun (afterEndAttempts merge faulty) id).symm.trans found)
@@ -231,10 +242,11 @@ private theorem afterEndCutQuiet (merge : OpaqueMerge.State) (faulty : Bool) :
     noFailure := ?_, noWorkerDue := ?_, noSavedReady := ?_, noWorkerCancellation := ?_,
     outcomeRecorded := (fun _ _ found => by cases faulty <;> cases found),
     recordPublished := (fun _ _ found => by cases faulty <;> cases found),
-    ledgerActive := fun i => (ledger i).1, ledgerRunning := fun i => (ledger i).2,
+    ledgerActive := fun i => (afterEndLedger merge faulty i).1,
+    ledgerRunning := fun i => (afterEndLedger merge faulty i).2,
     grantAnswered := ?_, terminalAnswered := ?_, mailReceived := ?_,
-    notOffered := by rw [mailSame]; exact observed.notOffered,
-    notExpired := by rw [mailSame]; exact observed.notExpired }
+    notOffered := by rw [afterEndMail]; exact observed.notOffered,
+    notExpired := by rw [afterEndMail]; exact observed.notExpired }
   all_goals try (cases faulty <;> first | rfl | exact ⟨0, rfl⟩ | exact (fun _ => rfl) | exact (fun _ _ => rfl))
   · intro i row route candidate
     have atRoot : i = 0 := by cases faulty <;> exact onlyAt candidate.1.2.2
@@ -268,9 +280,9 @@ private theorem afterEndCutQuiet (merge : OpaqueMerge.State) (faulty : Bool) :
   · intro id req found
     have same : id = 4 := by cases faulty <;> exact onlyAt found
     subst id; cases faulty <;> intro absent <;> cases absent
-  · rw [mailSame]
+  · rw [afterEndMail]
     intro req nonWork durable
-    rw [replySame] at durable
+    rw [afterEndNonWorkReply merge faulty req nonWork] at durable
     exact completedMail merge faulty req nonWork durable
 
 noncomputable def reportAfterEndPolicy (merge : OpaqueMerge.State) (faulty : Bool) : Policy (rules faulty) Nat Unit := by
