@@ -50,14 +50,20 @@ func (s *PgSessionStore) EnsureSession(ctx context.Context, login string) (int64
 	return generation, nil
 }
 
-// CurrentSessionGeneration reads the current generation. A missing row does
-// not authenticate a signed browser cookie.
+// CurrentSessionGeneration reads the current generation through the store's pool
+// (SessionGenerationOn).
 func (s *PgSessionStore) CurrentSessionGeneration(ctx context.Context, login string) (int64, bool, error) {
 	if s == nil || s.pool == nil {
 		return 0, false, errors.New("read session generation: Postgres pool required")
 	}
-	var generation int64
-	if err := s.pool.QueryRow(ctx, `select generation from user_sessions where login = $1`, login).Scan(&generation); err != nil {
+	return SessionGenerationOn(ctx, s.pool, login)
+}
+
+// SessionGenerationOn reads login's current session generation through q, a pool or a
+// transaction; found is false where login holds none. A missing row does not authenticate a
+// signed browser cookie.
+func SessionGenerationOn(ctx context.Context, q store.Queryer, login string) (generation int64, found bool, err error) {
+	if err := q.QueryRow(ctx, `select generation from user_sessions where login = $1`, login).Scan(&generation); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return 0, false, nil
 		}

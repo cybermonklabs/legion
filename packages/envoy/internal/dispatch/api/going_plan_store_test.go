@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -770,18 +772,23 @@ func e4CallPlanAsynchronously(ctx context.Context, client agentwire.Client, req 
 
 func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.T) {
 	t.Parallel()
-	// first holds the transaction's first recheck, as it begins to build, in place of the one
-	// after the plan event's append: a membership the person lost after the call confirmed it,
-	// before its transaction, is refused inside it.
+	// held is the transaction's recheck of the membership that a case holds while it ends the
+	// sign-in: 1 is the first, as the transaction begins to build, so a membership the person lost
+	// after the call confirmed it, before its transaction, is refused inside it; 2 is the one after
+	// the plan event's append; 0 holds no recheck but the append itself.
 	for _, tc := range []struct {
-		name, reason string
-		first        bool
+		name, end, code, reason string
+		held                    int32
 	}{
-		{"live control", "", false},
-		{"generation revoked", goingGrantSessionEnded, false},
-		{"cookie grant expired", goingGrantSignInExpired, false},
-		{"membership ended after the confirmation", goingGrantMembershipEnded, true},
-		{"membership ended after the append", goingGrantMembershipEnded, false},
+		{"live control", "", "", "", 2},
+		{"generation revoked", "revoke the generation", agentwire.CodeGrantEnded, goingGrantSessionEnded, 2},
+		{"cookie grant expired", "expire the cookie", agentwire.CodeGrantEnded, goingGrantSignInExpired, 2},
+		{"membership ended after the confirmation", "end the membership", agentwire.CodeGrantEnded, goingGrantMembershipEnded, 1},
+		{"membership ended after the append", "end the membership", agentwire.CodeGrantEnded, goingGrantMembershipEnded, 2},
+		{"refresh token that does not open", "sign in under another key", agentwire.CodeGrantEnded, goingGrantMembershipEnded, 2},
+		{"confirmation an hour old before the transaction", "age the confirmation", agentwire.CodeSignInUnavailable, "", 1},
+		{"confirmation turns an hour old during the transaction", "age the confirmation since the transaction began", agentwire.CodeSignInUnavailable, "", 2},
+		{"sign-out while the append waits", "sign out", agentwire.CodeGrantEnded, goingGrantSessionEnded, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := testwait.Context(t)
@@ -828,7 +835,7 @@ func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.
 			seedExec(t, db, "keep the lease live throughout the sign-in case",
 				`update going_runs set lease_ends_at=clock_timestamp()+interval '5 minutes' where id=$1`, id)
 			var expiry time.Time
-			if tc.reason == goingGrantSignInExpired {
+			if tc.end == "expire the cookie" {
 				// Only shorten the saved cookie-derived deadline, before the transaction
 				// locks the grant. The real grant guard reads this deadline on wall time.
 				err := db.Pool.QueryRow(ctx, `update going_run_grants set expires_at=$2
@@ -839,33 +846,37 @@ func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.
 			}
 			// The call confirms the membership before its transaction; the transaction rechecks it
 			// as it begins to build, and once more after appending the plan event.
-			if tc.first {
-				held.remaining.Store(1)
-			} else {
-				held.remaining.Store(2)
+			held.remaining.Store(tc.held)
+			var appendHolder pgx.Tx
+			if tc.held == 0 {
+				appendHolder = e4HoldPlanEvents(t, ctx, db)
 			}
 			result := e4CallPlanAsynchronously(ctx, client, req)
-			select {
-			case person := <-held.entered:
-				if person != login {
-					t.Fatalf("held the wrong person's membership recheck: %s", person)
+			if tc.held == 0 {
+				e4AwaitHeldPlanEvent(t, ctx, db, appendHolder, result)
+			} else {
+				select {
+				case person := <-held.entered:
+					if person != login {
+						t.Fatalf("held the wrong person's membership recheck: %s", person)
+					}
+				case early := <-result:
+					t.Fatalf("proposal answered before its held membership recheck: %d %s, %v", early.answer.Status, early.answer.Body, early.err)
+				case <-ctx.Done():
+					t.Fatal("proposal never reached its held membership recheck")
 				}
-			case early := <-result:
-				t.Fatalf("proposal answered before its held membership recheck: %d %s, %v", early.answer.Status, early.answer.Body, early.err)
-			case <-ctx.Done():
-				t.Fatal("proposal never reached its held membership recheck")
-			}
-			var appended bool
-			if err := db.Pool.QueryRow(ctx, `select exists (
-				select from pg_locks where locktype='relation' and granted and mode='RowExclusiveLock'
-					and database=(select oid from pg_database where datname=current_database())
-					and relation='going_run_events'::regclass
-			)`).Scan(&appended); err != nil || appended == tc.first {
-				t.Fatalf("plan event appended at the held recheck = %t, want %t (%v)", appended, !tc.first, err)
+				var appended bool
+				if err := db.Pool.QueryRow(ctx, `select exists (
+					select from pg_locks where locktype='relation' and granted and mode='RowExclusiveLock'
+						and database=(select oid from pg_database where datname=current_database())
+						and relation='going_run_events'::regclass
+				)`).Scan(&appended); err != nil || appended != (tc.held == 2) {
+					t.Fatalf("plan event appended at the held recheck = %t, want %t (%v)", appended, tc.held == 2, err)
+				}
 			}
 			e4RequirePlanCounts(t, db, id, e4PlanCounts{})
-			switch tc.reason {
-			case goingGrantSessionEnded:
+			switch tc.end {
+			case "revoke the generation":
 				if err := sessions.RevokeSessions(ctx, login); err != nil {
 					t.Fatal(err)
 				}
@@ -873,11 +884,47 @@ func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.
 				if err != nil || !found || current == generation {
 					t.Fatalf("session generation did not change: before=%d after=%d found=%t err=%v", generation, current, found, err)
 				}
-			case goingGrantMembershipEnded:
+			case "end the membership":
 				// As the end of a sign-in leaves the person's row (identity.Membership.end).
 				seedExec(t, db, "end the person's membership after the call confirmed it",
 					`update people set refresh_token = null, confirmed_at = null where email = $1`, login)
-			case goingGrantSignInExpired:
+			case "sign in under another key":
+				// A sign-in through a server that seals refresh tokens under a key this one does not
+				// hold renews the confirmation and leaves the generation as it was.
+				other := peoplestore.NewPgPeopleStore(db.Pool, auth.SingleSigningKey("another-signing-key"), nil)
+				if err := other.SignIn(ctx, login, "another-refresh-token", "Alice"); err != nil {
+					t.Fatal(err)
+				}
+				current, found, err := sessions.CurrentSessionGeneration(ctx, login)
+				if err != nil || !found || current != generation {
+					t.Fatalf("the sign-in under another key moved the generation: before=%d after=%d found=%t err=%v", generation, current, found, err)
+				}
+			case "age the confirmation":
+				seedExec(t, db, "age the confirmation past the bound",
+					`update people set confirmed_at = clock_timestamp() - make_interval(secs => $2) - interval '1 second' where email = $1`,
+					login, identity.MembershipMaxAge.Seconds())
+			case "age the confirmation since the transaction began":
+				// Halfway between the plan transaction's start and now, less the bound: older than
+				// the bound at any later read, younger than it at the transaction's start.
+				var youngAtStart bool
+				err := db.Pool.QueryRow(ctx, `update people p
+					set confirmed_at = plan.xact_start + (clock_timestamp() - plan.xact_start) / 2 - make_interval(secs => $2)
+					from (select a.xact_start from pg_stat_activity a join pg_locks l on l.pid = a.pid
+						where l.locktype='relation' and l.granted and l.mode='RowExclusiveLock'
+							and l.database=(select oid from pg_database where datname=current_database())
+							and l.relation='going_run_events'::regclass) plan
+					where p.email = $1
+					returning plan.xact_start - p.confirmed_at < make_interval(secs => $2)`,
+					login, identity.MembershipMaxAge.Seconds()).Scan(&youngAtStart)
+				if err != nil || !youngAtStart {
+					t.Fatalf("age the confirmation since the plan transaction began: young at its start=%t (%v)", youngAtStart, err)
+				}
+			case "sign out":
+				ended, err := people.EndSubject(ctx, login, "")
+				if err != nil || !ended {
+					t.Fatalf("sign out while the append waits: ended=%t (%v)", ended, err)
+				}
+			case "expire the cookie":
 				if !time.Now().Before(expiry) {
 					t.Fatal("cookie grant already expired when the membership hold was observed")
 				}
@@ -886,16 +933,24 @@ func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.
 					return now, !now.Before(expiry)
 				})
 			}
+			if tc.held == 0 {
+				if err := appendHolder.Rollback(ctx); err != nil {
+					t.Fatalf("release the plan event insert: %v", err)
+				}
+			}
 			release()
 			got := testwait.Receive(t, "the proposal after membership resumes", result)
-			if tc.reason == "" {
+			if remaining := held.remaining.Load(); tc.held != 0 && remaining != 0 {
+				t.Errorf("the transaction rechecked the membership %d more times after the held recheck; want none", -remaining)
+			}
+			if tc.code == "" {
 				if got.err != nil || got.answer.Status != http.StatusOK || got.answer.Cut {
 					t.Fatalf("same hold with an unchanged grant did not store the proposal: %d %s, %v", got.answer.Status, got.answer.Body, got.err)
 				}
 				e4RequirePlanCounts(t, db, id, e4PlanCounts{1, 2, 1})
 				return
 			}
-			e4RequirePlanRefusal(t, got.answer, got.err, agentwire.CodeGrantEnded, tc.reason)
+			e4RequirePlanRefusal(t, got.answer, got.err, tc.code, tc.reason)
 			e4RequirePlanCounts(t, db, id, e4PlanCounts{})
 		})
 	}
@@ -1115,52 +1170,13 @@ func TestE4PlanAuthorityRollsBackWhenTheLeaseExpiresDuringEventAppend(t *testing
 			first := createTestIssue(t, mux, "OPEN", "First issue in the held proposal")
 			second := createProjectIssue(t, mux, "OPEN", "Second issue in the held proposal", "")
 			id := e4StartRun(t, mux, db, "alice")
-			// Hold the actual plan event insert, after the transaction has written
-			// both proposal rows. The fixture errors instead of blocking at the wrong step.
-			seedExec(t, db, "install the plan append fault fixture", `create function e4_hold_plan_event()
-				returns trigger language plpgsql as $$
-				begin
-					if (select count(*) from going_plan_rows where run_id=new.run_id) <> 2 then
-						raise exception 'plan event append did not see both proposal rows';
-					end if;
-					perform pg_advisory_xact_lock(158804);
-					return new;
-				end $$`)
-			seedExec(t, db, "hold only plan events", `create trigger e4_hold_plan_event
-				before insert on going_run_events for each row when (new.name='plan')
-				execute function e4_hold_plan_event()`)
-			holder, err := db.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer holder.Rollback(context.Background())
-			if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(158804)`); err != nil {
-				t.Fatal(err)
-			}
-			holderPID := store.BackendPID(holder)
-
+			holder := e4HoldPlanEvents(t, ctx, db)
 			client, req := e4Lease(t, served, id)
 			req.Proposal = &agentwire.PlanProposal{Summary: "Store two pending rows", Changes: []agentwire.PlanChange{
 				e4Rename(t, first, "First reviewed title"), e4Rename(t, second, "Second reviewed title", 0),
 			}}
 			result := e4CallPlanAsynchronously(ctx, client, req)
-			testwait.Until(t, "the plan append waiting behind the fixture transaction", func() (bool, bool) {
-				select {
-				case early := <-result:
-					t.Fatalf("proposal answered before reaching the append lock: %d %s, %v", early.answer.Status, early.answer.Body, early.err)
-				default:
-				}
-				var blocked bool
-				err := db.Pool.QueryRow(ctx, `select exists (
-					select from pg_stat_activity
-					where datname=current_database() and $1::int=any(pg_blocking_pids(pid))
-						and query like '%insert into going_run_events%'
-				)`, int64(holderPID)).Scan(&blocked)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return blocked, blocked
-			})
+			e4AwaitHeldPlanEvent(t, ctx, db, holder, result)
 			readExpired := func() bool {
 				t.Helper()
 				var expired bool
@@ -1195,4 +1211,56 @@ func TestE4PlanAuthorityRollsBackWhenTheLeaseExpiresDuringEventAppend(t *testing
 			e4RequirePlanCounts(t, db, id, e4PlanCounts{})
 		})
 	}
+}
+
+// e4HoldPlanEvents holds the insert of every plan event in db behind the transaction it answers,
+// whose rollback lets the insert go on. The insert holds after its transaction wrote both rows of a
+// two-row proposal, and errors instead of holding at any other step.
+func e4HoldPlanEvents(t *testing.T, ctx context.Context, db *store.Store) pgx.Tx {
+	t.Helper()
+	seedExec(t, db, "install the plan append fault fixture", `create function e4_hold_plan_event()
+		returns trigger language plpgsql as $$
+		begin
+			if (select count(*) from going_plan_rows where run_id=new.run_id) <> 2 then
+				raise exception 'plan event append did not see both proposal rows';
+			end if;
+			perform pg_advisory_xact_lock(158804);
+			return new;
+		end $$`)
+	seedExec(t, db, "hold only plan events", `create trigger e4_hold_plan_event
+		before insert on going_run_events for each row when (new.name='plan')
+		execute function e4_hold_plan_event()`)
+	holder, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(158804)`); err != nil {
+		t.Fatal(err)
+	}
+	return holder
+}
+
+// e4AwaitHeldPlanEvent waits until the plan call that answers on result waits behind holder
+// (e4HoldPlanEvents) to insert its plan event.
+func e4AwaitHeldPlanEvent(t *testing.T, ctx context.Context, db *store.Store, holder pgx.Tx, result <-chan e4PlanCallResult) {
+	t.Helper()
+	holderPID := store.BackendPID(holder)
+	testwait.Until(t, "the plan append waiting behind the fixture transaction", func() (bool, bool) {
+		select {
+		case early := <-result:
+			t.Fatalf("proposal answered before reaching the append lock: %d %s, %v", early.answer.Status, early.answer.Body, early.err)
+		default:
+		}
+		var blocked bool
+		err := db.Pool.QueryRow(ctx, `select exists (
+			select from pg_stat_activity
+			where datname=current_database() and $1::int=any(pg_blocking_pids(pid))
+				and query like '%insert into going_run_events%'
+		)`, int64(holderPID)).Scan(&blocked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return blocked, blocked
+	})
 }

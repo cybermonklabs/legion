@@ -21,9 +21,9 @@ var errPlanClaimContended = goingplan.Refusal{Reason: "the issue's claim changed
 
 // planCall stores the proposal's plan and answers it. The call confirmed its caller's grant before
 // it came here, with no transaction open (authorizeCall); the leased transaction that stores the
-// plan rechecks the grant only through its own rows (authorizeLeasedCall). The listener's answer
-// about a claim's holder is read with nothing held too: a build that meets a holder it has no
-// answer for rolls back, the call reads that holder, and builds the plan again (resolveThenLock).
+// plan rechecks the grant only through its own rows (goingMembershipRecorded). The listener's
+// answer about a claim's holder is read with nothing held too: a build that meets a holder it has
+// no answer for rolls back, the call reads that holder, and builds the plan again (resolveThenLock).
 func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
 	if request.Proposal == nil || request.Step < 1 || request.Row != nil {
 		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a plan call needs a proposal and a positive step, not an approved row")
@@ -42,7 +42,7 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		return struct{}{}, nil
 	}, func(ctx context.Context, _ struct{}) (struct{}, error) {
 		return struct{}{}, goingrun.WithLeasedPlan(ctx, a.s.deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) (int, error) {
-			caller, refused := a.authorizeLeasedCall(ctx, tx, request)
+			caller, refused := a.authorizeCallOn(ctx, goingGrantCheck{q: tx, held: true}, a.s.goingMembershipRecorded, request)
 			if refused != nil {
 				return 0, refused
 			}
@@ -72,7 +72,7 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 			}
 			return 0, nil
 		}, func(tx pgx.Tx) error {
-			caller, refused := a.authorizeLeasedCall(ctx, tx, request)
+			caller, refused := a.authorizeCallOn(ctx, goingGrantCheck{q: tx, held: true}, a.s.goingMembershipRecorded, request)
 			if refused != nil {
 				return refused
 			}

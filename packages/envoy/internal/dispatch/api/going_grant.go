@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 )
 
 // The kinds of grant, as going_run_grants.kind holds them.
@@ -114,87 +116,62 @@ func errRunNeedsPersonCredential() *apiError {
 		"start a run with your own sign-in or personal agent token")
 }
 
-// Recheck the grant when the agent calls Dispatch, not just when a person creates
-// the run. The stored grant contains no credential that can outlive revocation. This check
-// confirms the person's membership, which can refresh their sign-in with the issuer over HTTP,
-// so it runs with no transaction open; goingGrantCallerHeld rechecks inside one.
-func (s *server) goingGrantCaller(ctx context.Context, run string, budgetEnds time.Time) (resolvedCaller, error) {
-	q := s.deps.Store.Pool
-	grant, err := readGoingGrant(ctx, q, run, "")
-	if err != nil {
-		return resolvedCaller{}, err
-	}
-	switch grant.kind {
-	case goingGrantSignIn:
-		if err := s.goingSignInStands(ctx, grant); err != nil {
-			return resolvedCaller{}, err
-		}
-	case goingGrantIAP:
-		if err := goingIAPBudgetStands(budgetEnds); err != nil {
-			return resolvedCaller{}, err
-		}
-		if err := s.goingMembershipStands(ctx, grant.login); err != nil {
-			return resolvedCaller{}, err
-		}
-	}
-	return s.goingGrantPerson(ctx, q, grant, run, "")
+// goingGrantCheck is where a call checks its run's grant (goingGrantCaller): q reads the grant's,
+// the token's and the person's rows. With no transaction open, held is false and the check locks
+// nothing. Inside a storing call's write transaction, held is true: the check reads the grant's
+// and the token's rows for share, so they stand until the commit, and reads the generation of the
+// person's sign-ins again after the membership check.
+type goingGrantCheck struct {
+	q    queryer
+	held bool
 }
 
-// goingGrantCallerHeld is goingGrantCaller inside a storing call's write transaction, q: it holds
-// the grant and token rows until the proposal commits, and leaves Postgres for nothing. The call
-// confirmed the person's membership before its transaction (goingGrantCaller), so here it reads
-// again, through q, only the rows that confirmation rested on (goingMembershipRecorded) and the
-// generation of the person's sign-ins.
-func (s *server) goingGrantCallerHeld(ctx context.Context, q queryer, run string, budgetEnds time.Time) (resolvedCaller, error) {
-	const lock = " for share"
-	grant, err := readGoingGrant(ctx, q, run, lock)
-	if err != nil {
-		return resolvedCaller{}, err
+// lock is the row lock the check reads the grant's and the token's rows under.
+func (c goingGrantCheck) lock() string {
+	if c.held {
+		return " for share"
 	}
-	switch grant.kind {
-	case goingGrantSignIn:
-		if err := s.goingSignInRecorded(ctx, q, grant); err != nil {
-			return resolvedCaller{}, err
-		}
-	case goingGrantIAP:
-		if err := goingIAPBudgetStands(budgetEnds); err != nil {
-			return resolvedCaller{}, err
-		}
-		if err := s.goingMembershipRecorded(ctx, q, grant.login); err != nil {
-			return resolvedCaller{}, err
-		}
-	}
-	return s.goingGrantPerson(ctx, q, grant, run, lock)
+	return ""
 }
 
-// readGoingGrant reads run's grant through q, under lock where lock names one.
-func readGoingGrant(ctx context.Context, q queryer, run, lock string) (goingGrant, error) {
+// goingMembershipCheck checks that login may still use Dispatch, as the deployment's cookie
+// identity checks each request: a membership that ended is goingGrantMembershipEnded, and one the
+// sign-in issuer could not confirm now is an error matching identity.ErrSignInUnavailable.
+// goingMembershipConfirmed is the check with no transaction open, and goingMembershipRecorded the
+// one inside a write transaction, q. Each call site names its check as an argument, not a field of
+// goingGrantCheck, so the external-call guard (TestNoCallLeavesPostgresInsideAWriteTransaction)
+// sees which check each transaction runs.
+type goingMembershipCheck func(ctx context.Context, q queryer, login string) error
+
+// goingGrantCaller rechecks run's grant, where check says, when the agent calls Dispatch, not
+// just when a person creates the run: the stored grant contains no credential that can outlive
+// revocation.
+func (s *server) goingGrantCaller(
+	ctx context.Context, check goingGrantCheck, membership goingMembershipCheck, run string, budgetEnds time.Time,
+) (resolvedCaller, error) {
 	var grant goingGrant
-	if err := q.QueryRow(ctx, `
+	if err := check.q.QueryRow(ctx, `
 		select kind, login, generation, expires_at, token_id::text
 		from going_run_grants
 		where run_id = $1::uuid
-	`+lock, run).Scan(&grant.kind, &grant.login, &grant.generation, &grant.expires, &grant.token); err != nil {
-		return goingGrant{}, fmt.Errorf("read the run's grant: %w", err)
+	`+check.lock(), run).Scan(&grant.kind, &grant.login, &grant.generation, &grant.expires, &grant.token); err != nil {
+		return resolvedCaller{}, fmt.Errorf("read the run's grant: %w", err)
 	}
-	return grant, nil
-}
-
-// goingIAPBudgetStands holds an IAP grant to the run's budget, the one deadline it carries.
-func goingIAPBudgetStands(budgetEnds time.Time) error {
-	if !time.Now().Before(budgetEnds) {
-		return goingGrantEnded{Reason: goingGrantSignInExpired}
-	}
-	return nil
-}
-
-// goingGrantPerson is the caller of a grant whose sign-in stands: the person, or the caller of a
-// token grant (goingTokenCaller), its token row read under lock.
-func (s *server) goingGrantPerson(ctx context.Context, q queryer, grant goingGrant, run, lock string) (resolvedCaller, error) {
 	switch grant.kind {
-	case goingGrantSignIn, goingGrantIAP, goingGrantHeader:
+	case goingGrantSignIn:
+		if err := s.goingSignInStands(ctx, check, membership, grant); err != nil {
+			return resolvedCaller{}, err
+		}
+	case goingGrantIAP:
+		if !time.Now().Before(budgetEnds) {
+			return resolvedCaller{}, goingGrantEnded{Reason: goingGrantSignInExpired}
+		}
+		if err := membership(ctx, check.q, grant.login); err != nil {
+			return resolvedCaller{}, err
+		}
 	case goingGrantToken:
-		return s.goingTokenCaller(ctx, q, grant, run, lock)
+		return s.goingTokenCaller(ctx, check, grant, run)
+	case goingGrantHeader:
 	default:
 		return resolvedCaller{}, fmt.Errorf("the run's grant is of kind %q, which this server does not read", grant.kind)
 	}
@@ -205,45 +182,38 @@ func (s *server) goingGrantPerson(ctx context.Context, q queryer, grant goingGra
 
 // goingSignInStands checks a sign-in grant as CookieIdentity checks the cookie it was made from:
 // the generation of the person's sign-ins is still the grant's, the cookie's expiry is ahead, and
-// the membership check passes (goingMembershipStands). A deployment that no longer names its
+// the membership check passes. The generation is read first, so a sign-out, which moves it and
+// ends the membership too, ends the run as a sign-out. A deployment that no longer names its
 // people by a session cookie checks no cookie, so the sign-in has ended there.
-func (s *server) goingSignInStands(ctx context.Context, grant goingGrant) error {
+func (s *server) goingSignInStands(ctx context.Context, check goingGrantCheck, membership goingMembershipCheck, grant goingGrant) error {
 	people, cookies := s.deps.Identity.(identity.CookieIdentity)
 	if !cookies || people.Sessions == nil || grant.generation == nil || grant.expires == nil {
 		return goingGrantEnded{Reason: goingGrantSessionEnded}
 	}
-	generation, found, err := people.Sessions.CurrentSessionGeneration(ctx, grant.login)
+	if err := goingSignInCurrent(ctx, check.q, grant); err != nil {
+		return err
+	}
+	if people.Membership == nil {
+		return nil
+	}
+	if err := membership(ctx, check.q, grant.login); err != nil {
+		return err
+	}
+	if check.held {
+		// The transaction commits after the membership check, which can wait: neither the earlier
+		// generation read nor the locked grant row proves that the cookie is still live now.
+		return goingSignInCurrent(ctx, check.q, grant)
+	}
+	return nil
+}
+
+// goingSignInCurrent judges a sign-in grant by the generation of the person's sign-ins as q reads
+// it and by the cookie's expiry.
+func goingSignInCurrent(ctx context.Context, q queryer, grant goingGrant) error {
+	generation, found, err := peoplestore.SessionGenerationOn(ctx, q, grant.login)
 	if err != nil {
 		return fmt.Errorf("read the generation of the person's sign-ins: %w", err)
 	}
-	if err := goingSignInCurrent(grant, generation, found); err != nil {
-		return err
-	}
-	return s.goingMembershipStands(ctx, grant.login)
-}
-
-// goingSignInRecorded is goingSignInStands inside a write transaction, q: the membership as its
-// rows record it (goingMembershipRecorded), then the generation of the person's sign-ins read
-// through q.
-func (s *server) goingSignInRecorded(ctx context.Context, q queryer, grant goingGrant) error {
-	people, cookies := s.deps.Identity.(identity.CookieIdentity)
-	if !cookies || people.Sessions == nil || grant.generation == nil || grant.expires == nil {
-		return goingGrantEnded{Reason: goingGrantSessionEnded}
-	}
-	if err := s.goingMembershipRecorded(ctx, q, grant.login); err != nil {
-		return err
-	}
-	var generation int64
-	err := q.QueryRow(ctx, `select generation from user_sessions where login = $1`, grant.login).Scan(&generation)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return fmt.Errorf("read the generation of the person's sign-ins: %w", err)
-	}
-	return goingSignInCurrent(grant, generation, err == nil)
-}
-
-// goingSignInCurrent judges a sign-in grant by the generation of the person's sign-ins as read
-// (found is false where they hold none) and by the cookie's expiry.
-func goingSignInCurrent(grant goingGrant, generation int64, found bool) error {
 	if !found || generation != *grant.generation {
 		return goingGrantEnded{Reason: goingGrantSessionEnded}
 	}
@@ -253,50 +223,65 @@ func goingSignInCurrent(grant goingGrant, generation int64, found bool) error {
 	return nil
 }
 
-// goingMembershipStands checks that login may still use Dispatch, with the check the deployment's
-// cookie identity makes of each request (identity.Membership.Confirm): a membership that ended is
-// goingGrantMembershipEnded, and one the sign-in issuer could not confirm now is Confirm's own
-// error, matching identity.ErrSignInUnavailable. A deployment that keeps no membership - the local
-// dev sign-in, the header identity, and IAP, which decides each request from its own assertion -
-// has nothing to check.
-func (s *server) goingMembershipStands(ctx context.Context, login string) error {
+// goingMembership is the membership the deployment's cookie identity keeps, nil for a deployment
+// that keeps none - the local dev sign-in, the header identity, and IAP, which decides each request
+// from its own assertion - and so has no membership to check.
+func (s *server) goingMembership() *identity.Membership {
 	people, cookies := s.deps.Identity.(identity.CookieIdentity)
-	if !cookies || people.Membership == nil {
+	if !cookies {
 		return nil
 	}
-	_, err := people.Membership.Confirm(ctx, login)
+	return people.Membership
+}
+
+// goingMembershipConfirmed is the membership check with no transaction open: identity's
+// Membership.Confirm, which reads through the people store's own pool and may refresh the
+// person's sign-in with the issuer over HTTP.
+func (s *server) goingMembershipConfirmed(ctx context.Context, _ queryer, login string) error {
+	membership := s.goingMembership()
+	if membership == nil {
+		return nil
+	}
+	_, err := membership.Confirm(ctx, login)
 	if errors.Is(err, identity.ErrNoIdentity) {
 		return goingGrantEnded{Reason: goingGrantMembershipEnded}
 	}
 	return err
 }
 
-// goingMembershipRecorded is goingMembershipStands inside a write transaction, which may not
-// leave Postgres: no confirmation, which can refresh the sign-in with the issuer over HTTP, but
-// a read through q of the person's row that the confirmation before the transaction rested on
-// (identity.Membership.Confirm). A row with no refresh token, as the end of a sign-in leaves it,
-// or no row is goingGrantMembershipEnded; a confirmation older than identity.MembershipMaxAge is
+// goingRecordedPeople is a people store that reads a membership through a caller's transaction,
+// as peoplestore.PgPeopleStore does.
+type goingRecordedPeople interface {
+	MembershipOn(ctx context.Context, q store.Queryer, email string) (auth.PersonMembership, bool, error)
+}
+
+// goingMembershipRecorded is the membership check inside a write transaction, q, which may not
+// leave Postgres: no confirmation, which can refresh the sign-in with the issuer over HTTP, but the
+// person's membership as q reads it from their people store, judged as Membership.Confirm judges it
+// before it would refresh. No row, or no refresh token that opens, as the end of a sign-in or a
+// sign-in under a signing key this deployment does not hold leaves it, is goingGrantMembershipEnded,
+// as Confirm answers it; a confirmation that no longer stands (identity.ConfirmationStands) is
 // identity.ErrSignInUnavailable, as Confirm answers one it could not renew, so the next call
 // confirms it again before its transaction.
 func (s *server) goingMembershipRecorded(ctx context.Context, q queryer, login string) error {
+	membership := s.goingMembership()
+	if membership == nil {
+		return nil
+	}
 	if s.beforeGoingMembershipRecheck != nil {
 		s.beforeGoingMembershipRecheck(ctx, login)
 	}
-	people, cookies := s.deps.Identity.(identity.CookieIdentity)
-	if !cookies || people.Membership == nil {
-		return nil
+	people, recorded := membership.People.(goingRecordedPeople)
+	if !recorded {
+		return errors.New("the people store cannot read a membership inside a transaction")
 	}
-	var held, fresh bool
-	err := q.QueryRow(ctx, `
-		select refresh_token is not null, coalesce(now() - confirmed_at < make_interval(secs => $2), false)
-		from people where email = $1
-	`, login, identity.MembershipMaxAge.Seconds()).Scan(&held, &fresh)
+	person, found, err := people.MembershipOn(ctx, q, login)
 	switch {
-	case errors.Is(err, pgx.ErrNoRows), err == nil && !held:
-		return goingGrantEnded{Reason: goingGrantMembershipEnded}
 	case err != nil:
-		return fmt.Errorf("read the person's membership: %w", err)
-	case !fresh:
+		return err
+	case !found || person.RefreshToken == "":
+		return goingGrantEnded{Reason: goingGrantMembershipEnded}
+	case !identity.ConfirmationStands(person):
 		return fmt.Errorf("%w: the confirmation of the person's membership lapsed during the call", identity.ErrSignInUnavailable)
 	}
 	return nil
@@ -308,7 +293,7 @@ func (s *server) goingMembershipRecorded(ctx context.Context, q queryer, login s
 // each change of the run is the person's own, as every route records a person, and its history
 // names the token and the command bar; a route the token's scopes do not open refuses the call as
 // it refuses the token's own request.
-func (s *server) goingTokenCaller(ctx context.Context, q queryer, grant goingGrant, run, lock string) (resolvedCaller, error) {
+func (s *server) goingTokenCaller(ctx context.Context, check goingGrantCheck, grant goingGrant, run string) (resolvedCaller, error) {
 	if grant.token == nil {
 		return resolvedCaller{}, goingGrantEnded{Reason: goingGrantTokenRevoked}
 	}
@@ -317,11 +302,11 @@ func (s *server) goingTokenCaller(ctx context.Context, q queryer, grant goingGra
 	var revokedAt *time.Time
 	var expired bool
 	// Read the clock after locking the token, so a wait cannot extend its lifetime.
-	err := q.QueryRow(ctx, `
+	err := check.q.QueryRow(ctx, `
 		with current_token as materialized (
 			select owner, name, scopes, revoked_at, expires_at
 			from agent_tokens
-			where id = $1::uuid`+lock+`
+			where id = $1::uuid`+check.lock()+`
 		)
 		select owner, name, scopes, revoked_at, expires_at <= clock_timestamp()
 		from current_token

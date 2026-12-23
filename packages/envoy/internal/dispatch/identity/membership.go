@@ -78,7 +78,7 @@ func (m *Membership) Confirm(ctx context.Context, email string) (time.Duration, 
 	if err != nil {
 		return 0, err
 	}
-	if found && m.fresh(membership) {
+	if found && ConfirmationStands(membership) {
 		return MembershipMaxAge - membership.ConfirmedAge, nil
 	}
 	// The refresh belongs to the person, not to the request that found it due: a browser
@@ -111,7 +111,7 @@ func (m *Membership) refresh(ctx context.Context, email string) (time.Duration, 
 	if !found || membership.RefreshToken == "" {
 		return 0, ErrNoIdentity
 	}
-	if m.fresh(membership) {
+	if ConfirmationStands(membership) {
 		return MembershipMaxAge - membership.ConfirmedAge, nil
 	}
 	if !m.Rule.CanRefresh(membership.Subject) {
@@ -152,8 +152,9 @@ func (m *Membership) end(ctx context.Context, email, subject, reason string) err
 	return err
 }
 
-// fresh reports whether membership's confirmation stands: it exists and the store measures it
-// younger than MembershipMaxAge.
-func (m *Membership) fresh(membership auth.PersonMembership) bool {
+// ConfirmationStands reports whether membership's confirmation stands: it exists and the store
+// measures it younger than MembershipMaxAge. Confirm renews one that does not; a check that may
+// not leave the database, as a write transaction's, refuses it instead.
+func ConfirmationStands(membership auth.PersonMembership) bool {
 	return membership.Confirmed && membership.ConfirmedAge < MembershipMaxAge
 }

@@ -22,7 +22,7 @@ type serverWriteState struct {
 	afterIssueLoad func(ctx context.Context, key string)
 	// beforeGoingMembershipRecheck is called as a going call's write transaction rechecks the
 	// membership of the person its run acts for (goingMembershipRecorded), with that person's
-	// login, before it reads anything; nil, which every server the deployment builds leaves it,
+	// login, before it reads their row; nil, which every server the deployment builds leaves it,
 	// calls nothing. Only a test sets it, to end the person's sign-in or access while the
 	// transaction stands at that point.
 	beforeGoingMembershipRecheck func(ctx context.Context, login string)

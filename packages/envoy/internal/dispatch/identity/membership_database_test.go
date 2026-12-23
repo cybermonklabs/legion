@@ -21,9 +21,9 @@ import (
 // TestMain gives the package's Postgres-backed tests a database each (storetest.Main).
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
-// fixedDatabaseClock opens a pool whose unqualified now() returns a fixed instant. Its search
-// path puts a schema of the test's own before pg_catalog, so the test can set a database time
-// behind the process clock without letting confirmations age between statements.
+// fixedDatabaseClock opens a pool whose unqualified now() and clock_timestamp() return a fixed
+// instant. Its search path puts a schema of the test's own before pg_catalog, so the test can set
+// a database time behind the process clock without letting confirmations age between statements.
 func fixedDatabaseClock(t *testing.T, database *store.Store, at time.Time) *store.Pool {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -31,6 +31,7 @@ func fixedDatabaseClock(t *testing.T, database *store.Store, at time.Time) *stor
 	if _, err := database.Pool.Exec(ctx, fmt.Sprintf(`
 		create schema %[1]s;
 		create function %[1]s.now() returns timestamptz language sql stable as $$ select timestamptz '%[2]s' $$;
+		create function %[1]s.clock_timestamp() returns timestamptz language sql volatile as $$ select timestamptz '%[2]s' $$;
 	`, schema, at.UTC().Format(time.RFC3339Nano))); err != nil {
 		t.Fatalf("fix the database's clock: %v", err)
 	}

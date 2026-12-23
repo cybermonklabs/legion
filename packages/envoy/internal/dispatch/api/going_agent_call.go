@@ -64,35 +64,23 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 	return answer, nil
 }
 
-// authorizeCall resolves the caller a call acts for with no transaction open, confirming the
-// person's membership as it goes (goingGrantCaller).
+// authorizeCall resolves the caller a call acts for with no transaction open (authorizeCallOn),
+// confirming the person's membership as it goes (goingMembershipConfirmed).
 func (a *AgentListener) authorizeCall(ctx context.Context, request agentwire.CallRequest) (resolvedCaller, *agentwire.Error) {
-	q := a.s.deps.Store.Pool
-	lease, err := goingrun.ReadLease(ctx, q, request.Run, request.LeaseToken)
-	if err != nil {
-		return resolvedCaller{}, goingWorkerError(agentwire.CallCall, request.Run, err)
-	}
-	caller, err := a.s.goingGrantCaller(ctx, request.Run, lease.BudgetEnds)
-	return callerOfLease(ctx, q, request, lease, caller, err)
+	return a.authorizeCallOn(ctx, goingGrantCheck{q: a.s.deps.Store.Pool}, a.s.goingMembershipConfirmed, request)
 }
 
-// authorizeLeasedCall is authorizeCall inside a storing call's leased transaction, tx: it holds
-// the grant's rows and reads, through tx, the rows the earlier confirmation rested on
-// (goingGrantCallerHeld), so nothing it does leaves Postgres.
-func (a *AgentListener) authorizeLeasedCall(ctx context.Context, tx queryer, request agentwire.CallRequest) (resolvedCaller, *agentwire.Error) {
-	lease, err := goingrun.ReadLease(ctx, tx, request.Run, request.LeaseToken)
-	if err != nil {
-		return resolvedCaller{}, goingWorkerError(agentwire.CallCall, request.Run, err)
-	}
-	caller, err := a.s.goingGrantCallerHeld(ctx, tx, request.Run, lease.BudgetEnds)
-	return callerOfLease(ctx, tx, request, lease, caller, err)
-}
-
-// callerOfLease answers the caller its grant resolved, with err, when it is the run's owner and the
-// lease still stands, and the call's refusal otherwise.
-func callerOfLease(
-	ctx context.Context, q queryer, request agentwire.CallRequest, lease goingrun.ActiveLease, caller resolvedCaller, err error,
+// authorizeCallOn answers the caller its run's grant resolves, the grant checked where check says
+// with membership (goingGrantCaller), when it is the run's owner and the lease still stands, and
+// the call's refusal otherwise.
+func (a *AgentListener) authorizeCallOn(
+	ctx context.Context, check goingGrantCheck, membership goingMembershipCheck, request agentwire.CallRequest,
 ) (resolvedCaller, *agentwire.Error) {
+	lease, err := goingrun.ReadLease(ctx, check.q, request.Run, request.LeaseToken)
+	if err != nil {
+		return resolvedCaller{}, goingWorkerError(agentwire.CallCall, request.Run, err)
+	}
+	caller, err := a.s.goingGrantCaller(ctx, check, membership, request.Run, lease.BudgetEnds)
 	var ended goingGrantEnded
 	switch {
 	case errors.As(err, &ended):
@@ -106,7 +94,7 @@ func callerOfLease(
 	case !caller.actor.SameAs(model.Actor{Kind: "user", ID: lease.Login}):
 		return resolvedCaller{}, goingAgentRefusal(agentwire.CodeGrantEnded, "the grant does not name the run's owner")
 	}
-	if _, err := goingrun.ReadLease(ctx, q, request.Run, request.LeaseToken); err != nil {
+	if _, err := goingrun.ReadLease(ctx, check.q, request.Run, request.LeaseToken); err != nil {
 		return resolvedCaller{}, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	return caller, nil

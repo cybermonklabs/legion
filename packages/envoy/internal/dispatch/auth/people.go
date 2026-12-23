@@ -11,10 +11,10 @@ import (
 // dev sign-in, the people migration), whose sign-in has ended, or whose stored refresh token does
 // not open (peoplestore.PgPeopleStore keeps it sealed under the signing key), holds neither: an empty
 // RefreshToken and Confirmed false. ConfirmedAge is the confirmation's age as the store's clock
-// measures it (the database's now() minus the time it recorded), never a server process's clock,
-// so every process judges a confirmation's age alike; it is zero when Confirmed is false. Subject
-// is the Google account (`sub`) that last signed in to the address with Google for a Workspace
-// domain; empty for an address no such sign-in recorded. Ending a sign-in keeps it.
+// measures it (the database's clock at the read minus the time it recorded), never a server
+// process's clock, so every process judges a confirmation's age alike; it is zero when Confirmed is
+// false. Subject is the Google account (`sub`) that last signed in to the address with Google for
+// a Workspace domain; empty for an address no such sign-in recorded. Ending a sign-in keeps it.
 type PersonMembership struct {
 	RefreshToken string
 	Confirmed    bool
