@@ -257,7 +257,7 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 			}
 			t.Setenv(liveDaemonLogEnv, filepath.Join(evidence, "daemon.log"))
 		}
-		proof = newLiveProofOn(t, workflowNATS(t))
+		proof = newLiveProofOn(t, testnats.InProcessURL(t))
 	} else {
 		proof = newLiveProof(t, "scripts/e2e/late-completion.sh")
 	}
