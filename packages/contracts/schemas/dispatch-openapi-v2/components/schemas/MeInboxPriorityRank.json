@@ -1,0 +1,20 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "rank": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "name",
+    "rank"
+  ],
+  "type": "object"
+}

@@ -23,8 +23,8 @@ import (
 
 // A recorded other build determines the bound; without one, retention keeps two table versions.
 // The two table versions are read per partition, and a partition with no row counts as no version:
-// the boot makes the next version's partition before any row exists, and counting it would move the
-// bound past a version the rule keeps.
+// envoy-dispatch migrate or a step-off boot makes the next version's partition before any row
+// exists, and counting it would move the bound past a version the rule keeps.
 func TestRetentionUsesBuildVersions(t *testing.T) {
 	type build struct {
 		commit  string

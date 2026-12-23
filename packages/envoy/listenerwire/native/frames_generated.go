@@ -9,11 +9,14 @@ import "regexp"
 
 // The domain tags of the native digests (digest.go, gap.go, header.go).
 const (
-	PublicationDigestTag = "envoy-publication-digest-v1"
-	CopyIDTag            = "envoy-copy-id-v1"
-	GapDigestTag         = "envoy-gap-digest-v1"
-	GapRangeDigestTag    = "envoy-gap-range-digest-v1"
-	FanoutMarkerIDTag    = "envoy-fanout-marker-id-v1"
+	PublicationDigestTag     = "envoy-publication-digest-v1"
+	CopyIDTag                = "envoy-copy-id-v1"
+	GapDigestTag             = "envoy-gap-digest-v1"
+	GapRangeDigestTag        = "envoy-gap-range-digest-v1"
+	FanoutMarkerIDTag        = "envoy-fanout-marker-id-v1"
+	RegistrationMarkerIDTag  = "envoy-registration-marker-id-v1"
+	GapLossRecordKeyTag      = "envoy-gap-loss-record-key-v1"
+	GapChallengeRecordKeyTag = "envoy-gap-challenge-record-key-v1"
 )
 
 // PublicationIDKind is the kind byte of a publication id, which the publication digest hashes
@@ -75,6 +78,8 @@ const (
 	HeaderGapFrom                                = "Envoy-Gap-From"
 	HeaderGapThrough                             = "Envoy-Gap-Through"
 	HeaderGapFirstSeq                            = "Envoy-Gap-First-Seq"
+	HeaderGapContext                             = "Envoy-Gap-Context"
+	HeaderGapLoss                                = "Envoy-Gap-Loss"
 	HeaderSessionContexts                        = "Envoy-Session-Contexts"
 )
 
@@ -107,20 +112,23 @@ const (
 	GapKindRetention          = "retention"
 	GapKindStreamReplaced     = "stream_replaced"
 	GapKindRepositoryWithheld = "repository_withheld"
+	GapKindContextUnknown     = "context_unknown"
 	GapKindExpired            = "expired"
 	GapKindLost               = "lost"
+	GapKindWithheld           = "withheld"
 	GapFormScalar             = "scalar"
 	GapFormRange              = "range"
 	RefusalMissingHeader      = "missing_header"
 	RefusalForbiddenHeader    = "forbidden_header"
 	RefusalDuplicateHeader    = "duplicate_header"
 	RefusalInvalidHeader      = "invalid_header"
+	RefusalForbiddenBody      = "forbidden_body"
 )
 
 var (
 	markerKinds = []string{MarkerRegistration, MarkerRebuildComplete, MarkerGap}
 	// sessionGapKinds are the kinds a session mailbox's gap marker names.
-	sessionGapKinds = []string{GapKindRetention, GapKindStreamReplaced, GapKindRepositoryWithheld}
+	sessionGapKinds = []string{GapKindRetention, GapKindStreamReplaced, GapKindRepositoryWithheld, GapKindContextUnknown}
 	// roleGapKinds are the kinds of a role message's gap.
 	roleGapKinds = []string{GapKindExpired, GapKindLost, GapKindRetention}
 	// catchupGapKinds are the kinds a catch-up answer's gap names.
@@ -141,6 +149,8 @@ var (
 // SessionServiceFrameHeaderBaseBytes are every line but Envoy-Session-Contexts.
 // NotificationsSourceLimitMinBytes is the least source limit every budget takes: a sourced head of
 // 82,589 bytes under its 4,608-byte header block, its subject not counted.
+// RoleServiceFrameMaxBytes is the largest role service frame with its wire overhead, the least
+// byte bound of an ordered role catch-up request.
 const (
 	SubjectMaxBytes                    = 4032
 	NatsMaxControlLineBytes            = 4096
@@ -156,6 +166,7 @@ const (
 	RepublishHeaderGrowthBytes         = 4206
 	SessionServiceFrameHeaderBaseBytes = 6742
 	RoleServiceFrameHeaderMaxBytes     = 10526
+	RoleServiceFrameMaxBytes           = 101821
 	StoredReadItemFixedMaxBytes        = 24288
 	StoredReadPageMetadataMaxBytes     = 224
 	StoredReadPageMaxItems             = 100
@@ -173,23 +184,27 @@ const (
 	ReceiptRefusalOtherPair   = "other_pair"
 )
 
-// The keys of a context's records in envoy_context_records, the domain tags of a context's ckey
-// and of the topic digest, and the version every form of the context operation carries
-// (context_records.go).
+// The keys of a context's records in envoy_context_records and of a session's slot and read
+// fence there, the domain tags of a context's ckey, of the topic digest and of a binding's
+// history, and the version every form of the context operation carries (context_records.go).
 const (
 	ContextHeadKeyToken      = "h"
 	ContextSyncKey           = "h.sync"
 	ContextSyncKeySubject    = "$KV.envoy_context_records.h.sync"
+	ContextSlotKeyToken      = "s"
+	ContextReadFenceKeyToken = "r"
 	ContextTopicKeyToken     = "topic"
 	ContextAuthorityKeyToken = "authority"
 	ContextStagedKeyToken    = "staged"
 	ContextKeyTag            = "envoy-context-key-v1"
 	TopicDigestTag           = "envoy-topic-v1"
+	ContextHistoryTag        = "envoy-context-history-v1"
 	ContextChangeVersion     = 1
 )
 
-// The words of the context operation's forms: a change's kind, a refusal answer's word and a part
-// request item's kind, whose byte on the wire is its index in contextPartKinds plus one.
+// The words of the context operation's forms: a change's kind, a refusal answer's word, a
+// challenge's reason and a part request item's kind, whose byte on the wire is its index in
+// contextPartKinds plus one.
 const (
 	ContextChangeRegistration       = "registration"
 	ContextChangeFollow             = "follow"
@@ -204,22 +219,27 @@ const (
 	ContextRefusalAuthorityMismatch = "authority_mismatch"
 	ContextRefusalRetired           = "retired"
 	ContextRefusalUnknown           = "unknown"
+	ContextChallengeRetired         = "retired"
+	ContextChallengeUnknown         = "unknown"
 	ContextPartTopicText            = "topic_text"
 	ContextPartStagedAuthorityPart  = "staged_authority_part"
 )
 
 var (
-	contextChangeKinds = []string{ContextChangeRegistration, ContextChangeFollow, ContextChangeUnfollow, ContextChangeRetirement}
-	contextRefusals    = []string{ContextRefusalTooManyTopics, ContextRefusalTooManyContexts, ContextRefusalTransferPending, ContextRefusalUnavailable, ContextRefusalTextMissing, ContextRefusalAuthorityMissing, ContextRefusalAuthorityMismatch, ContextRefusalRetired, ContextRefusalUnknown}
-	contextPartKinds   = []string{ContextPartTopicText, ContextPartStagedAuthorityPart}
+	contextChangeKinds      = []string{ContextChangeRegistration, ContextChangeFollow, ContextChangeUnfollow, ContextChangeRetirement}
+	contextRefusals         = []string{ContextRefusalTooManyTopics, ContextRefusalTooManyContexts, ContextRefusalTransferPending, ContextRefusalUnavailable, ContextRefusalTextMissing, ContextRefusalAuthorityMissing, ContextRefusalAuthorityMismatch, ContextRefusalRetired, ContextRefusalUnknown}
+	contextChallengeReasons = []string{ContextChallengeRetired, ContextChallengeUnknown}
+	contextPartKinds        = []string{ContextPartTopicText, ContextPartStagedAuthorityPart}
 )
 
 // The encoded maxima of the context operation's forms, each derived in
 // src/envoy-native-context-records.ts, and the most topics a manifest names.
 const (
 	ContextCommitAnswerMaxBytes = 293
+	ContextBindingMaxBytes      = 517
+	ContextChallengeMaxBytes    = 632
 	ContextPartRequestMaxBytes  = 524288
-	ContextManifestMaxBytes     = 42609
+	ContextManifestMaxBytes     = 43144
 	ContextManifestMaxTopics    = 512
 	ContextPartAnswerMaxBytes   = 81
 	ContextRefusalMaxBytes      = 120

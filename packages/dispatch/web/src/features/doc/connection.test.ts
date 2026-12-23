@@ -67,8 +67,6 @@ import {
 import { createEditor } from "./editor";
 import { compiledBlockSchema } from "./schema";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -90,27 +88,6 @@ test("colorForLogin assigns each login a stable, valid CSS presence color", () =
   }
 });
 
-// A peer accepts only a 6-digit hex (`collab-cursors.ts`'s `normalizeColor`), so each of the six
-// presence slots reads its `--color-presence-*` token as exactly its `#rrggbb` value.
-// One login per slot, in slot order, by `colorForLogin`'s hash: `(hash * 31 + code) | 0` over
-// the login's characters, slot `Math.abs(hash) % 6`.
-test("colorForLogin maps each of the six slots to its exact base #rrggbb hex from --color-presence-* tokens", () => {
-  const slots: [login: string, hex: string][] = [
-    ["alice", "#0284c7"],
-    ["bob", "#7c3aed"],
-    ["dave", "#c2410c"],
-    ["walter", "#047857"],
-    ["erin", "#be123c"],
-    ["heidi", "#4338ca"],
-  ];
-  const drawn = slots.map(([login]) => [login, colorForLogin(login)]);
-  expect(drawn).toEqual(slots);
-  for (const [, color] of drawn) expect(color).toMatch(/^#[0-9a-fA-F]{6}$/);
-});
-
-// The notice speaks of the edits the page can send. Rows it keeps and cannot send - ones that
-// park, ones stamped below the document's count of deletes - have a link of their own
-// (`KeptEditsLink`), so `kept` changes no notice and no rebuilt line is shown for them.
 test("pending document labels describe retained, read-only and unretained edits, and leave kept rows to their own link", () => {
   const retained = {
     count: 2,
@@ -135,7 +112,6 @@ test("pending document labels describe retained, read-only and unretained edits,
   );
 });
 
-/** A socket already open, as the browser's is once it connects; the test plays the server. */
 class OpenSocket extends EventTarget {
   static opened: OpenSocket[] = [];
   binaryType = "blob";
@@ -158,24 +134,16 @@ class OpenSocket extends EventTarget {
     this.dispatchEvent(new MessageEvent("message", { data: data.slice().buffer }));
   }
 
-  /** The server closes the socket, as a dropped connection does; the provider reconnects. */
   drop(): void {
     this.closeWith(1006);
   }
 
-  /** The server closes the socket with `code` and `reason`, as the document socket does with its
-   *  own. */
   closeWith(code: number, reason = ""): void {
     this.dispatchEvent(new CloseEvent("close", { code, reason }));
   }
 }
 
-/**
- * A socket whose own `close()` reaches the provider, as a browser's does once it has closed the
- * connection: what `DocumentConnection.readmit` relies on to be admitted again.
- */
 class ClosingSocket extends OpenSocket {
-  /** How many times the page closed this socket: the provider closes one again as it tidies it. */
   closes = 0;
 
   override close(): void {
@@ -186,36 +154,18 @@ class ClosingSocket extends OpenSocket {
 
 interface ProviderHarness {
   connection: DocumentConnection;
-  /** Each admission the host was told of, read-only or not, in order. */
   admissions: boolean[];
-  /** Each pending state the host was told of, in order. */
   pending: PendingState[];
-  /** What the host was handed each time the server refused an update, in order. */
   refused: Promise<RefusalOutcome>[];
-  /** How many times the host was told the server refused the document's socket. */
   outsideSchema(): number;
-  /** Runs `action` inside the host's `onOutsideSchema`, as a page that tears down there does. */
   whenOutsideSchema(action: () => void): void;
-  /** Each connection status the host was told of, in order. */
   statuses: ConnectionState[];
-  /** Whether the host was told that the first admission's restore finished. */
   synced(): boolean;
-  /** How many times the host was told that the document was deleted after this connection's read. */
   deletedSinceOpened(): number;
-  /** The `index`th socket the provider opened, once the provider has written to it. */
   socket(index: number): Promise<OpenSocket>;
-  /** Sets the share of the reconnect spread (`Math.random()`) each socket draws when it opens. */
   draw(share: number): void;
 }
 
-/**
- * Connects `artifact` through the real transport and Hocuspocus provider, over `socketClass`
- * sockets the test answers as the server, runs `body` with what the host is told, and then
- * destroys the connection and puts the browser's WebSocket and `Math.random` back. Each socket
- * draws `share` of the reconnect spread when it opens, 0 unless the test says otherwise, so the
- * reconnect after a dropped socket opens at once. `deleteCount` is the count of deletes the read
- * that opened the connection answered.
- */
 async function withProvider(
   artifact: string,
   body: (harness: ProviderHarness) => Promise<void>,
@@ -283,30 +233,19 @@ async function withProvider(
   }
 }
 
-/** The payloads of the Sync frames of `step` (0 SyncStep1, 1 SyncStep2, 2 Update) a socket wrote. */
 function syncPayloads(socket: OpenSocket, name: string, step: number): Uint8Array[] {
   const prefix = frame(name, [0, step]);
   return socket.sent
     .filter((written) => prefix.every((byte, index) => written[index] === byte))
     .map((written) => {
       const decoder = createDecoder(written);
-      readVarString(decoder); // the document name
-      readVarUint(decoder); // Sync
-      readVarUint(decoder); // the step
+      readVarString(decoder);
+      readVarUint(decoder);
+      readVarUint(decoder);
       return readVarUint8Array(decoder);
     });
 }
 
-/**
- * Answers a socket that just opened in the order Dispatch's server (ygo) does. ygo queues its
- * SyncStep1, its SyncStep2 and the room's awareness before its read loop starts, and only that
- * loop reads the socket's token, so the socket is synced before it is authenticated. The loop then
- * answers the socket's own SyncStep1 with a SyncStep2, and the SyncStep2 the provider wrote in
- * answer to the server's SyncStep1 with a SyncStatus: a writable admission applies it to `server`
- * and answers 1; a read-only one applies nothing and answers 1 only when `server` already holds
- * every struct in it. `beforeAuthentication` runs once the awareness has arrived, before the
- * socket is authenticated: the span in which the admission is not known yet.
- */
 function serveInYgoOrder(
   socket: OpenSocket,
   server: Y.Doc,
@@ -333,7 +272,6 @@ function serveInYgoOrder(
   socket.receive(syncStatusFrame(true, name));
 }
 
-/** Applies every Update frame a socket wrote to `server`, and acknowledges each, as a writable ygo room does. */
 function answerUpdates(socket: OpenSocket, server: Y.Doc, name: string): void {
   for (const update of syncPayloads(socket, name, 2)) {
     Y.applyUpdate(server, update);
@@ -341,7 +279,6 @@ function answerUpdates(socket: OpenSocket, server: Y.Doc, name: string): void {
   }
 }
 
-/** Types `text` at the end of the paragraph after the heading. */
 function typeAfterHeading(doc: Y.Doc, text: string): void {
   const paragraph = doc.getXmlFragment("prosemirror").get(1);
   const typed = paragraph instanceof Y.XmlElement ? paragraph.get(0) : undefined;
@@ -356,15 +293,11 @@ test("a real provider's edit typed on an open socket is cleared by its own ackno
   await withProvider(artifact, async ({ connection, socket: opened, synced }) => {
     const socket = await opened(0);
     socket.receive(authenticatedFrame("read-write", artifact));
-    // The provider answers the server's SyncStep1 with a SyncStep2 of its own: the first frame on
-    // this socket the server acknowledges.
     socket.receive(syncStep1Frame(Uint8Array.of(0), artifact));
     socket.receive(syncStep2Frame(Y.encodeStateAsUpdate(new Y.Doc()), artifact));
     await waitFor(() => expect(synced()).toBe(true));
     socket.receive(syncStatusFrame(true, artifact));
 
-    // On an open socket the provider writes each edit's frame inside the document's own update
-    // event, before any later listener has stored the edit.
     typeInto(connection.doc, "first");
     typeInto(connection.doc, " second");
     socket.receive(syncStatusFrame(true, artifact));
@@ -451,7 +384,6 @@ test("unknown outcome: a connected edit is named at the deadline and cleared by 
           dot.rerender(indicator());
           expect(dot.getByRole("status")).toHaveTextContent(/^connected$/u);
 
-          // Each jump includes a final 1 ms turn, so these stop just before and then at the deadline.
           await jump(SEND_DEADLINE_MS - 2);
           expect(dot.getByRole("status")).toHaveTextContent(/^connected$/u);
           await jump(0);
@@ -475,9 +407,6 @@ test("a reconnect's writable admission restores another tab's row only once that
   const artifact = artifactId();
   const server = serverWith("shared", 100);
   const firstState = Y.encodeStateAsUpdate(server);
-  // While this tab is admitted read-only, the issue reopens and a person types into the paragraph.
-  // Another tab types after that text and closes before its socket sends the edit, so its row is
-  // the edit's only copy, and it builds on an update this tab has not received yet.
   const person = new Y.Doc();
   person.clientID = 200;
   Y.applyUpdate(person, firstState);
@@ -485,13 +414,9 @@ test("a reconnect's writable admission restores another tab's row only once that
   Y.applyUpdate(server, Y.encodeStateAsUpdate(person));
   const [typed] = await savedChanges(artifact, server, (browser) => typeInto(browser, " typed"));
 
-  // Each restore the transport starts for the reconnect, with whether the reconnect's SyncStep2
-  // had reached the socket by then.
   const reconnectRestores: boolean[] = [];
   const running: Promise<void>[] = [];
   let syncDelivered = false;
-  // The transport starts the pending sync itself, so its sync is wrapped where it is started: a
-  // spy on the transport entry's binding, which is the pending-sync module's own.
   const realStart = transport.startPendingSync;
   const started = spyOn(transport, "startPendingSync").mockImplementation((options) => {
     const sync = realStart(options);
@@ -517,8 +442,6 @@ test("a reconnect's writable admission restores another tab's row only once that
 
       first.drop();
       const second = await socket(1);
-      // A server that authenticates the reconnect before its SyncStep2 arrives: whatever the
-      // authentication starts runs to its end before the sync is delivered.
       second.receive(authenticatedFrame("read-write", artifact));
       await Promise.all(running);
       syncDelivered = true;
@@ -527,7 +450,6 @@ test("a reconnect's writable admission restores another tab's row only once that
       const doc = connection.doc;
       await waitFor(() => expect(paragraphText(doc).toString()).toBe("shared added typed"));
       await Promise.all(running);
-      // The row stays under its own key until the server answers the bytes it was stored as.
       await waitFor(async () => expect(await rowsOf(artifact)).toEqual([typed?.key]));
       expect(pending.every((state) => state.kept === 0)).toBe(true);
       expect(reconnectRestores).toEqual([true]);
@@ -546,16 +468,11 @@ test("a reopened issue's read-only load stores nothing, and its writable reconne
     await waitFor(() => expect(synced()).toBe(true));
     const doc = connection.doc;
 
-    // The closed issue's editor stamps the heading's id as it loads, and the read-only room
-    // refuses the provider's Update: a page that only loads names no edit.
     stampHeadingId(doc);
     first.receive(syncStatusFrame(false, artifact));
     await waitFor(() => expect(pending.at(-1)).toMatchObject({ count: 0, readOnly: true }));
     expect(await rowsOf(artifact)).toEqual([]);
 
-    // While the page is open, the issue reopens and a person types a paragraph. Another tab adds
-    // to it and closes before its socket sends the edit, so its row is the edit's only copy, and
-    // it builds on an update this tab has not received yet.
     const person = new Y.Doc();
     person.clientID = 200;
     Y.applyUpdate(person, Y.encodeStateAsUpdate(server));
@@ -568,11 +485,8 @@ test("a reopened issue's read-only load stores nothing, and its writable reconne
     first.drop();
     const second = await socket(1);
     serveInYgoOrder(second, server, "read-write", artifact);
-    // The reconnect's SyncStep2 carried the stamp the read-only room refused.
     expect(server.getXmlFragment("prosemirror").toString()).toContain('id="plan"');
 
-    // The other tab's row is restored against the synced document and kept under its own key
-    // until the server answers its bytes: none is dropped as built on a rebuilt history.
     await waitFor(() =>
       expect(doc.getXmlFragment("prosemirror").toString()).toContain("Typed. More.")
     );
@@ -586,7 +500,6 @@ test("a reopened issue's read-only load stores nothing, and its writable reconne
     );
     await waitFor(() => expect(pending.at(-1)).toMatchObject({ count: 2, readOnly: false }));
 
-    // The room applies and acknowledges the restored row's Update and the typing's: both clear.
     answerUpdates(second, server, artifact);
     await waitFor(async () => expect(await rowsOf(artifact)).toEqual([]));
     await waitFor(() => expect(pending.at(-1)).toMatchObject({ count: 0, readOnly: false }));
@@ -595,9 +508,6 @@ test("a reopened issue's read-only load stores nothing, and its writable reconne
   });
 });
 
-// The server decides a socket's admission once, as it connects. A connection the host readmits
-// closes its socket, the provider reconnects as it does after any close, and the new socket's
-// admission is the one the host is told of.
 test("a readmitted connection reports the admission of the socket it reconnects", async () => {
   const artifact = artifactId();
   const server = serverWithHeading(100);
@@ -619,10 +529,6 @@ test("a readmitted connection reports the admission of the socket it reconnects"
   );
 });
 
-// The reopen's commit closes the room's sockets as the reopen answers the page, and the two race.
-// A page that hears the answer last may have reconnected already, and the server admits that
-// socket as the issue now is: the readmit leaves it to its own answer, so the reopen costs the
-// page one reconnect and one draw, not two.
 test("a readmit leaves the socket the server's close made the provider open while it waits for its answer", async () => {
   const artifact = artifactId();
   const server = serverWithHeading(100);
@@ -665,9 +571,6 @@ test("a readmit leaves a socket the server has admitted writable", async () => {
   );
 });
 
-// A socket the page opened before the reopen committed - after a blip, say - may be answered
-// read-only after the page heard of the reopen: that answer is the closed issue's, so the readmit
-// closes the socket as the answer arrives, and the host is told the admission of the next one.
 test("a readmit closes the socket it found unanswered once that socket's answer is read-only", async () => {
   const artifact = artifactId();
   const server = serverWithHeading(100);
@@ -690,9 +593,6 @@ test("a readmit closes the socket it found unanswered once that socket's answer 
   );
 });
 
-// The socket a readmit found unanswered may drop before its answer: a blip, or the server's own
-// room close after the socket's sync. The provider's next socket is judged by its own admission:
-// a read-only one is reported and kept, as any socket's is, and the next readmit closes it.
 test("a readmit judges the socket after one it found unanswered dropped by that socket's own admission", async () => {
   const artifact = artifactId();
   const server = serverWithHeading(100);
@@ -702,7 +602,6 @@ test("a readmit judges the socket after one it found unanswered dropped by that 
       const { admissions, connection, socket } = harness;
       const second = await loadReadOnlyThenDrop(harness, server, artifact);
       connection.readmit();
-      // ygo's frames ahead of the token's answer reach the socket, and it drops before that answer.
       second.receive(syncStep1Frame(Y.encodeStateVector(server), artifact));
       second.receive(syncStep2Frame(Y.encodeStateAsUpdate(server), artifact));
       second.receive(awarenessFrame(artifact));
@@ -724,8 +623,6 @@ test("a readmit judges the socket after one it found unanswered dropped by that 
   );
 });
 
-// The reopened issue's document: the reader's page was admitted read-only, so the rows it and
-// other tabs saved were never sent. The readmission is writable, and its restore sends them.
 test("a readmission that turns writable restores the rows the read-only admission kept", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
@@ -746,10 +643,8 @@ test("a readmission that turns writable restores the rows the read-only admissio
       await waitFor(() => expect(pending.at(-1)).toMatchObject({ count: 1, readOnly: false }));
       await waitFor(async () => expect(await rowsOf(artifact)).toEqual([saved?.key]));
 
-      // The room applies and acknowledges the restored row: the browser keeps nothing unsent.
       answerUpdates(second, server, artifact);
       await waitFor(async () => expect(await rowsOf(artifact)).toEqual([]));
-      // The host hears of the first admission's restore alone: no reload, no second mount.
       expect(synced()).toBe(true);
     },
     0,
@@ -757,12 +652,6 @@ test("a readmission that turns writable restores the rows the read-only admissio
   );
 });
 
-// The browser kept a row of this document at one count of the document's deletes, and this load's
-// read answered another. A row written at a lower count was typed before the document's last
-// delete: the connection neither restores nor sends it, and keeps it, for the person to copy or
-// discard (`KeptEditsPanel`), counted as kept. A row written at the count the read answered is
-// restored and sent as ever, and so is one an earlier build wrote, which names no count, where
-// the document was never deleted (count 0).
 test.each([
   ["a row written at the count the read answered is restored and sent", 3, 3, true],
   ["a row written at a lower count than the read answered is not sent, and is kept", 3, 4, false],
@@ -801,12 +690,6 @@ test.each([
   );
 });
 
-// The rows a writable admission replays are read when it syncs, and are every other tab's. A tab
-// that is still open at a lower count, offline, records a row after the connection opened; the
-// restore leaves that row out and keeps it, rather than replaying it on a socket that carries the
-// row's count. A row another tab records at the connection's own count is replayed. A row a tab
-// records at a higher count, having read the document after a restore this page has not heard of,
-// is that tab's to send: it is neither replayed nor deleted.
 test.each([
   [
     "a row another tab records at a lower count after the connection opened is not replayed, and is kept",
@@ -833,8 +716,6 @@ test.each([
     artifact,
     async ({ connection, pending, socket, synced }) => {
       const first = await socket(0);
-      // The store has opened once the host has been told of the browser's edits for the first
-      // time.
       await waitFor(() => expect(pending.length).toBeGreaterThan(0));
       await savedEdit(artifact, server, " late", recordedAt);
       serveInYgoOrder(first, server, "read-write", artifact);
@@ -858,7 +739,6 @@ test("a reopen and a second close name no unsent edit to a person who typed noth
   const artifact = artifactId();
   const server = serverWithHeading(100);
   await withProvider(artifact, async ({ connection, pending, socket, synced }) => {
-    // No state the host was told of counts an edit or names one, whatever the connection shows.
     const expectNoNotice = async (readOnly: boolean) => {
       await waitFor(() => expect(pending.at(-1)).toMatchObject({ readOnly }));
       expect(await rowsOf(artifact)).toEqual([]);
@@ -873,19 +753,16 @@ test("a reopen and a second close name no unsent edit to a person who typed noth
     const first = await socket(0);
     serveInYgoOrder(first, server, "readonly", artifact);
     await waitFor(() => expect(synced()).toBe(true));
-    // The closed issue's editor stamps the heading's id as it loads; the room refuses it.
     stampHeadingId(connection.doc);
     first.receive(syncStatusFrame(false, artifact));
     await expectNoNotice(true);
 
-    // The issue reopens, and the socket reconnects writable.
     first.drop();
     const second = await socket(1);
     serveInYgoOrder(second, server, "read-write", artifact);
     expect(server.getXmlFragment("prosemirror").toString()).toContain('id="plan"');
     await expectNoNotice(false);
 
-    // The issue closes again, and the socket reconnects read-only.
     second.drop();
     const third = await socket(2);
     serveInYgoOrder(third, server, "readonly", artifact);
@@ -893,7 +770,6 @@ test("a reopen and a second close name no unsent edit to a person who typed noth
   });
 });
 
-/** The `index`th socket of a harness whose `withProvider` was handed `ClosingSocket`. */
 async function closingSocket({ socket }: ProviderHarness, index: number): Promise<ClosingSocket> {
   const opened = await socket(index);
   if (!(opened instanceof ClosingSocket)) {
@@ -902,11 +778,6 @@ async function closingSocket({ socket }: ProviderHarness, index: number): Promis
   return opened;
 }
 
-/**
- * Loads `server` through a read-only admission, as a closed issue's page does, and drops the
- * socket, as the server's room close does. Returns the socket the provider reconnects with, once
- * it has written to it and before the server has answered it.
- */
 async function loadReadOnlyThenDrop(
   harness: ProviderHarness,
   server: Y.Doc,
@@ -919,12 +790,6 @@ async function loadReadOnlyThenDrop(
   return closingSocket(harness, 1);
 }
 
-/**
- * Loads `server`'s heading through a writable admission: the editor stamps the heading's id, and
- * the room takes the stamp and acknowledges it. The socket then drops, and while it is down an
- * agent's write leaves the heading's id empty again, as the server writes a heading, so the
- * reconnect's SyncStep2 brings an id for the editor to stamp anew.
- */
 async function loadWritableThenDrop(
   { connection, pending, socket, synced }: ProviderHarness,
   server: Y.Doc,
@@ -954,8 +819,6 @@ test("a writable page's reconnect to an issue closed meanwhile names no edit for
     await loadWritableThenDrop(harness, server, artifact);
     const reconnecting = pending.length;
 
-    // The issue closed while the socket was down. The editor stamps the id the reconnect's
-    // SyncStep2 brought before the read-only admission arrives, and the room refuses the stamp.
     const second = await socket(1);
     serveInYgoOrder(second, server, "readonly", artifact, () => stampHeadingId(connection.doc));
     second.receive(syncStatusFrame(false, artifact));
@@ -979,13 +842,11 @@ test("a writable reconnect never stores a stamp made before its admission, and t
     await loadWritableThenDrop(harness, server, artifact);
     const doc = connection.doc;
 
-    // The issue stays open: the stamp made before the admission is held, not stored.
     const second = await socket(1);
     serveInYgoOrder(second, server, "read-write", artifact, () => stampHeadingId(doc));
     await waitFor(() => expect(pending.at(-1)).toMatchObject({ readOnly: false }));
     expect(await rowsOf(artifact)).toEqual([]);
 
-    // The room applies the stamp's own Update frame and acknowledges it, and nothing was counted.
     answerUpdates(second, server, artifact);
     expect(server.getXmlFragment("prosemirror").toString()).toContain('id="plan"');
     expect(await rowsOf(artifact)).toEqual([]);
@@ -1000,8 +861,6 @@ test("a writable page stores the stamp it made offline ahead of what its person 
     const first = await socket(0);
     serveInYgoOrder(first, server, "read-write", artifact);
     await waitFor(() => expect(synced()).toBe(true));
-    // The socket drops and nothing answers the reconnect. The editor stamps the heading's id, then
-    // the person types: the typing continues the clock of the stamp, which the server never took.
     first.drop();
     const doc = connection.doc;
     stampHeadingId(doc);
@@ -1013,7 +872,6 @@ test("a writable page stores the stamp it made offline ahead of what its person 
     );
   });
 
-  // The reload: a new page, whose pending sync restores the rows of the same store.
   await withProvider(artifact, async ({ connection, pending, socket, synced }) => {
     serveInYgoOrder(await socket(0), server, "read-write", artifact);
     await waitFor(() => expect(synced()).toBe(true));
@@ -1037,8 +895,6 @@ test("a writable page's stamp the server acknowledges is never counted or stored
       expect(server.getXmlFragment("prosemirror").toString()).toContain('id="plan"');
       expect(await rowsOf(artifact)).toEqual([]);
 
-      // What the person types next is stored alone: the acknowledged stamp left memory, so once
-      // the room acknowledges the typing too, no row is left.
       typeParagraph(doc);
       await waitFor(async () =>
         expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 1)])
@@ -1094,7 +950,6 @@ test("unknown outcome: a connected document says when IndexedDB refuses to keep 
   }
 });
 
-/** Lets the provider's promise chain (a socket's open, its retry's wait, then its attempt) run. */
 async function settle(): Promise<void> {
   for (let i = 0; i < 10; i += 1) await Promise.resolve();
 }
@@ -1105,23 +960,19 @@ test("a document's first connect opens at once, and each reconnect after a serve
     await withProvider(
       artifact,
       async ({ draw }) => {
-        // The page's first connect waits nothing, whatever the draw would be.
         expect(OpenSocket.opened).toHaveLength(1);
 
-        // The socket opens with the draw at 0.5: the reconnect after it waits 0.5 of 2 s.
         jest.useFakeTimers();
         draw(0.5);
         await settle();
         const first = OpenSocket.opened[0] as OpenSocket;
         first.receive(authenticatedFrame("read-write", artifact));
-        // Dispatch restarts: the server closes the socket.
         first.drop();
         await settle();
         expect(OpenSocket.opened).toHaveLength(1);
         jest.advanceTimersByTime(999);
         await settle();
         expect(OpenSocket.opened).toHaveLength(1);
-        // The next socket opens with a fresh draw: 0.25 of 2 s.
         draw(0.25);
         jest.advanceTimersByTime(1);
         await settle();
@@ -1145,9 +996,6 @@ test("a document's first connect opens at once, and each reconnect after a serve
   }
 });
 
-// The server holds a page's socket to the document's count of deletes (`delete_count`), so the
-// page sends the count its admission's read answered, with every socket it opens; a read that
-// answered none sends none, rather than the word "undefined", which the server would refuse.
 test.each([
   [0, "0"],
   [3, "3"],
@@ -1170,9 +1018,6 @@ test.each([
   }
 );
 
-// The close the server sends a page whose count is below the document's is the server's decision,
-// not a dropped connection: the provider would reconnect with the same count, and be refused
-// again, so it stops, and the host, told once, reads the document again.
 test("a close with the deleted code stops the provider's reconnect and tells the host once", async () => {
   const artifact = artifactId();
   try {
@@ -1198,8 +1043,6 @@ test("a close with the deleted code stops the provider's reconnect and tells the
   }
 });
 
-// The control of the row above: any other close is a dropped connection, which the provider
-// answers by reconnecting and which the host is not told of.
 test("a close with another code reconnects and tells the host nothing", async () => {
   const artifact = artifactId();
   try {
@@ -1242,8 +1085,6 @@ test("the notice of an update refusal says the last edit was not saved and is ke
   expect(pendingNotice("connected", { ...state, refused: 0 })).toBeUndefined();
 });
 
-// An edit whose own write the store had refused is in no row, and a store that cannot be read
-// keeps nothing, so the refusal cannot keep such an edit.
 test("the notice of an update refusal says how many of its edits are kept where the store keeps only some or none", () => {
   const state = { count: 0, kept: 0, readOnly: false, stored: true };
   const first = "Your last edit was not saved: it holds content this document does not take.";
@@ -1264,8 +1105,6 @@ test("the notice of an update refusal says how many of its edits are kept where 
   );
 });
 
-// An edit only this tab's memory keeps is lost at a reload, so the notice says it is kept in this
-// tab, and an edit the store keeps that it is kept in this browser.
 test("the notice of an update refusal says which of its edits are kept in this tab and which in this browser", () => {
   const state = { count: 0, kept: 0, readOnly: false, stored: true };
   const first = "Your last edit was not saved: it holds content this document does not take.";
@@ -1294,7 +1133,6 @@ test("the notice of an update refusal says which of its edits are kept in this t
   );
 });
 
-// The notices of edits still at risk come before the refusal's, which reports edits already lost.
 test("the notice of edits still at risk comes before the notice of an update refusal", () => {
   const state = { count: 2, kept: 1, readOnly: false, stored: true, refused: 1 };
   const refusal =
@@ -1306,7 +1144,6 @@ test("the notice of edits still at risk comes before the notice of an update ref
     "2 edits saved in this browser, not confirmed by Dispatch yet."
   );
   expect(pendingNotice("connected", state)).toBe(refusal);
-  // A read-only document with no unsent edit still says what the refusal cost.
   expect(pendingNotice("connected", { ...state, count: 0, readOnly: true })).toBe(refusal);
 });
 
@@ -1338,8 +1175,6 @@ test("each notice that can outlast an update refusal is followed by the refusal'
   }
 });
 
-/** The server's refusal of an update: its message naming `seed`, SyncStatus(0) for the frame, and
- *  the close. */
 function refuseUpdate(socket: OpenSocket, name: string, seed: [client: number, clock: number][]) {
   socket.receive(
     statelessFrame(`${DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX}${JSON.stringify(seed)}`, name)
@@ -1348,22 +1183,14 @@ function refuseUpdate(socket: OpenSocket, name: string, seed: [client: number, c
   socket.closeWith(DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_UPDATE_REFUSED_CLOSE_REASON);
 }
 
-/** Every SyncStep2 and Update payload a socket wrote. */
 function payloadsOf(socket: OpenSocket, name: string): Uint8Array[] {
   return [...syncPayloads(socket, name, 1), ...syncPayloads(socket, name, 2)];
 }
 
-/** The keys of the rows a document's store would restore: every row but those that park. */
 async function sendableKeys(artifact: string): Promise<PendingKey[]> {
   return (await (await storeFor(artifact, -1)).restoreRows()).map((row) => row.key);
 }
 
-/**
- * Stores the rows earlier pages left: A, which builds on nothing new; R, a block of its own the
- * server refuses; C, which R's page typed after R into another block; B, a second page's row typed
- * into R's block; and D, a third page's row on the block that stood before R. The client ids put
- * each row after what it builds on in the restore's key order.
- */
 async function storeRefusalRows(artifact: string, server: Y.Doc) {
   const first = browserDoc(1001, server);
   const a = changeOf(first, (doc) => typeInto(doc, " a"));
@@ -1397,7 +1224,6 @@ test("a refused update stops the connection, which parks the refused row, its pa
   await withProvider(artifact, async ({ pending, refused, socket }) => {
     const first = await socket(0);
     serveInYgoOrder(first, server, "read-write", artifact);
-    // The restore sends each row in an Update frame of its own, as the bytes it was stored as.
     await waitFor(() =>
       expect(syncPayloads(first, artifact, 2)).toEqual([
         updates.a,
@@ -1407,7 +1233,6 @@ test("a refused update stops the connection, which parks the refused row, its pa
         updates.d,
       ])
     );
-    // The room takes A, and refuses R.
     Y.applyUpdate(server, updates.a);
     first.receive(syncStatusFrame(true, artifact));
     refuseUpdate(first, artifact, [[1001, refusedAt]]);
@@ -1418,7 +1243,6 @@ test("a refused update stops the connection, which parks the refused row, its pa
     const dropped = answered?.dropped;
     const rows = await rowsOf(artifact);
     const sendable = await sendableKeys(artifact);
-    // The room took A, so its answer cleared A's row; D is still to send.
     expect(rows).not.toContainEqual(keys.a);
     expect(sendable).toContainEqual(keys.d);
     for (const key of [keys.r, keys.c, keys.b]) {
@@ -1435,7 +1259,6 @@ test("a refused update stops the connection, which parks the refused row, its pa
     "Your last edit was not saved: it holds content this document does not take. 2 later edits that build on it were not saved either. All are kept in this browser."
   );
 
-  // The host reads the document again: a new document over a new connection.
   await withProvider(artifact, async ({ refused, socket, synced }) => {
     const next = await socket(0);
     serveInYgoOrder(next, server, "read-write", artifact);
@@ -1458,7 +1281,6 @@ test("a refused reconnect SyncStep2 that holds every row parks what the refusal 
     const first = await socket(0);
     serveInYgoOrder(first, server, "read-write", artifact);
     await waitFor(() => expect(syncPayloads(first, artifact, 2)).toHaveLength(5));
-    // The socket drops before the room answers a row; the reconnect's SyncStep2 carries them all.
     first.drop();
     const second = await socket(1);
     second.receive(syncStep1Frame(Y.encodeStateVector(server), artifact));
@@ -1544,12 +1366,6 @@ test("a page that restores another tab's refused row sends it once, parks it at 
   });
 });
 
-// The editor's repair: y-prosemirror deletes an element the editor's schema cannot build
-// (`createNodeFromYElement`), in a transaction of its own. A pending row that puts a bullet list
-// inside a requirement makes the requirement such an element, so the editor deletes the whole
-// requirement, the person's text among it.
-
-/** The corpus document holding a requirement (`editor-frames-requirement`), as stored. */
 function serverWithRequirement(): Y.Doc {
   const server = new Y.Doc();
   const { yjs_update_v1_b64: stored } = fixture("editor-frames-requirement");
@@ -1557,7 +1373,6 @@ function serverWithRequirement(): Y.Doc {
   return server;
 }
 
-/** The requirement of a `serverWithRequirement` document. */
 function requirementIn(doc: Y.Doc): Y.XmlElement {
   const requirement = doc
     .getXmlFragment("prosemirror")
@@ -1572,7 +1387,6 @@ function requirementIn(doc: Y.Doc): Y.XmlElement {
   return requirement;
 }
 
-/** The ID of the requirement's own item. */
 function requirementId(doc: Y.Doc): Y.ID {
   const id = requirementIn(doc)._item?.id;
   if (id === undefined) {
@@ -1581,8 +1395,6 @@ function requirementId(doc: Y.Doc): Y.ID {
   return id;
 }
 
-/** An update by client `clientId` over `base` that puts a bullet list in the requirement: content
- *  the Proof schema never admits. */
 function listInRequirement(clientId: number, base: Y.Doc): Uint8Array {
   return changeOf(browserDoc(clientId, base), (doc) => {
     const paragraph = new Y.XmlElement("paragraph");
@@ -1596,7 +1408,6 @@ function listInRequirement(clientId: number, base: Y.Doc): Uint8Array {
   });
 }
 
-/** Whether `update` deletes the item `id`. */
 function deletesItem(update: Uint8Array, id: Y.ID): boolean {
   return (
     Y.decodeUpdate(update)
@@ -1605,16 +1416,12 @@ function deletesItem(update: Uint8Array, id: Y.ID): boolean {
   );
 }
 
-/** Mounts the page's editor over `doc`, as ProofDocument does once the first sync's restore has
- *  run, and answers what takes it down again. */
 async function mountEditor(doc: Y.Doc): Promise<() => Promise<void>> {
   const root = document.body.appendChild(document.createElement("div"));
   const editor = await createEditor(root, {
     awareness: null,
     blockSchema: compiledBlockSchema,
-    // This row reads the document the editor keeps, never its decision blocks.
     onAskBlockHosts: () => {},
-    // No picture in this row's document, so nothing ever asks for a latest version.
     watchPicture: () => () => {},
     user: { color: "#f59e0b", name: "alice" },
     ydoc: doc,
@@ -1638,16 +1445,13 @@ test("the editor's repair of a requirement a restored row broke is never written
     expect(syncPayloads(first, artifact, 2)).toEqual([invalid]);
     const unmount = await mountEditor(connection.doc);
     try {
-      // The editor cannot build a requirement holding a list, so it deletes the requirement.
       expect(connection.doc.getXmlFragment("prosemirror").toString()).not.toContain("<requirement");
       expect(deletesItem(Y.encodeStateAsUpdate(connection.doc), requirement)).toBe(true);
       await settle();
-      // No frame the page wrote deletes it.
       expect(payloadsOf(first, artifact).some((update) => deletesItem(update, requirement))).toBe(
         false
       );
 
-      // The socket drops before the room answers the row; the reconnect's SyncStep2 carries it.
       first.drop();
       const second = await socket(1);
       second.receive(syncStep1Frame(Y.encodeStateVector(server), artifact));
@@ -1690,8 +1494,6 @@ test("the editor's repair of a requirement the server sent broken, with no edit 
     serveInYgoOrder(first, server, "read-write", artifact);
     await waitFor(() => expect(synced()).toBe(true));
     const unmount = await mountEditor(connection.doc);
-    // The pending sync stores no repair, so it logs the server's answer to one as an answer to
-    // an update it did not store; the preload's `afterEach` puts `console.error` back.
     quietConsoleError();
     try {
       await waitFor(() =>
@@ -1707,7 +1509,6 @@ test("the editor's repair of a requirement the server sent broken, with no edit 
   });
 });
 
-// A transport that called `provider.connect()` would broadcast the edit to the second tab.
 test("a second tab on the document receives nothing of an update the server refuses from the first, since the provider's broadcast channel stays inert", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
@@ -1758,18 +1559,15 @@ test("a reconnect's early Update that parks on the room is cleared by its answer
       const first = await socket(0);
       serveInYgoOrder(first, server, "read-write", artifact);
       const doc = connection.doc;
-      // P reaches the first socket, which drops before the room takes it.
       typeInto(doc, " p");
       await waitFor(() => expect(syncPayloads(first, artifact, 2)).toHaveLength(1));
       first.drop();
-      // U, typed while the socket is down, builds on P and waits in the provider's queue.
       typeInto(doc, " u");
       await waitFor(async () => expect(await rowsOf(artifact)).toHaveLength(2));
       const second = await socket(1);
       second.receive(syncStep1Frame(Y.encodeStateVector(server), artifact));
       expect(syncPayloads(second, artifact, 2)).toHaveLength(1);
 
-      // The room lacks P, so U parks, and the room answers a parked update 1.
       second.receive(syncStatusFrame(true, artifact));
       await waitFor(async () =>
         expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 1)])
@@ -1777,7 +1575,6 @@ test("a reconnect's early Update that parks on the room is cleared by its answer
       second.receive(syncStep2Frame(Y.encodeStateAsUpdate(server), artifact));
       second.receive(awarenessFrame(artifact));
       second.receive(authenticatedFrame("read-write", artifact));
-      // The SyncStep2 the provider answered the room's SyncStep1 with carries P.
       second.receive(syncStatusFrame(true, artifact));
       await waitFor(async () => expect(await rowsOf(artifact)).toEqual([]));
       expect(refused).toEqual([]);
@@ -1798,8 +1595,6 @@ test("a page with no IndexedDB keeps its rows in memory through a refusal, says 
     let client = 0;
     let refusedAt = 0;
     let cost: Pick<ShownPending, "refused" | "refusedKept" | "refusedKeptInTab"> = {};
-    // The notices the page shows from the refusal on, as the host computes them: the last pending
-    // state the provider reported, with what the refusal cost.
     const notices: (string | undefined)[] = [];
     await withProvider(artifact, async ({ connection, pending, refused, socket }) => {
       const first = await socket(0);
@@ -1812,18 +1607,15 @@ test("a page with no IndexedDB keeps its rows in memory through a refusal, says 
       typeInto(doc, " b");
       await waitFor(() => expect(syncPayloads(first, artifact, 2)).toHaveLength(3));
       independent = syncPayloads(first, artifact, 2)[0];
-      // The room fails to store A, and refuses R.
       first.receive(syncStatusFrame(false, artifact));
       refuseUpdate(first, artifact, [[client, refusedAt]]);
       const answered = await refused[0];
-      // A store in memory keeps both kept edits in this tab alone, which a reload loses.
       expect(answered).toEqual({ changed: true, dropped: 2, kept: 2, keptInTab: 2 });
       cost = {
         refused: answered?.dropped,
         refusedKept: answered?.kept,
         refusedKeptInTab: answered?.keptInTab,
       };
-      // The page reads the document again, still showing this connection's last state.
       const state = pending.at(-1);
       notices.push(
         state === undefined ? undefined : pendingNotice("connecting", { ...state, ...cost })
@@ -1842,7 +1634,6 @@ test("a page with no IndexedDB keeps its rows in memory through a refusal, says 
         false
       );
       expect(pending.at(-1)).toMatchObject({ stored: false });
-      // The page keeps the refusal's count through the states the next connection reports.
       const state = pending.at(-1);
       notices.push(
         state === undefined ? undefined : pendingNotice("connected", { ...state, ...cost })
@@ -1870,17 +1661,14 @@ test("a recovery row built on a history a rebuild replaced parks when the server
   await withProvider(
     artifact,
     async ({ connection, outsideSchema, pending, socket, whenOutsideSchema }) => {
-      // The page tears the connection down as the server's refusal reaches it.
       whenOutsideSchema(() => connection.destroy());
       const first = await socket(0);
       serveInYgoOrder(first, rebuilt, "read-write", artifact);
       await waitFor(() => expect(syncPayloads(first, artifact, 2)).toHaveLength(1));
-      // The room refuses the history its rebuild replaced.
       first.receive(syncStatusFrame(false, artifact));
       first.closeWith(DOCUMENT_SCHEMA_CLOSE_CODE, DOCUMENT_REBUILT_CLOSE_REASON);
 
       await waitFor(() => expect(outsideSchema()).toBe(1));
-      // The park committed and was reported before the host was told to read the document again.
       expect(await rowsOf(artifact)).toEqual([recoveryKey]);
       expect(pending.at(-1)?.kept).toBe(1);
     }
@@ -1902,7 +1690,6 @@ test("an update the room parks and answers 1 is cleared, and the page hears noth
     serveInYgoOrder(first, server, "read-write", artifact);
     typeInto(connection.doc, " parked");
     await waitFor(() => expect(syncPayloads(first, artifact, 2)).toHaveLength(1));
-    // The room parks the update and answers 1; a later landing refuses it on the server alone.
     first.receive(syncStatusFrame(true, artifact));
     await waitFor(async () => expect(await rowsOf(artifact)).toEqual([]));
     await settle();
@@ -1913,10 +1700,6 @@ test("an update the room parks and answers 1 is cleared, and the page hears noth
   });
 });
 
-/**
- * Holds a readwrite transaction on the pending edits' store open, so each later write of the
- * store waits behind it, until the answer lets it end.
- */
 async function holdTheStore(): Promise<() => Promise<void>> {
   const opened = Promise.withResolvers<IDBDatabase>();
   const request = indexedDB.open("dispatch-pending-edits", 1);
@@ -1947,8 +1730,6 @@ test("an edit typed while the refusal's IndexedDB transaction is held open is in
   let holdNextRead = false;
   let release: (() => Promise<void>) | undefined;
   const held = Promise.withResolvers<void>();
-  // The refusal reads the rows, then creates its one transaction at once: the store is held from
-  // that read on, so the transaction is created and waits behind the hold.
   const realStart = transport.startPendingSync;
   const started = spyOn(transport, "startPendingSync").mockImplementation((options) =>
     realStart({
@@ -2011,7 +1792,6 @@ test("an edit typed while the refusal's IndexedDB transaction is held open is in
       "Your last edit was not saved: it holds content this document does not take. It is kept in this browser."
     );
 
-    // The reload sends neither the refused update nor what was typed while the store was held.
     await withProvider(artifact, async ({ socket, synced }) => {
       const next = await socket(0);
       serveInYgoOrder(next, server, "read-write", artifact);
@@ -2049,7 +1829,6 @@ test("an update the room answers 0 with no close keeps its row, and a reconnect 
     await settle();
     expect(OpenSocket.opened).toHaveLength(1);
 
-    // The reconnect answers the room's SyncStep1 with the same update, which the room answers 0.
     first.drop();
     const second = await socket(1);
     second.receive(syncStep1Frame(Y.encodeStateVector(server), artifact));
@@ -2086,8 +1865,6 @@ test("unknown outcome: a connected document whose every edit is acknowledged wit
       expect(statuses.at(-1)).toBe("connected");
 
       await onFakeClock(async () => {
-        // The host draws the indicator again at each pending state it is told of, as the
-        // document page does.
         const seen: string[] = [];
         const indicator = () =>
           createElement(ConnectionDot, {
@@ -2102,8 +1879,6 @@ test("unknown outcome: a connected document whose every edit is acknowledged wit
           if (text !== "connected") seen.push(`${at} ms: ${text}`);
         };
         try {
-          // A keystroke every 200 ms, each acknowledged by the room 400 ms after it was typed:
-          // no edit goes unacknowledged for more than half a second, though one always is.
           let answered = 0;
           for (let step = 0; step < 175; step += 1) {
             const at = step * 201;

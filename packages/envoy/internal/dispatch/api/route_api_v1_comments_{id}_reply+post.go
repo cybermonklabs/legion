@@ -32,6 +32,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/comments/{id}/reply",
 	Auth:    authBearer,
+	Sight:   sightPath,
 	Description: "Reply to a comment delivery or report a delivery error. A failed read of the mention is 500. A reply names one block of comment {id} in reply_to_block. " +
 		replyQuoteDescription("reply_to_block", "INVALID_COMMENT") + "\n\n" + deliveryCallbackDescription,
 	Handler:    (*server).replyComment,
@@ -41,8 +42,6 @@ var _ = declareRoute(routeDecl{
 	ID:         &idRoute{Kind: "comment", NotFound: apicode.CommentNotFound},
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: commentWriteResponse{}, Request: commentReplyInput{},
-		// An attempt already answered is answered the stored reply, 200; an error report
-		// answers the attempt itself (comment_delivery.go).
 		Also: []routeAnswer{
 			{Status: http.StatusOK, Body: model.Comment{}},
 			{Status: http.StatusOK, Body: model.CommentDelivery{}},

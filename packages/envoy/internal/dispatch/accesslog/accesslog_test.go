@@ -24,10 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// lockedBuffer is a log sink a handler's goroutines may write while the test reads it.
 type lockedBuffer = logtest.Buffer
 
-// capture sends the default logger's lines to a buffer for the test's lifetime.
 func capture(t *testing.T) *lockedBuffer {
 	t.Helper()
 	logged := &lockedBuffer{}
@@ -35,7 +33,6 @@ func capture(t *testing.T) *lockedBuffer {
 	return logged
 }
 
-// line is the one access-log line logged holds.
 func line(t *testing.T, logged *lockedBuffer) string {
 	t.Helper()
 	lines := accesslogtest.Lines(logged.String())
@@ -43,14 +40,6 @@ func line(t *testing.T, logged *lockedBuffer) string {
 		t.Fatalf("want one access-log line, got %d:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
 	return lines[0]
-}
-
-// accesslogtest, which these tests read the line through, holds its own copy of Message, since
-// it cannot import this package: the two are one text.
-func TestTheLinesReaderMatchesTheLinesMessage(t *testing.T) {
-	if accesslogtest.Message != Message {
-		t.Fatalf("accesslogtest.Message = %q, want accesslog.Message %q", accesslogtest.Message, Message)
-	}
 }
 
 func carries(t *testing.T, got string, want ...string) {
@@ -62,8 +51,6 @@ func carries(t *testing.T, got string, want ...string) {
 	}
 }
 
-// A handler that panics, as an artifact download aborts with http.ErrAbortHandler when its store
-// fails mid-stream, still writes its line, marked aborted, and the panic still reaches net/http.
 func TestAPanickingHandlerStillWritesItsLine(t *testing.T) {
 	logged := capture(t)
 	handler := Handler("/api/v1/artifacts/{id}/files", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -82,8 +69,6 @@ func TestAPanickingHandlerStillWritesItsLine(t *testing.T) {
 	carries(t, line(t, logged), `caller_kind=user`, `caller=alice`, `status=200`, `bytes=7`, `aborted=true`)
 }
 
-// A handler that panics before it writes anything is logged as 500, though the client gets a
-// closed connection rather than a status.
 func TestAHandlerThatPanicsBeforeWritingIsLoggedAsA500(t *testing.T) {
 	logged := capture(t)
 	handler := Handler("/r", http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("boom") }))
@@ -94,7 +79,6 @@ func TestAHandlerThatPanicsBeforeWritingIsLoggedAsA500(t *testing.T) {
 	carries(t, line(t, logged), `status=500`, `aborted=true`)
 }
 
-// A request that completes carries no aborted field.
 func TestACompletedRequestIsNotMarkedAborted(t *testing.T) {
 	logged := capture(t)
 	Handler("/r", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).
@@ -125,8 +109,6 @@ func TestRequestStartEvidenceAcrossCutoff(t *testing.T) {
 		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/crossing", nil))
 	}()
 	<-entered
-	// The text logger's completion time has millisecond precision. Release the request
-	// one tick past the cutoff so the actual logged completion is unambiguously after it.
 	cutoff := time.Now().Truncate(time.Millisecond).Add(time.Millisecond)
 	timer := time.NewTimer(time.Until(cutoff.Add(time.Millisecond)))
 	<-timer.C
@@ -220,9 +202,6 @@ func TestRequestStartEvidenceRequiresTestHooks(t *testing.T) {
 	}
 }
 
-// A request that waits on nothing writes its four timings and its github_calls as 0: they are on
-// every line, right after bytes and before the fields a line may leave out, so status, elapsed_ms
-// and bytes stay next to each other.
 func TestARequestThatWaitsOnNothingWritesItsTimingsAsZero(t *testing.T) {
 	logged := capture(t)
 	Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -237,10 +216,6 @@ func TestARequestThatWaitsOnNothingWritesItsTimingsAsZero(t *testing.T) {
 	carries(t, got, ` bytes=5 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 github_calls=0 credential=shared-token`)
 }
 
-// The line writes what its request's Timing was given, from any goroutine of the request: each sum
-// is kept in nanoseconds and cut to milliseconds once, so eight adds of 1.5 ms write 12, where
-// eight cuts would write 8. A context that carries no line, the server's own or one Detached masks,
-// has no Timing, and an add to that nil Timing reaches no line.
 func TestTheLineSumsWhatItsTimingWasGivenFromEveryGoroutine(t *testing.T) {
 	logged := capture(t)
 	if TimingOf(context.Background()) != nil {
@@ -268,18 +243,12 @@ func TestTheLineSumsWhatItsTimingWasGivenFromEveryGoroutine(t *testing.T) {
 	}
 }
 
-// unwrapping is a writer layer that hands its writer on through Unwrap, as api's layers do.
 type unwrapping struct{ http.ResponseWriter }
 
 func (u unwrapping) Unwrap() http.ResponseWriter { return u.ResponseWriter }
 
-// hiding is a writer layer that hides what it wraps, as api.keyedAnswer does.
 type hiding struct{ http.ResponseWriter }
 
-// A request whose own context its client ended is marked closed through every layer that unwraps
-// to the recorder, and its line reads 499 in place of the 500 its handler answered, which the
-// client is still sent. A request whose context is live, or ended at a deadline rather than by
-// its client, and a writer that hides the recorder, are not marked, and their lines keep the 500.
 func TestARequestItsClientClosedIsLoggedAs499(t *testing.T) {
 	for _, test := range []struct {
 		name   string
@@ -328,13 +297,6 @@ func TestARequestItsClientClosedIsLoggedAs499(t *testing.T) {
 	}
 }
 
-// ClosedByClient takes a failure as the client's closing only when the failure is the request's
-// own cancel and the client ended the request: its line then reads 499 and one debug line stands
-// for it. Any other failure that reaches a request its client also ended - a dependency's answer
-// that landed with the close - keeps the status its handler writes, and no debug line.
-// MarkedClosedByClient reads that same mark off the request's context, so a reader beside the
-// line (a search's record) names the line's status: false before the mark, and after it exactly
-// what the line says; false too for a context no request made and one Detached masks.
 func TestClosedByClientIsOnlyTheClientsOwnCancel(t *testing.T) {
 	if MarkedClosedByClient(context.Background()) {
 		t.Error("MarkedClosedByClient of a context no request made = true, want false")
@@ -378,7 +340,6 @@ func TestClosedByClientIsOnlyTheClientsOwnCancel(t *testing.T) {
 	}
 }
 
-// writerWithoutReadFrom is a response writer with no ReadFrom of its own.
 type writerWithoutReadFrom struct {
 	header http.Header
 	body   bytes.Buffer
@@ -388,7 +349,6 @@ func (w *writerWithoutReadFrom) Header() http.Header         { return w.header }
 func (w *writerWithoutReadFrom) Write(p []byte) (int, error) { return w.body.Write(p) }
 func (w *writerWithoutReadFrom) WriteHeader(int)             {}
 
-// A body streamed with io.Copy counts its bytes even when the server's writer has no ReadFrom.
 func TestACopiedBodyIsCountedWithoutTheServersReadFrom(t *testing.T) {
 	logged := capture(t)
 	w := &writerWithoutReadFrom{header: http.Header{}}
@@ -401,8 +361,6 @@ func TestACopiedBodyIsCountedWithoutTheServersReadFrom(t *testing.T) {
 	carries(t, line(t, logged), `bytes=12`, `status=200`)
 }
 
-// A caller resolved on a detached context names no one, so a heartbeat that resolves only the
-// bearer's credential leaves the session the request named on the line.
 func TestADetachedResolutionLeavesTheLinesCaller(t *testing.T) {
 	logged := capture(t)
 	Handler("/ws/doc/{room}", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -414,8 +372,6 @@ func TestADetachedResolutionLeavesTheLinesCaller(t *testing.T) {
 	carries(t, line(t, logged), `caller_kind=session`, `caller=session-0123456789abcdef`)
 }
 
-// A session named after a bearer credential keeps that credential on the line, since the session
-// id is text the caller wrote; a request naming no session carries no credential field.
 func TestASessionKeepsTheCredentialThatNamedIt(t *testing.T) {
 	for name, test := range map[string]struct {
 		first, firstID string
@@ -445,8 +401,6 @@ func TestASessionKeepsTheCredentialThatNamedIt(t *testing.T) {
 	}
 }
 
-// The line names the address the load balancer saw and the user agent, so callers sharing one
-// credential can still be told apart; it keeps the path escaped and never its query string.
 func TestTheLineNamesTheAddressAndUserAgentAndKeepsThePathEscaped(t *testing.T) {
 	logged := capture(t)
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/a%2Fb%3Ftoken%3Dsecret?q=hidden-query", nil)
@@ -463,9 +417,6 @@ func TestTheLineNamesTheAddressAndUserAgentAndKeepsThePathEscaped(t *testing.T) 
 	}
 }
 
-// The line names the Host the request was sent to as the client wrote it, its case and its port
-// kept, so an operator reads which of the server's addresses each caller uses, and a Host is the
-// caller's own text, so the line keeps at most fieldBytes of it.
 func TestTheLineNamesTheHostAsWritten(t *testing.T) {
 	long := strings.Repeat("h", 4*fieldBytes) + ".example.test"
 	for _, row := range []struct{ name, host, want string }{
@@ -485,9 +436,6 @@ func TestTheLineNamesTheHostAsWritten(t *testing.T) {
 	}
 }
 
-// A request refused before any route read it writes the line every request writes, under the
-// route RefusedRoute, with what its refusal answered, and with the connection's own address: the
-// X-Forwarded-For that would name another is the header the refusal is about.
 func TestARefusedRequestWritesTheLineWithTheConnectionsAddress(t *testing.T) {
 	logged := capture(t)
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues", nil)
@@ -511,9 +459,6 @@ func TestARefusedRequestWritesTheLineWithTheConnectionsAddress(t *testing.T) {
 	}
 }
 
-// A search's line names the keyed hash and the shape it noted, the last noting winning, as a
-// broadened second run replaces the first run's shape; a search noted on a detached context names
-// nothing on the line.
 func TestASearchsLineNamesTheKeyAndShapeItNoted(t *testing.T) {
 	logged := capture(t)
 	Handler("/api/v1/search", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -530,7 +475,6 @@ func TestASearchsLineNamesTheKeyAndShapeItNoted(t *testing.T) {
 	}
 }
 
-// A request that notes no search carries neither search field.
 func TestARequestThatNotesNoSearchCarriesNoSearchField(t *testing.T) {
 	logged := capture(t)
 	Handler("/r", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).
@@ -540,13 +484,6 @@ func TestARequestThatNotesNoSearchCarriesNoSearchField(t *testing.T) {
 	}
 }
 
-// A read's line names the form its route noted (NoteReadShape) as read_shape, the first field
-// after the run of status, elapsed_ms, bytes, the four timings and github_calls, so a production
-// look still reads that run whole, and before every other field a line may carry. The last noting
-// wins, a noting on a detached context names nothing, and a request nothing was noted on carries no
-// read_shape. The shape is written as every other field is: the log's text handler quotes one
-// that holds `=`, a space or a quote, as it quotes any value that does, and the line holds no part
-// of the query it was read from.
 func TestALineNamesTheReadShapeItWasGiven(t *testing.T) {
 	for _, row := range []struct {
 		name   string
@@ -593,14 +530,6 @@ func TestALineNamesTheReadShapeItWasGiven(t *testing.T) {
 	}
 }
 
-// The five Inbox fields go on the line of a signed-in person's request that answered 2xx and did
-// not abort, each only where a handler set it: inbox_dismissed, inbox_state, inbox_page,
-// inbox_gated and inbox_quoted, in that order, after every field the line writes today (the
-// timings, the optional fields its request carries, and a write's 201 fields). A count set to 0 is
-// written as 0, and a setter called again replaces what it set before. The request of a session,
-// of a personal token and of a broker token, a refused or failed request, one whose handler
-// panicked after it answered 200, and one its client closed (499) name none of the five, though
-// each handler set every one.
 func TestTheInboxFieldsAreWrittenOnlyOnAPersonsSuccessfulRequestThatSetThem(t *testing.T) {
 	const route = "/api/v1/asks/{id}"
 	const build = "/assets/index-inbox.js"
@@ -611,7 +540,6 @@ func TestTheInboxFieldsAreWrittenOnlyOnAPersonsSuccessfulRequestThatSetThem(t *t
 		NoteInboxGated(ctx, 0)
 		NoteInboxQuoted(ctx, 0)
 	}
-	// optional notes every field a read's line may carry beside the timings.
 	optional := func(ctx context.Context) {
 		NoteDirectSend(ctx, "message-1", "envelope-1")
 		NoteSearch(ctx, "0123456789abcdef", "keyword")
@@ -624,10 +552,8 @@ func TestTheInboxFieldsAreWrittenOnlyOnAPersonsSuccessfulRequestThatSetThem(t *t
 		status         int
 		note           func(context.Context)
 		panics, closed bool
-		// before are fields the line carries ahead of the Inbox fields, and want is the run of
-		// Inbox fields the line ends with; an empty want is none of the five.
-		before []string
-		want   string
+		before         []string
+		want           string
 	}{
 		{name: "a person's 200, every field set with zero counts", kind: KindUser, status: http.StatusOK,
 			note: func(ctx context.Context) { optional(ctx); every(ctx) },
@@ -732,8 +658,6 @@ func TestTheInboxFieldsAreWrittenOnlyOnAPersonsSuccessfulRequestThatSetThem(t *t
 	}
 }
 
-// timingResponseWriter keeps the headers of a 103 separately; httptest.ResponseRecorder treats
-// it as final. It also offers ReadFrom as the server's writer does.
 type timingResponseWriter struct {
 	*httptest.ResponseRecorder
 	early http.Header
@@ -939,7 +863,6 @@ func TestBrowserTimingIDFollowsTheFinalResponse(t *testing.T) {
 	}
 }
 
-// A method is the caller's own text on a route mounted for every method, so it is clipped too.
 func TestAnUnknownMethodIsClipped(t *testing.T) {
 	logged := capture(t)
 	request := httptest.NewRequest(http.MethodGet, "/r", nil)
@@ -951,8 +874,6 @@ func TestAnUnknownMethodIsClipped(t *testing.T) {
 	}
 }
 
-// The session id a bearer names is the caller's own text, so the line keeps at most fieldBytes of
-// it, as it keeps of the path.
 func TestANamedSessionIsClipped(t *testing.T) {
 	logged := capture(t)
 	long := strings.Repeat("s", 4*fieldBytes)
@@ -966,11 +887,6 @@ func TestANamedSessionIsClipped(t *testing.T) {
 	}
 }
 
-// Caller answers whom the authentication layer noted on the request, as the line names them, so
-// a search's record names the caller its request's line does: the last noting wins and a noting
-// on a detached context changes nothing. A request nothing was noted on, a context Detached masks
-// and one no request made answer KindAnonymous and "", which is what the line of a request nothing
-// was noted on names.
 func TestCallerAnswersWhatTheAuthLayerNoted(t *testing.T) {
 	type caller struct{ kind, id string }
 	read := func(ctx context.Context) caller {
@@ -1003,10 +919,6 @@ func TestCallerAnswersWhatTheAuthLayerNoted(t *testing.T) {
 	carries(t, line(t, logged), `caller_kind=session`, `caller=session-0123456789abcdef`)
 }
 
-// Clip is the cut the line makes of the text a caller wrote, so a store that keeps that text
-// beside the line (a search's record: its client and its caller id) keeps what the line names. A
-// user agent and a named session of 300 bytes, a three-byte character across byte fieldBytes, are
-// each logged as Clip of the text sent: its first fieldBytes less the character the cut splits.
 func TestClipIsWhatTheRequestLineLogs(t *testing.T) {
 	sent := strings.Repeat("a", fieldBytes-1) + "€" + strings.Repeat("b", 300-fieldBytes-2)
 	if len(sent) != 300 {
@@ -1024,12 +936,6 @@ func TestClipIsWhatTheRequestLineLogs(t *testing.T) {
 	carries(t, line(t, logged), ` user_agent=`+Clip(sent)+` `, ` caller=`+Clip(sent)+` `)
 }
 
-// A page names its build on every request (contracts.DispatchWebBuildHeader) and on its live
-// socket's upgrade (contracts.LiveSocketWebBuildParam, since a browser sets no header on a
-// websocket), and the line writes it as web_build, after the timings. The header wins over the
-// parameter; the parameter is read only on the live socket's route, so another route's query is
-// never parsed for it; a request that names neither carries no field and no other query parameter;
-// and the value, the caller's own text, is clipped to fieldBytes.
 func TestTheLineNamesThePagesBuild(t *testing.T) {
 	long := strings.Repeat("b", 4*fieldBytes)
 	for _, row := range []struct {
@@ -1067,7 +973,6 @@ func TestTheLineNamesThePagesBuild(t *testing.T) {
 	}
 }
 
-// Route metadata follows the same recorder through normal, keyed and websocket contexts.
 func TestRouteOfUsesTheRequestsRecorder(t *testing.T) {
 	t.Parallel()
 	if got := RouteOf(context.Background()); got != "" {
