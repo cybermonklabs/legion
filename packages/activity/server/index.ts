@@ -10,6 +10,7 @@ import { askRoute } from "./views/ask";
 import { discoveryRoutes } from "./views/discovery";
 import { fleetRoute } from "./views/fleet";
 import { roundsRoute } from "./views/rounds";
+import { sessionsByIssueRoute } from "./views/sessions-by-issue";
 import { statusSinceRoute } from "./views/status-since";
 import { timelineRoutes } from "./views/timeline";
 import { readTree, treeRoutes } from "./views/tree";
@@ -18,6 +19,7 @@ import { whenDoneRoute } from "./views/when-done";
 const routes: Route[] = [
   ...treeRoutes,
   ...timelineRoutes,
+  sessionsByIssueRoute,
   statusSinceRoute,
   roundsRoute,
   whenDoneRoute,

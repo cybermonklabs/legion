@@ -52,6 +52,13 @@ SELECT * FROM (
     FROM states ARRAY JOIN arrayEnumerate(status_at) AS i
     WHERE i > 1 AND status_to[i] != status_to[i - 1] AND status_at[i] <= cutoff
         AND status_at[i] > coalesce(override_start, (SELECT toNullable(seen_at) FROM checkpoint))
+    UNION ALL
+    SELECT 'filed' AS kind, issue_key, '', toUnixTimestamp64Milli(min(issued_at)) AS at,
+        argMin(JSONExtractString(payload, 'title'), tuple(issued_at, event_id)) AS label,
+        argMin(JSONExtractString(payload, 'status'), tuple(issued_at, event_id)) AS previous
+    FROM scoped WHERE type = 'issue.created'
+        AND issued_at > coalesce(override_start, (SELECT toNullable(seen_at) FROM checkpoint))
+    GROUP BY issue_key
 )
 ORDER BY at DESC, issue_key, kind, id
 LIMIT 2001

@@ -100,7 +100,6 @@ export function DependencyPanel({ result, tree }: { result: OpenDependencies; tr
         matches="issue, parent or blocker"
         initialSorting={[{ id: "issue", desc: false }]}
         empty="No recorded open blockers."
-        pageSize={3}
       />
     </div>
   );

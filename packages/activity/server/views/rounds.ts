@@ -5,6 +5,7 @@ import { comparableGaps, type RoundGap, type RoundReceipt } from "./rounds-model
 import { type PullRecord, readPulls } from "./status-since";
 
 const roundsSql = await Bun.file(new URL("../sql/rounds/rounds.sql", import.meta.url)).text();
+const coverageSql = await Bun.file(new URL("../sql/rounds/coverage.sql", import.meta.url)).text();
 
 export interface PullRounds {
   pull: PullRecord;
@@ -18,6 +19,8 @@ export interface RoundsResponse {
   to: number;
   allTime: boolean;
   pulls: PullRecord[];
+  scopeHasRounds: boolean;
+  coverage: { repository: string; reviewReceipts: boolean; checkReceipts: boolean } | null;
   selected: PullRounds | null;
 }
 
@@ -41,6 +44,7 @@ export const roundsRoute: Route = {
     const keys = scope.nodes.map(({ key }) => key);
     const scopeKeys = new Set(keys);
     const allTime = url.searchParams.get("allTime") === "1";
+    const fromMs = allTime ? 0 : from;
     const pulls = (await readPulls(store, keys, to, request.signal))
       .filter((p) => scopeKeys.has(p.current_issue))
       .sort(
@@ -52,12 +56,13 @@ export const roundsRoute: Route = {
     let pull = requested ? pulls.find((p) => `${p.repo}/${p.number}` === requested) : undefined;
     if (requested && !pull)
       throw new RequestError(404, "The selected pull request has no recorded credit in this tree.");
-    if (!pull && pulls.length > 1) {
+    let scopeHasRounds: boolean | undefined;
+    async function latestRound() {
       const [latest] = await store.query<Pick<RoundReceipt, "repo" | "number">>(
         "rounds/latest",
         roundsSql,
         {
-          fromMs: 0,
+          fromMs,
           toMs: to,
           repos: pulls.map((p) => p.repo),
           numbers: pulls.map((p) => p.number),
@@ -65,24 +70,30 @@ export const roundsRoute: Route = {
         },
         { limit: 1, signal: request.signal }
       );
+      return latest;
+    }
+    if (!pull && pulls.length > 1) {
+      const latest = await latestRound();
+      scopeHasRounds = latest !== undefined;
       if (latest)
         pull = pulls.find((p) => p.repo === latest.repo && p.number === Number(latest.number));
     }
     pull ??= pulls[0];
-    const events = pull
-      ? await store.query<RoundReceipt>(
-          "rounds/rounds",
-          roundsSql,
-          {
-            fromMs: allTime ? 0 : from,
-            toMs: to,
-            repos: [pull.repo],
-            numbers: [pull.number],
-            limit: 5001,
-          },
-          { limit: 5001, signal: request.signal }
-        )
-      : [];
+    const events =
+      pull && scopeHasRounds !== false
+        ? await store.query<RoundReceipt>(
+            "rounds/rounds",
+            roundsSql,
+            {
+              fromMs,
+              toMs: to,
+              repos: [pull.repo],
+              numbers: [pull.number],
+              limit: 5001,
+            },
+            { limit: 5001, signal: request.signal }
+          )
+        : [];
     if (events.length > 5000)
       throw new RequestError(
         422,
@@ -97,14 +108,36 @@ export const roundsRoute: Route = {
       started_at_ms: event.started_at_ms == null ? null : Number(event.started_at_ms),
       ended_at_ms: event.ended_at_ms == null ? null : Number(event.ended_at_ms),
     }));
+    if (rounds.length > 0) scopeHasRounds = true;
+    if (scopeHasRounds === undefined) {
+      scopeHasRounds = pulls.length > 1 && (await latestRound()) !== undefined;
+    }
+    const provider =
+      pull && rounds.length === 0
+        ? (
+            await store.query<{ reviewReceipts: number; checkReceipts: number }>(
+              "rounds/coverage",
+              coverageSql,
+              { repo: pull.repo, fromMs, toMs: to },
+              { limit: 1, signal: request.signal }
+            )
+          )[0]
+        : undefined;
+    const coverage =
+      pull && provider
+        ? {
+            repository: pull.repo,
+            reviewReceipts: Boolean(provider.reviewReceipts),
+            checkReceipts: Boolean(provider.checkReceipts),
+          }
+        : null;
     return wireJson("/api/rounds", {
       readAt: Date.now(),
       allTime,
-      from: allTime ? (rounds[0]?.at ?? from) : from,
-      to:
-        allTime && rounds.length > 0
-          ? Math.max((rounds[0]?.at ?? from) + 60_000, rounds.at(-1)?.at ?? to)
-          : to,
+      from: fromMs,
+      to,
+      scopeHasRounds,
+      coverage,
       pulls,
       selected: pull ? { pull, rounds, gaps: comparableGaps(rounds) } : null,
     } satisfies RoundsResponse);

@@ -197,7 +197,6 @@ export function WhenDoneView(props: ViewProps) {
                   empty="No open issues."
                   initialSorting={[{ id: "issue", desc: false }]}
                   numeric={["sampleCount"]}
-                  pageSize={4}
                 />
               </TabPanel>
             </Tabs>

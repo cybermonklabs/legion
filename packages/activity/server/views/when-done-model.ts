@@ -19,6 +19,11 @@ export interface OpenIssueDuration {
   rangeMs: [number, number] | null;
 }
 
+export interface TreeRangeUnavailable {
+  code: "no_open_issues" | "insufficient_comparable_cases" | "insufficient_remaining_cases";
+  comparableCases: number;
+}
+
 export const minimumSamples = 5;
 const draws = 4096;
 
@@ -53,8 +58,20 @@ export function estimate(rows: readonly CohortRow[], at: number) {
       rangeMs: ordered.length >= minimumSamples ? middleHalf(ordered) : null,
     };
   });
-  if (!remaining.length || remaining.some((samples) => samples.length < minimumSamples))
-    return { issues, treeRangeMs: null };
+  if (!remaining.length || remaining.some((samples) => samples.length < minimumSamples)) {
+    const comparable = new Set<string>();
+    for (const row of rows) for (const [key] of row.durations) comparable.add(key);
+    const code: TreeRangeUnavailable["code"] = !remaining.length
+      ? "no_open_issues"
+      : issues.some((issue) => issue.sampleCount < minimumSamples)
+        ? "insufficient_comparable_cases"
+        : "insufficient_remaining_cases";
+    return {
+      issues,
+      treeRangeMs: null,
+      treeRangeUnavailable: { code, comparableCases: comparable.size },
+    };
+  }
 
   // Fixed seed keeps the same source rows from showing different dates on refresh.
   const latest = new Float64Array(draws);
@@ -67,5 +84,5 @@ export function estimate(rows: readonly CohortRow[], at: number) {
     }
     latest[i] = at + last;
   }
-  return { issues, treeRangeMs: middleHalf(latest.sort()) };
+  return { issues, treeRangeMs: middleHalf(latest.sort()), treeRangeUnavailable: null };
 }
