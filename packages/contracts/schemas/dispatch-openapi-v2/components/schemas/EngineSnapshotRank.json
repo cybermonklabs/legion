@@ -1,0 +1,23 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "ordered_keys": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "rank_revision": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "rank_revision",
+    "ordered_keys"
+  ],
+  "type": "object"
+}

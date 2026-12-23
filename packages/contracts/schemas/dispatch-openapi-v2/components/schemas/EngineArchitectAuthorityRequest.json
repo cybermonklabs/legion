@@ -1,0 +1,27 @@
+{
+  "properties": {
+    "authority_epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "expected_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "mode_epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "run_epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "session_attempt": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

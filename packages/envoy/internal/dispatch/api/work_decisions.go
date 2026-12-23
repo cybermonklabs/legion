@@ -36,6 +36,7 @@ func (s *server) postWorkDecision(w http.ResponseWriter, r *http.Request) {
 	s.commitEngineRequest(w, r, r.PathValue("key"), engineRequest{
 		ID: body.RequestID, Kind: "work_decision", RunEpoch: body.RunEpoch,
 		ModeEpoch: body.ModeEpoch, ExpectedRevision: body.ExpectedRevision, MayClose: slices.Contains(kinds, "close"),
+		AuthorityEpoch: body.AuthorityEpoch,
 	}, func(_ context.Context, _ pgx.Tx, issue engineIssue, actor model.Actor) (string, error) {
 		if actor.Credential.Holds(model.ScopeLegionStatus) {
 			writer := issueWriter{actor: actor, credential: actor.Credential, callerProject: projectOfWorkActor(actor)}

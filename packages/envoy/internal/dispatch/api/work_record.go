@@ -75,7 +75,8 @@ func readWorkRecord(ctx context.Context, tx pgx.Tx, issue engineIssue) (engineev
 	key := issue.Key
 	record := engineevent.EngineWorkRecord{
 		IssueKey: key, RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch,
-		Tasks: []engineevent.EngineWorkTask{}, SubOwnerOf: []engineevent.EngineWorkSubOwnerOf{},
+		AuthorityEpoch: issue.AuthorityEpoch,
+		Tasks:          []engineevent.EngineWorkTask{}, SubOwnerOf: []engineevent.EngineWorkSubOwnerOf{},
 		Decisions: []engineevent.EngineWorkDecision{}, SessionRequests: []engineevent.EngineWorkSessionRequest{},
 		Reports: []engineevent.EngineWorkReport{}, Answers: []engineevent.EngineWorkAskAnswer{}, Checks: []engineevent.EngineWorkCheck{},
 		Obligations: []engineevent.EngineWorkObligation{}, Finalized: []engineevent.EngineWorkFinalized{},
@@ -118,7 +119,10 @@ func readWorkRecord(ctx context.Context, tx pgx.Tx, issue engineIssue) (engineev
 
 func readWorkRecordFacts(ctx context.Context, tx pgx.Tx, record *engineevent.EngineWorkRecord) error {
 	key := record.IssueKey
-	for _, source := range []struct { sql string; target any }{
+	for _, source := range []struct {
+		sql    string
+		target any
+	}{
 		{`select coalesce(jsonb_agg(payload order by payload->>'recorded_at', report_id), '[]'::jsonb) from work_reports where issue_key = $1 and state <> 'awaiting_receipt'`, &record.Reports},
 		{`select coalesce(jsonb_agg(payload order by recorded_at, fact_id), '[]'::jsonb) from issue_session_facts where issue_key = $1`, &record.SessionFacts},
 		{`select coalesce(jsonb_agg(to_jsonb(o) order by o.owed_since, o.obligation_id), '[]'::jsonb) from (

@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func (s *server) queueIssueEngineEvents(ledger *docs.Ledger, writer issueWriter, before, after model.Issue, changed []string, writeID string) ([]*model.Event, error) {
+func (s *server) queueIssueEngineEvents(ledger *docs.Ledger, writer issueWriter, before, after model.Issue, changed []string, writeID string, stoppedBy *string) ([]*model.Event, error) {
 	actor := writer.actor
 	owner := issueOwner(after.Key)
 	var appended []*model.Event
@@ -22,7 +22,7 @@ func (s *server) queueIssueEngineEvents(ledger *docs.Ledger, writer issueWriter,
 		appended = append(appended, event)
 		return nil
 	}
-	if before.Status != after.Status {
+	if before.Status != after.Status || stoppedBy != nil {
 		var event engineevent.IssueStatusChangedEngine
 		event.RunEpoch, event.Mode, event.ModeEpoch = after.RunEpoch, after.Mode, after.ModeEpoch
 		event.Payload.OldStatus, event.Payload.NewStatus = before.Status, after.Status
@@ -38,6 +38,8 @@ func (s *server) queueIssueEngineEvents(ledger *docs.Ledger, writer issueWriter,
 		}
 		event.Payload.Reason = "direct"
 		switch {
+		case stoppedBy != nil:
+			event.Payload.Reason = "stop_by_parent"
 		case after.Status == "done":
 			event.Payload.Reason = "close"
 		case before.Status == "done":
@@ -56,6 +58,7 @@ func (s *server) queueIssueEngineEvents(ledger *docs.Ledger, writer issueWriter,
 		ordinary.Payload.RequestID = event.Payload.RequestID
 		ordinary.Payload.PreviousRunEpoch = event.Payload.PreviousRunEpoch
 		ordinary.Payload.Writer = actor.ID
+		ordinary.Payload.StoppedByIssue = stoppedBy
 		if err := appendEvent("issue.status_changed", ordinary.Payload, event); err != nil {
 			return nil, err
 		}

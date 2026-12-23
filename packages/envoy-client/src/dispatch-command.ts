@@ -251,6 +251,7 @@ export const MULTI_WORD_COMMANDS: Readonly<Record<string, string>> = {
   dispatch_work_report: "work report",
   dispatch_work_close: "work close",
   dispatch_engine_events: "engine events",
+  dispatch_engine_snapshot: "engine snapshot",
 };
 
 /** `dispatch_issue_update` → `issue-update`, `dispatch_issue_blocker_add` → `issue blocker add`. */

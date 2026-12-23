@@ -4058,6 +4058,15 @@ export const dispatchToolSpecs = [
     strict: true,
   },
   {
+    name: "dispatch_engine_snapshot",
+    example: { project: "CORE" },
+    description:
+      "Read a project's engine state and committed watermark as JSON. Use the project's daemon credential.",
+    arguments: (z) => ({ project: z.string().describe("Project key.") }),
+    validation: projectKeyValidation,
+    strict: true,
+  },
+  {
     name: "dispatch_priorities",
     example: {},
     description:

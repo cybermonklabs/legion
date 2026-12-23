@@ -1,0 +1,71 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "architect_authority": {
+      "items": {
+        "$ref": "#/components/schemas/EngineSnapshotAuthority"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "issues": {
+      "items": {
+        "$ref": "#/components/schemas/EngineSnapshotIssue"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "obligations": {
+      "items": {
+        "$ref": "#/components/schemas/EngineSnapshotObligation"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "plans": {
+      "items": {
+        "$ref": "#/components/schemas/EngineSnapshotPlan"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "project": {
+      "type": "string"
+    },
+    "rank": {
+      "$ref": "#/components/schemas/EngineSnapshotRank"
+    },
+    "session_requests": {
+      "items": {
+        "$ref": "#/components/schemas/EngineSnapshotSessionRequest"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "watermark": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "project",
+    "watermark",
+    "rank",
+    "issues",
+    "obligations",
+    "session_requests",
+    "plans",
+    "architect_authority"
+  ],
+  "type": "object"
+}

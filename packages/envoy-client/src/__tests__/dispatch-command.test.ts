@@ -1453,6 +1453,24 @@ function run(tool: string, args: Record<string, unknown>, answer: () => Response
   return { result, requests: dispatch.calls };
 }
 
+test("dispatch engine snapshot reads the project's state and watermark as JSON", async () => {
+  const parsed = parseCommand(["engine", "snapshot", "--project", "CORE"], noFiles);
+  expect(parsed).toEqual({
+    kind: "call",
+    tool: "dispatch_engine_snapshot",
+    dryRun: false,
+    args: { project: "CORE" },
+  });
+  const snapshot = { project: "CORE", watermark: 17, issues: [{ issue_key: "CORE-1" }] };
+  const { result, requests } = run("dispatch_engine_snapshot", { project: "CORE" }, () =>
+    Response.json(snapshot)
+  );
+  expect(JSON.parse((await result).text)).toEqual(snapshot);
+  expect(requests.map((call) => `${call.method} ${call.url.pathname}${call.url.search}`)).toEqual([
+    "GET /api/v2/engine/snapshot?project=CORE",
+  ]);
+});
+
 // `dispatch project-update` turns a project's proven-sessions setting on with a PUT and off with a
 // DELETE of `/api/v1/projects/{key}/proven-sessions`, and prints the setting as Dispatch answered
 // it; `dispatch projects` marks each project that has it on.

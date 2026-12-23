@@ -3561,9 +3561,10 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 	// whether this event's stamp can replace the one the row holds.
 	state, stated := envelopeHeadState(payload)
 	if state == "merged" && payload["action"] == "closed" {
-		if err := ensureProtectedBase(ctx, in.pool, in.github, repoFull, payload["base_ref"]); err != nil && !cannotSeeRepository(err) {
-			// A finalized merge is not overwritten on replay. Keep the delivery retryable
-			// rather than cement an unprotected classification from a temporary read error.
+		if err := ensureProtectedBase(ctx, in.pool, in.github, repoFull, payload["base_ref"]); err != nil {
+			if writeErr := in.recordUnreadFinalization(ctx, repoFull, number, payload["base_ref"], attributed.issueKey); writeErr != nil {
+				return nil, markHeadNotStored(writeErr)
+			}
 			return nil, markHeadNotStored(fmt.Errorf("seed protected default for %s before finalizing: %w", repoFull, err))
 		}
 	}

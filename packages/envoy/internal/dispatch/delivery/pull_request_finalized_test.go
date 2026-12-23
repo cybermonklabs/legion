@@ -30,7 +30,7 @@ func TestAnOrdinaryCloseRecordsClosedUnmerged(t *testing.T) {
 	testFinalizedWebhook(t, "main", "a2", "closed_unmerged", false, 1, false)
 }
 
-func TestAColdDefaultBranchReadCanRetryBeforeFinalizing(t *testing.T) {
+func TestAnUnreadMergeOutcomeReachesTheArchitectAndTheReadOutcomeFollows(t *testing.T) {
 	t.Parallel()
 	testFinalizedWebhook(t, "main", "a2", "merged", true, 1, true)
 }
@@ -94,6 +94,14 @@ func testFinalizedWebhook(t *testing.T, base, mode, wantOutcome string, wantProt
 			Scan(&recorded); err != nil || recorded {
 			t.Fatalf("failed branch read recorded a finalization: %t (%v)", recorded, err)
 		}
+		var unread, obligations int
+		if err := pool.QueryRow(ctx, `select
+			(select count(*) from events where issue_key=$1 and type='pull_request.finalized'
+			   and payload->'payload'->>'outcome'='unread' and nullif(payload->'payload'->>'unread_reason','') is not null),
+			(select count(*) from work_obligations where addressed_issue=$1 and kind='pull_request_finalized')`, issue).
+			Scan(&unread, &obligations); err != nil || unread != 1 || obligations != 0 {
+			t.Fatalf("unread merge produced %d reasoned notices and %d obligations (%v), want one notice and no obligation", unread, obligations, err)
+		}
 		failDefault.Store(false)
 	}
 	observations := []string{"false", "false"}
@@ -131,15 +139,25 @@ func testFinalizedWebhook(t *testing.T, base, mode, wantOutcome string, wantProt
 	var eventBase string
 	var eventProtected bool
 	if err := pool.QueryRow(ctx, `select payload->'payload'->>'base_ref',(payload->'payload'->>'protected_base')::boolean
-		from events where issue_key=$1 and type='pull_request.finalized'`, issue).Scan(&eventBase, &eventProtected); err != nil || eventBase != base || eventProtected != wantProtected {
+		from events where issue_key=$1 and type='pull_request.finalized' and payload->'payload'->>'outcome'<>'unread'`, issue).Scan(&eventBase, &eventProtected); err != nil || eventBase != base || eventProtected != wantProtected {
 		t.Fatalf("event has base %q protected=%t (%v); want %q protected=%t", eventBase, eventProtected, err, base, wantProtected)
+	}
+	eventCount := 1
+	if coldRetry {
+		eventCount++
+		var outcomes []string
+		if err := pool.QueryRow(ctx, `select array_agg(payload->'payload'->>'outcome' order by seq) from events
+			where issue_key=$1 and type='pull_request.finalized'`, issue).Scan(&outcomes); err != nil ||
+			len(outcomes) != 2 || outcomes[0] != "unread" || outcomes[1] != "merged" {
+			t.Fatalf("finalization sequence=%v (%v), want unread then merged", outcomes, err)
+		}
 	}
 	for _, row := range []struct {
 		query string
 		want  int
 	}{
 		{`select count(*) from work_obligations where addressed_issue=$1 and kind='pull_request_finalized' and record_revision=8`, wantObligations},
-		{`select count(*) from events where issue_key=$1 and type='pull_request.finalized'`, 1},
+		{`select count(*) from events where issue_key=$1 and type='pull_request.finalized'`, eventCount},
 		{`select count(*) from events where issue_key=$1 and type='work.obligation_opened'`, wantObligations},
 	} {
 		var got int
