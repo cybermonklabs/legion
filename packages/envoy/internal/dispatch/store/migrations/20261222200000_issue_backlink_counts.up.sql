@@ -1,6 +1,6 @@
--- 20261222140000_issue_backlink_counts.up.sql — the tables and the functions of the issue's
--- backlink count kept in the background. The fourteen migrations after it, 20261222140001 to
--- 20261222140014, create the triggers that run the functions and mark, in the same transaction,
+-- 20261222200000_issue_backlink_counts.up.sql — the tables and the functions of the issue's
+-- backlink count kept in the background. The fourteen migrations after it, 20261222200001 to
+-- 20261222200014, create the triggers that run the functions and mark, in the same transaction,
 -- every write of what the count counts, one counted relation each.
 --
 -- Why it exists. The issue read counts what references the issue with refs.backlinkCountSQL
