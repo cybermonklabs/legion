@@ -202,15 +202,18 @@ func TestAnAccessChangeLosesNoPublicFrame(t *testing.T) {
 	waitUntil(t, "three event frames queued behind one write", func() bool {
 		return held.waiting.Load() > 0 && len(socket.stream) == 3
 	})
-	reread := make(chan struct{})
+	reread := make(chan model.Actor, 1)
 	gate.Arm(func(query pgx.TraceQueryStartData) bool {
-		if !strings.HasPrefix(query.SQL, eventSelect) || len(query.Args) != 3 {
+		if !strings.HasPrefix(query.SQL, eventSelect) || len(query.Args) != 4 || !strings.Contains(query.SQL, "c.id = $2") {
 			return false
 		}
 		after, afterOK := query.Args[0].(int64)
 		through, throughOK := query.Args[1].(int64)
 		return afterOK && throughOK && after == last-3 && through >= last
-	}, func(context.Context, *pgx.Conn) { close(reread) })
+	}, func(ctx context.Context, _ *pgx.Conn) {
+		reader, _ := store.SocketReader(ctx)
+		reread <- reader
+	})
 	accessWrite(t, database, "list a reader on a project that stays public", func(tx pgx.Tx) error {
 		_, _, err := access.AddPrincipal(t.Context(), tx, rig.served.deps.Events, "OPEN", access.PrincipalPerson, "bob@example.com", model.Actor{Kind: "user", ID: "alice@example.com"})
 		return err
@@ -228,8 +231,51 @@ func TestAnAccessChangeLosesNoPublicFrame(t *testing.T) {
 		}
 	}
 	select {
-	case <-reread:
+	case reader := <-reread:
+		if reader.ID != "bob@example.com" || reader.Viewer == nil || reader.Viewer.Person != reader.ID {
+			t.Errorf("the reread used %q without Bob's viewer, want the socket's authenticated reader", reader.ID)
+		}
 	default:
 		t.Error("the writer sent the queued frames without reading them again from the last written event")
+	}
+}
+
+func TestPublicAccessChangeRepairsAnAlreadyBoundedReplay(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	notices := newNoticeHub(database)
+	held := &heldWrites{}
+	rig := newLiveSocketRig(t, testServerOptions{
+		store: database, notices: notices.hub, liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+	}, held.listen)
+	delivered := make(chan struct{}, 1)
+	notices.hub.Handle(store.AccessChangedChannel, func(string) { signalOnce(delivered) })
+	notices.run(t)
+	issue := createPlainIssue(t, rig.handler, "OPEN")
+	since := eventHead(t, database)
+	seedEvents(t, database, issue, maxLiveReplay, 0)
+	client := rig.dialBuild(t, "dev", asUser("bob"))
+	socket := rig.sockets(t, 1)[0]
+	held.hold(t)
+	sendEventsSubscribe(t, client, "events", &since)
+	held.waitHeld(t, socket)
+	tail := seedEvents(t, database, issue, 2, 0)
+	relay := rig.served.eventRelay
+	waitUntil(t, "the two live events after the full replay to reach the relay", func() bool {
+		relay.mu.Lock()
+		defer relay.mu.Unlock()
+		return relay.generation != nil && relay.generation.cursor >= tail
+	})
+	notifyChannel(t, database, store.AccessChangedChannel, "")
+	testwait.Receive(t, "the access notice while the full replay is held", delivered)
+	held.release()
+
+	if start := eventsStart(t, client, "events"); !start.ReplayComplete {
+		t.Fatalf("replay of exactly %d events is incomplete", maxLiveReplay)
+	}
+	for id := since + 1; id <= tail; id++ {
+		if got := nextEventID(t, client, "events"); got != id {
+			t.Fatalf("public event after the access notice = %d, want %d", got, id)
+		}
 	}
 }
