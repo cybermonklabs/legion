@@ -21,22 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A child handed over from its tree at the end of that tree's linger carries its merge (readmit's
-// carry), and the production check of that merge opens, and starts its first look, when the child
-// closes in its own tree (dispatch://INFRA-5910 D6 and the architect's decision of round 4: no
-// merge opens a check while the issue is in the workflow, and the issue's leave opens the check of
-// the newest merge of its set). LEGION-209, a child of LEGION-208, whose linger has ended, stands
-// in merging at generation 1: its own #42 merged, its link of acme/deploy#6990, open, holds its
-// close, and no check of #42's merge is open, so the linger's close has none to wait on and the
-// child is handed over. The hand-over admits it as its own tree at generation 2, carrying #42.
-// Then the link is removed in Dispatch, and the child closes on #42's merge.
-//
-// The fault it catches: a merge that opens a check while a link holds the close, which the child
-// carries over the hand-over at a lower generation, and a leave that then closes it as not run
-// (closeCheckOfARunThatLeft: ranAgain, and checksMerge of the carried merge) while openCheck finds
-// the check of that same merge closed and opens nothing ("not opened again"); or a close of the
-// handed-over child that opens no check of its carried merge. Under either the merge of #42 is
-// never checked.
 func TestAHandedOverChildsHeldCheckStartsItsFirstLookAtItsClose(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -1,8 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The push step's harness, every test of prepush_step_test.go and the files of its kits, rig,
-# census and GitHub rig beside it, which the leakguard_prepush parts run and leakguard_test skips:
-# a test the harness adds later under either prefix lands in leakguard_prepush_step_test.
 # keep
 PREPUSH_STEP_HARNESS = "^TestPush(Step|esOutsideTheWrappers)"
 
@@ -148,8 +145,6 @@ go_test(
         "visibility_unserved_test.go",
         "wrappers_test.go",
     ],
-    # Every test but the push step's harness (PREPUSH_STEP_HARNESS), which
-    # the leakguard_prepush parts run.
     args = [
         "-test.skip",
         PREPUSH_STEP_HARNESS,
@@ -162,7 +157,6 @@ go_test(
     embed = [":leakguard"],
     shards = 3,  # keep
     tags = ["x86_64"],
-    # The older host Git lacks the fetch options the promisor reads need.
     tools = [
         "gh",
         "git",
@@ -208,7 +202,6 @@ go_test(
     }),
 )
 
-# The push step's harness uses the compiled Legion test binary, running its real entrypoint.
 # keep
 go_test_part(
     name = "leakguard_prepush_step_test",
@@ -228,8 +221,6 @@ go_test_part(
     ],
     env = {"LEGION_PREPUSH_FIXTURE": "$(rlocationpath //packages/daemon/cmd/legion:legion_prepush_fixture)"},
     tags = ["x86_64"],
-    # prepush_strace: the recorder the push step's harness runs (LEGION_PREPUSH_STRACE), declared
-    # in place of a value the runner's environment had to supply.
     tools = [
         "git",
         "jj",

@@ -17,10 +17,9 @@ Other legs do not resolve or restore those builds.
 
 A release dispatch names `two-builds-previous` and starts `targets` and `test-x86_64`.
 Only `release-comparison` targets run, with the input inherited as `TWO_BUILDS_PREVIOUS`.
-Of the two-build scenarios, only `dispatch_twobuild_newest_release_test` carries that tag: it builds the previous release from git history, the one the dispatch names or else the newest in the history, and runs uncached.
-`dispatch_twobuild_previous_test` and `dispatch_twobuild_same_test` hold their earlier builds as Bazel outputs (the release `dispatch-build-pins.txt` pins, and this tree's own build), run in the sandbox with a Postgres server of their own, and Bazel reuses their result while their inputs do not change; the release workflow moves that pin ([release-pin](release-envoy-listener.md#why-release_publish-pushes-the-release-pin-branch)).
-The newest-release scenario is also `merge-group-excluded`, so the scheduled run is where main is compared with the newest release every day.
-A merge group, train or daily run, and a dispatch of `main` or of `test-x86_64`, runs the two-build work where the graph reaches it, except the newest-release scenario in a merge group or train; a pull request leaves it out, as each scenario's timeout is eternal ([the pull-request selection](ci-job-targets.md#the-pull-request-selection)).
+`dispatch_twobuild_previous_test` reads the earlier release named by `TWO_BUILDS_PREVIOUS` on that route and the checked-in pin otherwise.
+Both it and `dispatch_twobuild_same_test` read their builds as Bazel outputs and run with their own PostgreSQL servers inside the sandbox.
+Bazel can reuse their test results while their inputs do not change.
 The [release workflow notes](release-envoy-listener.md#why-release_publish-dispatches-the-release-comparison-at-the-tag-it-pushed) explain why the explicit previous release is necessary.
 
 ## Why the legs restore go-envoy-test after go-daemon

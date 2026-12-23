@@ -1,3 +1,4 @@
+# default-image: ghcr.io/cybermonklabs/legion-worker@sha256:c9d5d67bc87299644ba26e40a5353bf85643e15437de120f9c2852298e01d6b9
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -70,7 +71,9 @@ spec:
               type: RuntimeDefault
           env:
             - {name: POSTGRES_PASSWORD, value: ci}
-            - {name: POSTGRES_INITDB_ARGS, value: "-c scram_iterations=1"}
+            # The test container shares the server's loopback. Require a password there too,
+            # using the same authentication method and SCRAM iterations as //bazel/postgres:server.
+            - {name: POSTGRES_INITDB_ARGS, value: "--auth-host=scram-sha-256 -c scram_iterations=1"}
             - {name: PGDATA, value: /scratch/postgres}
           volumeMounts:
             - {name: scratch, mountPath: /scratch}
@@ -99,7 +102,7 @@ spec:
               type: RuntimeDefault
           env:
             - {name: POSTGRES_PASSWORD, value: ci}
-            - {name: POSTGRES_INITDB_ARGS, value: "-c scram_iterations=1"}
+            - {name: POSTGRES_INITDB_ARGS, value: "--auth-host=scram-sha-256 -c scram_iterations=1"}
             - {name: PGDATA, value: /scratch/postgres-pg-stat}
           volumeMounts:
             - {name: scratch, mountPath: /scratch}
@@ -166,6 +169,7 @@ spec:
               value: ${CONFIG_GENERATION}
             - name: CONFIG_SHA256
               value: ${CONFIG_SHA256}
+            # Caller-provided environment
             - name: JOB_NAME
               valueFrom: {fieldRef: {fieldPath: "metadata.labels['job-name']"}}
             - name: POD_NAME
@@ -177,7 +181,7 @@ spec:
           args:
             - |
               set -euo pipefail
-              mkdir -p "$HOME" "$TMPDIR" "$GOCACHE" "$GOMODCACHE" /scratch/tools /scratch/out
+              mkdir -p "$HOME" "$TMPDIR" "$GOCACHE" "$GOMODCACHE" /scratch/tools /scratch/out /scratch/bin
               exec 3>&1
               exec > >(tee /scratch/out/bootstrap.log) 2>&1
               log_pid=$!
@@ -211,7 +215,8 @@ spec:
               fi
               gcloud storage cp "$INPUT/config.json#$CONFIG_GENERATION" /scratch/run.json
               echo "$CONFIG_SHA256  /scratch/run.json" | sha256sum --check
-              bash /scratch/tools/daemon-go-job-run.sh /scratch/run.json /scratch/out "$OUTPUT"
+              go build -o /scratch/bin/daemon-go-job-auth /scratch/tools/daemon-go-job-auth.go
+              PATH="/scratch/bin:$PATH" bash /scratch/tools/daemon-go-job-run.sh /scratch/run.json /scratch/out "$OUTPUT"
           resources:
             requests:
               cpu: ${CPU}
