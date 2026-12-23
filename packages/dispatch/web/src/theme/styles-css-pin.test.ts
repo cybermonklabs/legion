@@ -418,7 +418,7 @@ const annotations: Annotation[] = colorUses.flatMap((use) =>
 
 describe("every annotated styles.css color literal matches its named palette swatch exactly", () => {
   test.each(annotations.map((annotation) => [annotation.swatchName, annotation] as const))(
-    "%s",
+    "%s (color use %#)",
     (swatchName, { actual }) => {
       const swatch = swatchByName.get(swatchName);
       if (swatch === undefined) {
