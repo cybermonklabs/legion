@@ -22,6 +22,7 @@ Its `package.json`'s `exports` lists the modules a test of another package may i
   Each wait ends at its row's deadline, which the command's one guard and the row-deadline preload set, so the wait's own failure, naming what it waited for, prints before Bun's timeout ends the row.
   Under Bazel a second end crosses in from `bazel/bun/runner.sh`, `LEGION_BUN_BUDGET_END_MS`: the end of the test's Bazel budget, which a wait ends at where it comes first, so its failure prints before Bazel's TERM.
   The removal of a temporary directory, which runs in a hook no guard holds, ends at that budget's end too, and one that would start after it does not run.
+  Directory cleanup restores real timers before it reads that end and keeps them real through removal, so a row's fake-clock advancement changes neither the remaining budget nor the child-kill timer.
   Under the row-deadline preload a row still running a second after that end fails by its name, and a row that starts after it fails at once; a row blocked in a synchronous call, which holds the event loop, still reaches Bazel's TERM.
 
 - A test that writes to PostgreSQL makes a database of its own, never using the one the environment names: that is the server's shared database, which other test binaries, files and pod roles write too.

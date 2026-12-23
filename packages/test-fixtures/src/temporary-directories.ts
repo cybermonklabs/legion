@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll } from "bun:test";
+import { afterAll, afterEach, beforeAll, jest } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -67,6 +67,7 @@ function nameTemplate(prefix: string, suffix: string | undefined): string {
 
 async function removeEvery(directories: readonly string[]): Promise<void> {
   if (directories.length === 0) return;
+  jest.useRealTimers();
   const bound = budgetBound();
   const part = `the removal of ${directories.join(", ")}`;
   if (bound !== undefined && bound.leftMs <= 0) {
