@@ -16,6 +16,7 @@ type shutdownLogger struct {
 
 func (l *shutdownLogger) Noticef(string, ...any) { <-l.released }
 
+//nolint:paralleltest // it sets environment variables of the whole process (t.Setenv at deadline_test.go:33, in outerDeadlineSoon).
 func TestSharedServerCleanupCanFinishAfterOrdinaryWaitsGiveUp(t *testing.T) {
 	server, _ := Start(t)
 	srv := server.natsServer()
@@ -37,6 +38,7 @@ func TestSharedServerCleanupCanFinishAfterOrdinaryWaitsGiveUp(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it sets environment variables of the whole process (t.Setenv at deadline_test.go:33, in outerDeadlineSoon).
 func TestSharedServerCleanupStillStopsAtTheRealDeadline(t *testing.T) {
 	server, _ := Start(t)
 	srv := server.natsServer()

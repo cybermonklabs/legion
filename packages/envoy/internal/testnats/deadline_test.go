@@ -37,6 +37,7 @@ func outerDeadlineSoon(t *testing.T) (outer time.Time, test deadlineTB) {
 const deadlineChildEnv = "TESTNATS_DEADLINE_CHILD"
 
 func TestReadinessAndRequestsUseTheAdaptiveMargin(t *testing.T) {
+	t.Parallel()
 	for _, timeout := range []string{"60s", "0"} {
 		t.Run(timeout, func(t *testing.T) {
 			child := exec.CommandContext(testwait.Context(t), os.Args[0], "-test.run=^TestNATSDeadlineChild$", "-test.timeout="+timeout, "-test.v")
@@ -58,6 +59,7 @@ func TestReadinessAndRequestsUseTheAdaptiveMargin(t *testing.T) {
 }
 
 func TestNATSDeadlineChild(t *testing.T) {
+	t.Parallel()
 	if os.Getenv(deadlineChildEnv) == "" {
 		t.Skip(deadlineChildEnv + " is not set")
 	}
@@ -87,6 +89,7 @@ func TestNATSDeadlineChild(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it sets environment variables of the whole process (t.Setenv at deadline_test.go:33, in outerDeadlineSoon).
 func TestSharedCleanupKeepsTheRealDeadlineAfterTests(t *testing.T) {
 	actual, test := outerDeadlineSoon(t)
 	held := &sharedTB{TB: test}

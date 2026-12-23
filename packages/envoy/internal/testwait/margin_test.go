@@ -150,6 +150,7 @@ func TestTheOuterDeadlineBoundsDurationWaitsWithoutAnAlarm(t *testing.T) {
 }
 
 func TestDurationMarginChild(t *testing.T) {
+	t.Parallel()
 	if os.Getenv(marginChildEnv) == "" {
 		t.Skip(marginChildEnv + " is not set")
 	}
