@@ -17,63 +17,12 @@ import { PROXY_COMMAND, PROXY_SENTENCE, proxyHelp } from "./dispatch-proxy-comma
 import { messageFor } from "./errors";
 import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
 
-/**
- * The `dispatch` command surface: one command per Dispatch tool spec and one flag per field,
- * derived from each spec's JSON schema. A new field or one-word command needs no edit here.
- * A command whose name has more than one word takes its words from `MULTI_WORD_COMMANDS`.
- * The commands that no spec defines, `dispatch proxy`, `dispatch login` and
- * `dispatch envoy-credential`, are `COMMANDS_OUTSIDE_THE_SPECS`: each one's help is its own
- * module's (`dispatch-proxy-command.ts`, `dispatch-login-command.ts`,
- * `dispatch-envoy-credential-command.ts`), and `commandsHelp`, the refusal of an unknown command
- * and the docs generator read them here.
- *
- * A field's kind decides its flags:
- * - string or enum: `--<field> <value>`, and `--<field>-file <path>` (`-`, `/dev/stdin`,
- *   `/dev/fd/0` and `/proc/self/fd/0` each read stdin, and one flag of a call may read it);
- *   `--<field> -` is refused, except `dispatch artifact --path`, whose value names a local file
- *   (`-` names the local file `-`, while `/dev/stdin`, `/dev/fd/0` and `/proc/self/fd/0` count as
- *   a stdin reader whether `--path` gives it or `--path-file` reads it);
- * - integer or number: `--<field> <n>`;
- * - boolean: `--<field>` (true) and `--no-<field>` (false);
- * - nullable: `--clear-<field>` sends null;
- * - array of scalars: the singular flag, repeated (`--label a --label b`), and `--clear-<field>`
- *   sends an empty list only where the schema admits one (no `minItems` above 0) and the field is
- *   not nullable; in an array of numbers that admits null, `none` or `null` is null; an
- *   `--image` item names a local picture file, so `/dev/stdin`, `/dev/fd/0` and `/proc/self/fd/0`
- *   there count as a stdin reader too, while `-` names the local file `-`;
- * - `options`: `--option "Label: description"`, repeated, split at the first ": "; and
- *   `--options-json <json>` for a list whose labels hold ": " themselves; `--clear-options` as for
- *   an array of scalars;
- * - any other object or array: `--<field>-json <json>` and `--<field>-json-file <path>`.
- * `commandLine` writes `--clear-<field>` only for the value that flag sends. It writes
- * `--options-json` for an options list whose labels hold ": ", and for an options null or empty
- * list that the field's clear flag does not send, so every options list parses back unchanged. It
- * throws for a null or an empty list that no flag sends, such as `blocked_by: []` of
- * `dispatch issue blocker add`.
- * A file's or stdin's text is `io.readText`'s, which the `dispatch` entry reads as bytes that must
- * be UTF-8 (`readFileText`): bytes that are not refuse the command in Dispatch's own words (an
- * `unstorable` parse, which `runDispatchCli` refuses).
- * A JSON flag's help lists the keys of its object, or of each item of its list, from the same
- * schema, with each key's type, whether it is required, and its description (`shapeLines`).
- * A flag of `PREFIXED_FLAGS` adds an item to an array of text behind a prefix, in argv order with
- * the field's own flag (`--mention-role <name>` is `--mention role:<name>`).
- * Every spec command also takes `--help` and `--dry-run`. Of the commands outside the specs, each
- * takes `--help`, `dispatch proxy` takes `--dry-run` as well, and `dispatch login` and
- * `dispatch envoy-credential` do not.
- */
-
-/** A command of the `dispatch` command line that no Dispatch tool spec defines. */
 export interface CommandOutsideTheSpecs {
-  /** Its command word: `dispatch <name>`. */
   readonly name: string;
-  /** What `dispatch --help` lists for it: the first sentence of its help. */
   readonly sentence: string;
-  /** What `dispatch <name> --help` prints. */
   readonly help: () => string;
 }
 
-/** Every command no spec defines, in the order `dispatch --help` lists them after the spec
- *  commands. `dispatch-cli.ts` runs each before it parses a spec command. */
 export const COMMANDS_OUTSIDE_THE_SPECS: readonly CommandOutsideTheSpecs[] = [
   { name: PROXY_COMMAND, sentence: PROXY_SENTENCE, help: proxyHelp },
   { name: LOGIN_COMMAND, sentence: LOGIN_SENTENCE, help: loginHelp },
@@ -92,15 +41,7 @@ interface FieldInfo {
   readonly required: boolean;
   readonly description?: string;
   readonly values?: readonly string[];
-  /** The keys a JSON value of this field takes, as help lines (`shapeLines`); empty for none. */
   readonly shape: readonly string[];
-  /**
-   * What `--clear-<field>` sends, a value the field's schema admits: null for a nullable field,
-   * else an empty list for a list or `options` field whose schema has no `minItems` above 0.
-   * Absent where the schema admits neither, and then the field has no clear flag: a list that
-   * must hold an item (`dispatch issue blocker add --blocked-by`) refuses every value one could
-   * send.
-   */
   readonly clears?: "null" | "empty list";
 }
 
@@ -121,21 +62,16 @@ interface FlagEntry {
   readonly action: FlagAction;
   readonly value?: string;
   readonly text: string;
-  /** A `PREFIXED_FLAGS` flag's prefix, and what an empty value fails to name. */
   readonly prefix?: { readonly text: string; readonly names: string };
 }
 
-/**
- * Flags no spec field is named for: each adds its value, behind `prefix`, to the array of text
- * `field` is, in argv order with the field's own flag, so the two can be given together. A role
- * is the mention an agent writes most, and its name is what the agent knows.
- */
 const PREFIXED_FLAGS = [
   {
     tool: "dispatch_comment",
     field: "mentions",
     flag: "--mention-role",
     prefix: "role:",
+    value: "<name>",
     names: "a role's name",
     text:
       "A role the comment mentions, by its name alone, with no role: before it: sends " +
@@ -146,6 +82,18 @@ const PREFIXED_FLAGS = [
       "reports each attempt's recorded state, holder and kept copy. Its audience is a write-time " +
       "snapshot, not a delivery receipt. Claims and routes can change before publication. " +
       "Unknown never means nobody. An older server sends no recipient field and prints no recipient line.",
+  },
+  {
+    tool: "dispatch_comment",
+    field: "mentions",
+    flag: "--mention-person",
+    prefix: "person:",
+    value: "<login>",
+    names: "a person's login",
+    text:
+      "Puts the thread in the person's Inbox if they can read the project and did not write the comment. " +
+      "Use their lowercase email login, such as bob@example.com, without person:. " +
+      "Repeat the flag to mention more people. People do not count toward the agent delivery limit.",
   },
 ] as const;
 
@@ -179,16 +127,9 @@ export type ParsedCommand =
       readonly kind: "refused";
       readonly tool?: string;
       readonly problems: string[];
-      /** False when every problem is a bare `-` given to a text flag, so the refusal lists no
-       *  flags. */
       readonly aboutAFlag?: false;
     }
   | {
-      /** A file or stdin a flag read holds bytes that are not UTF-8, which Dispatch cannot store:
-       *  `field` is the field the flag sets and `bytes` every byte it read, of the first such
-       *  flag. `runDispatchCli` refuses them in Dispatch's own words, which name the field, as a
-       *  Markdown document's bytes where it checks the field as one. Any other problem of the argv
-       *  is a `refused` instead. */
       readonly kind: "unstorable";
       readonly tool: string;
       readonly field: string;
@@ -196,65 +137,36 @@ export type ParsedCommand =
     };
 
 export interface CommandFlagRow {
-  /** The flag as written, with its value placeholder: `--issue <text>`. */
   readonly flag: string;
   readonly text: string;
 }
 
 const STDIN = "-";
-/** The paths `parseCommand` counts as stdin, compared as written, so that only one flag of a call
- *  reads it: `-` for `-file` flags (`readFileText` reads file descriptor 0), and `/dev/stdin`,
- *  `/dev/fd/0` and `/proc/self/fd/0`, which `-file` flags, `dispatch artifact`'s upload path
- *  (whether `--path` gives it or `--path-file` reads it) and `--image` pictures open as files. */
 const STDIN_PATHS: ReadonlySet<string> = new Set([
   STDIN,
   "/dev/stdin",
   "/dev/fd/0",
   "/proc/self/fd/0",
 ]);
-/** What every `--<field>-file` and `--<field>-json-file` flag's help says of its bytes
- *  (`readFileText`, `parseCommand`'s `unstorable` parse). */
 const FILE_BYTES_RULE =
   "Bytes that are not UTF-8 are refused in Dispatch's own words, and nothing is sent.";
 const BARE_WORD = /^[A-Za-z0-9_./:@%+=,-]+$/;
 const OPTION_SEPARATOR = ": ";
 
-/**
- * The one text field whose value names a local file, so `--path -` names a file and is not
- * refused, while `/dev/stdin`, `/dev/fd/0` and `/proc/self/fd/0` count as a stdin reader whether
- * `--path` gives the path or `--path-file` reads it: `artifactCommand` in
- * `packages/envoy-client/src/dispatch-commands/documents.ts` uploads the file that path names.
- */
 const LOCAL_FILE_FIELD = { tool: "dispatch_artifact", field: "path" } as const;
 
-/**
- * The field whose every item names a local picture file that the call opens as it sends
- * (`localPicture` in `dispatch-picture-tools.ts`), so an item that names stdin counts as a stdin
- * reader and `-` names the local file `-`: `imagesArgument` in
- * `packages/contracts/src/dispatch-tools.ts` defines it, for `dispatch ask`, `comment` and
- * `message`.
- */
 const LOCAL_PICTURES_FIELD = "images";
 
-/**
- * Every command whose name is more than one word, by the spec it runs. Every other spec's command
- * is one word: the spec's name without `dispatch_`, with `-` for each `_` (`commandName`). The one
- * table of such names: `commandName`, `commandAt` and `commandNamePattern` read it, and through
- * them the command line, its help and refusals, Codex's command inventory and the scenario scorer.
- */
 export const MULTI_WORD_COMMANDS: Readonly<Record<string, string>> = {
   dispatch_issue_blocker_add: "issue blocker add",
   dispatch_issue_blocker_remove: "issue blocker remove",
 };
 
-/** `dispatch_issue_update` → `issue-update`, `dispatch_issue_blocker_add` → `issue blocker add`. */
 export function commandName(tool: string): string {
-  // `Object.hasOwn`, so a name on Object's prototype (`constructor`) is no command of the table.
   const name = Object.hasOwn(MULTI_WORD_COMMANDS, tool) ? MULTI_WORD_COMMANDS[tool] : undefined;
   return name ?? tool.replace(/^dispatch_/, "").replaceAll("_", "-");
 }
 
-/** `reply_to_ask` → `reply-to-ask`. */
 export function flagName(field: string): string {
   return field.replaceAll("_", "-");
 }
@@ -263,26 +175,16 @@ const toolsByCommand = new Map(
   dispatchToolSpecs.map((spec) => [commandName(spec.name), spec.name])
 );
 
-/** The spec name a command runs, or undefined for a command no spec defines. */
 export function toolForCommand(command: string): string | undefined {
   return toolsByCommand.get(command);
 }
 
-/** A spec command at the start of an argv, as `commandAt` reads it. */
 export interface CommandAt {
   readonly tool: string;
-  /** The command's name as `commandName` writes it. */
   readonly command: string;
-  /** How many words of the argv the name takes. */
   readonly words: number;
 }
 
-/**
- * The spec command `argv` (the words after the program) begins with: a name of more than one word
- * whose every word begins it (`issue blocker add --issue K`), else its first word, so
- * `issue --project K` and `issue blocker` both name `issue`. Undefined when that first word names
- * no spec command, a word holding a space among them: a name of more than one word is its words.
- */
 export function commandAt(argv: readonly (string | undefined)[]): CommandAt | undefined {
   for (const [tool, command] of Object.entries(MULTI_WORD_COMMANDS)) {
     const words = command.split(" ");
@@ -296,11 +198,6 @@ export function commandAt(argv: readonly (string | undefined)[]): CommandAt | un
   return tool === undefined ? undefined : { tool, command: first, words: 1 };
 }
 
-/**
- * The source of a regular expression that matches one command name as the CLI prints it: each
- * name of more than one word, its words joined by `space` (the source of what may stand between
- * them) and no letter or `-` after its last word, else one word.
- */
 export function commandNamePattern(space: string): string {
   const names = Object.values(MULTI_WORD_COMMANDS).map(
     (name) => `${name.split(" ").join(space)}(?![a-z-])`
@@ -308,12 +205,10 @@ export function commandNamePattern(space: string): string {
   return `(?:${[...names, "[a-z][a-z-]*"].join("|")})`;
 }
 
-/** Every flag spelling the command accepts, `--help` and `--dry-run` included. */
 export function commandFlags(tool: string): readonly string[] {
   return [...surfaceFor(tool).flags.keys()];
 }
 
-/** The flag that sets `field` on the command: `--option` for `options`, `--ops-json` for `ops`. */
 export function fieldFlag(tool: string, field: string): string {
   for (const [flag, entry] of surfaceFor(tool).flags) {
     if (entry.field === field) return flag;
@@ -321,7 +216,6 @@ export function fieldFlag(tool: string, field: string): string {
   return `--${flagName(field)}`;
 }
 
-/** The command's flags with their value placeholders and what each sends, for help and docs. */
 export function commandFlagTable(tool: string): readonly CommandFlagRow[] {
   return [...surfaceFor(tool).flags].map(([flag, entry]) => ({
     flag: entry.value === undefined ? flag : `${flag} ${entry.value}`,
@@ -409,13 +303,11 @@ function kindOf(field: string, node: JsonSchemaNode): Kind {
   }
 }
 
-/** `node` without null: its one member that is not null, or undefined when more than one is. */
 function withoutNull(node: JsonSchemaNode): JsonSchemaNode | undefined {
   const members = (node.anyOf ?? [node]).filter((member) => member.type !== "null");
   return members.length === 1 ? members[0] : undefined;
 }
 
-/** What a value of `node` is, in the words the help uses: `text`, `integer`, `a|b`, … */
 function typeName(node: JsonSchemaNode): string {
   if (node.anyOf !== undefined) return node.anyOf.map(typeName).join(" or ");
   if (node.enum !== undefined) return node.enum.map(String).join("|");
@@ -443,12 +335,6 @@ function pluralTypeName(node: JsonSchemaNode): string {
   return typeName(node);
 }
 
-/**
- * The keys of an object `node`, or of each item of an array `node` of objects: a heading, then one
- * line per key, `<key> (<required; ><type>): <description>`, with the keys of a key that is itself
- * an object or a list of objects under it, indented. Empty for any other node. `indent` leads the
- * heading; each key is two spaces further in.
- */
 function shapeLines(node: JsonSchemaNode, indent: string): string[] {
   const item = node.type === "array" ? node.items : undefined;
   const properties = (item ?? node).properties;
@@ -480,12 +366,9 @@ function placeholder(info: FieldInfo): string {
   return "<text>";
 }
 
-/** `--dry-run`'s help for a command whose spec gives no `dryRunHelp` of its own. */
 export const DRY_RUN_HELP =
   "Checks the arguments as the call would, then prints them as JSON and sends nothing.";
 
-/** The command's flags, each with its help text. `spec.dryRunHelp` is the spec's own sentence for
- *  `--dry-run`, for a command whose dry run asks Dispatch something past the argument check. */
 function flagTable(
   spec: DispatchToolSpec,
   fields: ReadonlyMap<string, FieldInfo>
@@ -558,7 +441,7 @@ function flagTable(
         add(prefixed.flag, {
           field,
           action: "append",
-          value: "<name>",
+          value: prefixed.value,
           text: prefixed.text,
           prefix: { text: prefixed.prefix, names: prefixed.names },
         });
@@ -577,18 +460,11 @@ function flagTable(
   return flags;
 }
 
-/** Why `dispatch issue-update` takes no blocked-by flag, and the commands that replaced it. */
 const BLOCKED_BY_RETIRED = `is no flag of dispatch issue-update any more: it replaced the issue's whole list of blocked-by links, and a link left out of the list was dropped. dispatch ${commandName("dispatch_issue_blocker_add")} --issue <KEY> --blocked-by <KEY> adds a link and dispatch ${commandName("dispatch_issue_blocker_remove")} --issue <KEY> --blocked-by <KEY> removes one, and each keeps every other link`;
 
 const INCLUDE_PARENT_RETIRED =
   "is no flag of dispatch issue-update any more: Dispatch ignores include_parent in status-change requests. Reopening an issue moves its closed ancestors in listed projects to in_progress, so send the status change without it";
 
-/**
- * Flags a command took in an earlier release and takes no more, each with why and what replaced
- * it, so a caller who learned the old flag is refused with the command to run instead of a bare
- * `unknown flag`. `takesValue` says whether the flag read the next word, which the refusal then
- * does not read as an argument of its own. Each spelling the field's flags had is here.
- */
 const RETIRED_FLAGS: readonly {
   readonly tool: string;
   readonly flag: string;
@@ -621,7 +497,6 @@ const RETIRED_FLAGS: readonly {
   },
 ];
 
-/** Parses `dispatch` argv (without the program name) into the arguments the tool takes. */
 export function parseCommand(
   argv: readonly string[],
   io: { readText(path: string): string }
@@ -646,17 +521,12 @@ export function parseCommand(
   const args: Record<string, unknown> = {};
   const setBy = new Map<string, string>();
   const problems: string[] = [];
-  // The flags refused for a bare `-`, each named once however often it is given.
   const bareDashes = new Set<string>();
   let help = false;
   let dryRun = false;
-  // The first stdin reader as the refusal names it (e.g. `--run-file -`).
   let stdinReader: string | undefined;
-  // The field and the bytes of the first file or stdin a flag read whose bytes are not UTF-8.
   let unstorable: { readonly field: string; readonly bytes: Uint8Array } | undefined;
 
-  // A second read of stdin from a pipe gets nothing, since the first took all of it, so the
-  // second flag is refused and not read.
   const takesStdin = (reader: string): boolean => {
     if (stdinReader !== undefined) {
       problems.push(`${stdinReader} and ${reader} both read stdin; only one flag can`);
@@ -665,8 +535,6 @@ export function parseCommand(
     stdinReader = reader;
     return true;
   };
-  // A path an upload opens (`dispatch artifact`'s file, or an `--image` picture) reads stdin when
-  // it names stdin, whichever flag gave it; `-` there names the local file `-`.
   const uploadReadsStdin = (reader: string, path: string): void => {
     if (path !== STDIN && STDIN_PATHS.has(path)) takesStdin(reader);
   };
@@ -676,8 +544,6 @@ export function parseCommand(
       return io.readText(path);
     } catch (error) {
       if (error instanceof NotUtf8Error) {
-        // The field is claimed, as a field read whole is, so a field given twice is still refused
-        // for that, with exit 2, before this refusal.
         claim(field, flag, false);
         unstorable ??= { field, bytes: error.bytes };
         return undefined;
@@ -688,8 +554,6 @@ export function parseCommand(
       return undefined;
     }
   };
-  // An append flag adds to whatever list another append flag of its field began, so `--mention`
-  // and `--mention-role` build one list in argv order; every other second setter is refused.
   const claim = (field: string, flag: string, repeatable: boolean): boolean => {
     const earlier = setBy.get(field);
     const earlierAppends = earlier !== undefined && surface.flags.get(earlier)?.action === "append";
@@ -722,15 +586,11 @@ export function parseCommand(
   for (let index = 0; index < rest.length; index++) {
     const token = rest[index] as string;
     if (!token.startsWith("--")) {
-      // `dispatch read ACME-12` names an issue as plainly as `--issue ACME-12` does, so a bare
-      // key is that command's --issue when it is the first argument. Later, a key-shaped word is
-      // more likely a flag's unquoted value spilling over (`--body hi SHA-256`), so it is refused.
       if (ISSUE_KEY.test(token) && surface.flags.has("--issue")) {
         if (index === 0) {
           // biome-ignore lint/complexity/useLiteralKeys: claude-envoy's tsconfig refuses dot access on an index signature.
           if (claim("issue", `the issue key ${token}`, false)) args["issue"] = token;
         } else {
-          // Advising `--issue` when a flag already set it would only lead to a second refusal.
           const earlier = setBy.get("issue");
           // biome-ignore lint/complexity/useLiteralKeys: claude-envoy's tsconfig refuses dot access on an index signature.
           const current = quoteWord(String(args["issue"]));
@@ -778,8 +638,6 @@ export function parseCommand(
     let value = inline;
     if (value === undefined) {
       const next = rest[index + 1];
-      // A value that starts with `--` is written `--flag=--value`, so a typo'd next flag reads
-      // as this flag's missing value rather than as its text.
       if (next === undefined || next.startsWith("--")) {
         problems.push(`${flag} needs a value`);
         continue;
@@ -790,14 +648,10 @@ export function parseCommand(
     const isLocalFile = tool === LOCAL_FILE_FIELD.tool && field === LOCAL_FILE_FIELD.field;
     switch (action) {
       case "set": {
-        // Claimed whatever the value, so a repeat is named even after a value that did not parse.
         const claimed = claim(field, flag, false);
         const parsed = info.kind === "number" ? number(flag, value) : value;
         if (claimed && parsed !== undefined) args[field] = parsed;
         if (claimed && isLocalFile) uploadReadsStdin(`${flag} ${value}`, value);
-        // A bare `-` meant as stdin would go out as the one character, so it is refused, naming
-        // the `-file` twin that reads stdin. It is still claimed and stored above, so a later
-        // bare issue key reads `--issue is already -`.
         if (info.kind === "string" && value === STDIN && !isLocalFile && !bareDashes.has(flag)) {
           bareDashes.add(flag);
           problems.push(
@@ -825,9 +679,6 @@ export function parseCommand(
         if (!claim(field, flag, true)) break;
         if (field === LOCAL_PICTURES_FIELD) uploadReadsStdin(`${flag} ${value}`, value);
         const { prefix } = entry;
-        // The prefix alone names nobody: `--mention-role ''` would send `role:`. A value that
-        // carries the prefix itself would send it twice (`role:role:x`), which the schema refuses
-        // without naming this flag, so it is refused here, naming both spellings that work.
         if (prefix !== undefined && value.trim() === "") {
           problems.push(`${flag} needs ${prefix.names}, not an empty value`);
           break;
@@ -851,18 +702,6 @@ export function parseCommand(
     }
   }
 
-  // A value that names what a call is about or narrows what a read answers, empty, names nothing:
-  // sent, an empty issue key reaches a route that is no route (`PATCH /api/v1/issues/`), which a
-  // rolling release also answers, and an empty search project or `--at` widens the read with no
-  // line. So it is refused here, naming the flag that gave it: an empty variable in a job's step
-  // is how one is written. Each item of a list is read as a single value is (`dispatch priorities
-  // --project`). Blank is Go's white space, since Dispatch trims a value by `strings.TrimSpace`
-  // (`goBlankPattern`, `@legion/contracts/go-blank`). A value of only dots and slashes names
-  // nothing either, of a flag whose value goes into a URL path in some command: there it names no
-  // step (`dispatch read --issue ..` asked `GET /api/v1/`), and no key or reference is made of dots
-  // and slashes where a command sends the value in its body or its query, or matches it against an
-  // issue's documents. So its refusal has one reason, true in each use, and names no place the
-  // value would go.
   for (const { field, noun, tools, path } of IDENTIFIER_FIELDS) {
     const given = args[field];
     if (tools !== undefined && !tools.includes(tool)) continue;
@@ -884,7 +723,6 @@ export function parseCommand(
   }
   if (help) return { kind: "help", tool };
   if (problems.length > 0) {
-    // When every problem is a bare `-`, the refusal is about values and lists no flags.
     return problems.length === bareDashes.size
       ? { kind: "refused", tool, problems, aboutAFlag: false }
       : { kind: "refused", tool, problems };
@@ -916,19 +754,8 @@ function appendedItem(
   return parsed === undefined ? undefined : { value: parsed };
 }
 
-/** A Dispatch issue key, `PROJECT-N`. */
 const ISSUE_KEY = /^[A-Z][A-Z0-9]*-\d+$/;
 
-/**
- * The fields that name what a call is about, or narrow what a read answers, each a key, an id, a
- * reference, a commit or a filter that is never empty or only white space, with the noun its
- * refusal names: every command's field of the name, or the listed commands' alone where another
- * command gives the empty value a meaning (`dispatch issue-update --parent ""` clears the
- * parent). `path` marks a field whose value goes into a URL path in some command: a value of
- * only dots and slashes (`pathNamesNothingPattern`) is refused in each command that takes the
- * field, since it names nothing wherever the command sends it. A value the call puts in a URL path
- * is refused there too, for every caller (`DispatchEmptyPathError`).
- */
 const IDENTIFIER_FIELDS: readonly {
   readonly field: string;
   readonly noun: string;
@@ -947,12 +774,10 @@ const IDENTIFIER_FIELDS: readonly {
   { field: "parent", noun: "parent", tools: ["dispatch_issues", "dispatch_issue"] },
 ];
 
-/** A shell word: bare when it needs no quoting, otherwise POSIX single-quoted. */
 function quoteWord(value: string): string {
   return BARE_WORD.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-/** `--flag value`, or `--flag=value` when the value itself starts with `--`. */
 function flagWithValue(flag: string, value: string): string[] {
   return value.startsWith("--") ? [`${flag}=${quoteWord(value)}`] : [flag, quoteWord(value)];
 }
@@ -981,7 +806,6 @@ function fieldWords(command: string, field: string, info: FieldInfo, value: unkn
   if (Array.isArray(value) && (kind === "options" || typeof kind === "object")) {
     if (kind === "options") {
       const texts = value.map(optionText);
-      // A label holding the separator cannot be written as `--option`, whose value splits at it.
       if (texts.includes(undefined)) return flagWithValue(`--${name}-json`, JSON.stringify(value));
       return texts.flatMap((text) => flagWithValue(`--${singular(name)}`, text ?? ""));
     }
@@ -991,7 +815,6 @@ function fieldWords(command: string, field: string, info: FieldInfo, value: unkn
   return flagWithValue(`--${name}`, scalarText(value));
 }
 
-/** An option as `--option` writes it, or undefined when its label holds the separator. */
 function optionText(option: unknown): string | undefined {
   if (typeof option !== "object" || option === null || !("label" in option)) {
     return scalarText(option);
@@ -1003,7 +826,6 @@ function optionText(option: unknown): string | undefined {
     : label;
 }
 
-/** The command line that sends `args`: `dispatch <command> <flags>`, POSIX single-quoted. */
 export function commandLine(tool: string, args: Record<string, unknown>): string {
   const surface = surfaceFor(tool);
   const words = ["dispatch", surface.command];
@@ -1019,7 +841,6 @@ export function commandLine(tool: string, args: Record<string, unknown>): string
   return words.join(" ");
 }
 
-/** One command's help: its description, each flag, and an example. */
 export function commandHelp(tool: string): string {
   const surface = surfaceFor(tool);
   return [
@@ -1039,9 +860,6 @@ export function commandHelp(tool: string): string {
   ].join("\n");
 }
 
-/** Every command, each spec's and then each of `COMMANDS_OUTSIDE_THE_SPECS`, with the first
- *  sentence of what it does, and the commands of `hostless`, the tools that also run where no host
- *  is found (`hostlessTools` of the command table, which this module cannot import). */
 export function commandsHelp(hostless: readonly string[]): string {
   const names = hostless.map(commandName).sort();
   const listed =

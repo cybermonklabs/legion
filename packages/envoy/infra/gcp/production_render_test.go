@@ -565,7 +565,11 @@ func prodRenderConstruct(t *testing.T, engine *prodRenderEngine, shape prodRende
 	require.NoError(t, err, "serve the fake engine")
 	host, err := comProvider.NewHostClient(engineAddr)
 	require.NoError(t, err, "dial the fake engine")
-	defer host.Close()
+	defer func() {
+		if err := host.Close(); err != nil {
+			t.Errorf("close the fake engine's client: %v", err)
+		}
+	}()
 	monitor := &prodRenderMonitor{ResourceMonitorServer: fake.NewResourceMonitorServer(engine.mocks), mocks: engine.mocks}
 	monitorAddr, _, err := fake.StartMonitorServer(ctx, monitor)
 	require.NoError(t, err, "serve the monitor")

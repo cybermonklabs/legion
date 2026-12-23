@@ -1,24 +1,4 @@
 #!/usr/bin/env bash
-# Stage 1 of the prepush strace control: feasibility only, and it counts nothing
-# (scripts/e2e/docs/prepush-strace-experiment.md). It builds the corrected recorder from the
-# checkout's recipe and the base recorder from that recipe with the correction taken out
-# (ps_setup in lib/prepush-strace/common.sh), and the native helpers, then runs, in this order:
-# the mechanics-only arm, the supervisor, outer tracer and disposable helper against the helper
-# alone with no legion kit; the rig's unit test, its smoke and both compatibility checks on the
-# corrected recorder; the kill-only, no-fault baseline on the base recorder; one base fault arm;
-# one corrected fault arm. Then the stop gate: a missing facility, a missing witness, a failure the
-# helper made, or arms that do not fail as the task requires ends the run non-zero with each
-# condition named. A failed gate means no Stage 2 and a changed method, never a rerun.
-#
-# Run it on a native Linux host (ptrace and seccomp user notification; a gVisor issue pod has
-# neither) with go, git, jj, gcc and the recipe's tools, from a checkout of the branch:
-#   bash scripts/e2e/prepush-strace-experiment.sh
-# or on a GitHub-hosted runner, where only a dispatch at the branch runs it:
-#   gh workflow run e2e.yaml --ref <branch> -f script=prepush-strace-experiment
-# PREPUSH_STRACE_EVIDENCE_DIR (default a fresh directory under TMPDIR, kept and printed) keeps the
-# transcript, every command, each native go test -json stream and exit, both install-identity.json
-# files and binaries' SHA-256, each launch's outer trace, supervisor and launcher logs, the inner
-# recorder's diagnostics and the helper's wait status, and stage1-result.json.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd -P)
@@ -36,8 +16,6 @@ transcript_to "$evidence/transcript.log"
 # shellcheck source-path=SCRIPTDIR source=lib/prepush-strace/common.sh
 . "$ps_lib/common.sh"
 ps_kind=experiment
-# Each go test's bound: the rig's own five-minute push bound for each of the case's two pushes,
-# and the two kits' legion builds and the package's compile, with room.
 ps_timeout=20m
 ps_outcome=''
 trap 'ps_cleanup "$?"' EXIT
@@ -52,8 +30,6 @@ ps_freeze
 ps_begin mechanics
 run=$evidence/runs/mechanics
 mkdir -p "$run" "$ps_work/mechanics/stepless/bin" "$ps_work/mechanics/push"
-# The helper tells the stepless push by a PATH entry ending in /stepless/bin, and publishes its
-# child's pid beside PREPUSH_HARNESS_CHECK_LOG; this arm gives it both and nothing of a kit.
 mechanics=(env -i "PATH=$ps_work/mechanics/stepless/bin:/usr/bin:/bin"
   "PREPUSH_HARNESS_CHECK_LOG=$ps_work/mechanics/push/update-lines"
   "$evidence/arms/mechanics/launcher" -f -qq -v -e trace=execve -e signal=none -s 65535

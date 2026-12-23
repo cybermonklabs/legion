@@ -302,17 +302,6 @@
       "jj": true
     },
     {
-      "script": "roles.sh",
-      "go_version_file": "packages/daemon/go.mod",
-      "apt": [],
-      "bun": true,
-      "evidence_variable": "ROLES_EVIDENCE_DIR",
-      "timeout_minutes": 25,
-      "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, bun (after bun install), awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/roles.sh; CI's pgvector service is the server it needs, its role creates Dispatch's database there, it builds and starts Dispatch and the daemon itself, and it reaches no outside service; a run takes two to five minutes",
-      "jj": true,
-      "omp": false
-    },
-    {
       "script": "merge-wait-readable.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -686,6 +675,17 @@
       "jj": true
     },
     {
+      "script": "proven-sessions.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "PROVEN_SESSIONS_EVIDENCE_DIR",
+      "timeout_minutes": 35,
+      "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/proven-sessions.sh; CI's pgvector service is the server it needs, its role creates Dispatch's database there, it builds and starts Dispatch and the daemon itself twice, the control with the project's proven sessions off and then the proof with them on, and it reaches no outside service; a run takes four to ten minutes",
+      "jj": true
+    },
+    {
       "script": "plan-roles.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -1017,7 +1017,7 @@
       "omp": false,
       "evidence_variable": "CLAUDE_PLUGIN_LAYOUT_KIND_EVIDENCE_DIR",
       "timeout_minutes": 150,
-      "why_hosted": "An amd64 Linux runner with docker, go, git, bun, openssl, jq, kubectl, curl, zstd, GNU tar, sha256sum, sha512sum and timeout runs a private kind cluster with pinned Agent Sandbox and gVisor, a static driver and listener, private Postgres, and lib/kind-broker.sh's fake secrets broker, which bun bundles and the cluster serves over https under a CA the run makes. No Oh My Pi, jj, apt package or secret is needed on the host. The script inspects the exact pinned older image before boot, resolves and loads this checkout's head-built image, and proves five real Claude launches with one shared fixture-tested evidence reader, including configured-role steps on both layouts. It saves every launch verdict before failing; a launch-only control fails all three older-image launches while both current-image launches pass. The driver is bounded at 90 minutes; the whole script has a 140-minute guard, leaving 10 of the job's 150 minutes for workflow setup and upload.",
+      "why_hosted": "An amd64 Linux runner with docker, go, git, bun, openssl, jq, kubectl, curl, zstd, GNU tar, sha256sum, sha512sum and timeout runs a private kind cluster with pinned Agent Sandbox and gVisor, a static driver and listener, private Postgres, and lib/kind-broker.sh's fake secrets broker, which bun bundles and the cluster serves over https under a CA the run makes. No Oh My Pi, jj, apt package or secret is needed on the host. The script inspects the exact pinned older image before boot, resolves and loads this checkout's head-built image, and proves three real Claude launches with one shared fixture-tested evidence reader: issue A's implementer in a new pod of the pinned older image, the same pod resumed after the daemon reboots configured with the head image, and issue C's implementer in a new pod of the head-built image. It saves every launch verdict before failing; a launch-only control completes both older-image marker turns and then fails their Legion load, Stop and activity evidence, while the head-image launch passes. The driver is bounded at 90 minutes; the whole script has a 140-minute guard, leaving 10 of the job's 150 minutes for workflow setup and upload.",
       "jj": false,
       "dispatch_only": true,
       "head_worker_image": true
@@ -1082,8 +1082,24 @@
       "needs": "a devbox, from the operator's own session, or a Legion issue pod: tmux, docker (or, with none, legion-testpg, psql and the nats-server packages/envoy pins, which it builds), Claude Code on PATH (or, with none, npm and the /opt/legion/claude-code pin it installs), Oh My Pi on a model route (LEGION_E2E_MODEL_ROUTE, with a gateway or a key file; in a pod key-file, the gateway's key file and LEGION_E2E_MODEL_BASE_URL the in-cluster model gateway), agent-secrets, and the smoke repository, written as the proof human: the operator's own session's gh, or, in a Legion issue pod, LEGION_E2E_PROOF_HUMAN_SECRET, a broker proxy profile of the proof human's App that the driver's gh alone runs through; with LEGION_E2E_REVIEW_APP_KEY_COMMAND the roles take the key route, two Apps, and without it, as in a pod, the proxy route, both roles the implement App through the secrets broker's airlock proxy (GITHUB_WRITE and GITHUB_READ narrowed to the smoke repository); in a Legion role's process the run first drops the role's own session store, agent directory, App tokens, Envoy and Dispatch from its environment"
     },
     {
+      "script": "single-node-acceptance.sh",
+      "needs": "a devbox, from the operator's own session, whose gh is the proof human: docker with compose and room to build the Envoy image of the checkout it runs, tmux, mise with the Oh My Pi .omp-pin names, bun and this repository's node_modules, jq, curl, python3, git, jj, agent-secrets with the implement App's and the review App's broker github-app secrets (SINGLE_NODE_REVIEW_APP_ID and SINGLE_NODE_REVIEW_APP_SECRET), a model route (LEGION_E2E_MODEL_ROUTE, with a gateway or a key file), the real test repository it writes branches and pull requests on (SINGLE_NODE_REPOSITORY), and a Legion checkout or a prebuilt kit to run (--source, --kit)"
+    },
+    {
+      "script": "prod-run.sh",
+      "needs": "an off-box build kit of a main commit (LIVE_RIG_PREBUILT, its legion, dispatch, driver and envoy-listener), a loopback PostgreSQL (LEGION_TEST_PG_DSN), the pinned Oh My Pi (LEGION_OMP_PATH), an installed nats-server (LEGION_E2E_NATS_BIN) and an authenticated model route (LEGION_E2E_MODEL_BASE_URL, LEGION_E2E_MODEL and its key command or file)"
+    },
+    {
+      "script": "staging-reader-bundle.sh",
+      "needs": "a pristine checkout of the reviewed source commit with git and bun, the exact bun revision, the trusted bundle's SHA-256 and a new output path; it runs outside the reader Job, never on a hosted runner"
+    },
+    {
       "script": "multi-task-release.sh",
       "needs": "a devbox, from the operator's own session, or a Legion issue pod: a clean git checkout of the release under test (MULTI_TASK_RELEASE_TREE, this checkout when unset), bun, which installs node_modules in that checkout and this one, tmux, docker (or, with none, legion-testpg, psql and the nats-server packages/envoy pins, which it builds), the Oh My Pi that checkout's .omp-pin names (or LEGION_OMP_PATH), every pane on a model route (LEGION_E2E_MODEL_ROUTE, with a gateway or a key file and LEGION_E2E_MODEL_BASE_URL; LEGION_E2E_MODEL where the endpoint's Claude ids are not Anthropic's), agent-secrets, and the smoke repository, written by its role Apps and as the proof human as claude-backend-tmux.sh writes it; real agents walk four issues to done there, merging into its main, for an hour or more"
+    },
+    {
+      "script": "workflow-production.sh",
+      "needs": "a devbox, from the operator's own session, or a Legion issue pod, with what multi-task-release.sh needs (a clean git checkout of the release under test, here WORKFLOW_PRODUCTION_RELEASE_TREE; bun, tmux, docker or legion-testpg, the release's Oh My Pi on a model route, agent-secrets, and the smoke repository, written by its role Apps and as the proof human), and this checkout's git holding the commits of the existing cases it seeds. Real agents run each operation to Dispatch's repository_unreadable merge-verification wait and no issue closes. Run --controls in a build Job with an isolated loopback LEGION_TEST_PG_DSN, a clean installed release checkout, Go, Bun, Git, Jujutsu, jq, tar, awk, Python, psql and libpq. It checks structured receipts from the release's composed-workflows controls."
     },
     {
       "script": "claude-bridge-stop.sh",
@@ -1178,6 +1194,10 @@
       "needs": "a full checkout containing the production dashboard commit (LIVE_STOP_OLD_WEB_COMMIT) and comparison bases, a loopback PostgreSQL with pgvector (LEGION_TEST_PG_DSN), the pinned Oh My Pi and Chromium. Default checks use a local stand-in model. Explicit claude-* checks also require the pinned real Claude Code through bunx, a real model gateway and mounted key file, and private tmux 3.5a for interactive cases. Compatibility checks require pre-change commit 5b588242a2ecb93bbdec78643e035dfe5dfa0dc0. The launcher selects the newest stable remote claude-envoy-vX.Y.Z tag during setup and uses its published sjawhar-claude-envoy-X.Y.Z.tgz package without an install or rebuild. It records the tag, source commit, download URL and archive SHA-256, and requires the package manifest name and version to match. The tmux proof runs three positive note cases and three separate note-only mutation controls, with five-minute delivery captures."
     },
     {
+      "script": "envoy-role-epoch-two-builds.sh",
+      "needs": "commits of this repository's own history: the base commit it builds the base listener from, taken with `git archive` from `--base-commit`, and f3f6e061, which the run looks for in that base to tell which of two kinds of base it was given; a CI checkout is shallow and carries none but its own head. It runs once with each kind of base: the merge base of the branch with main, which its caller resolves and whose build keeps the holder epoch the head bound to a claim, and legion-envoy-v35.111.0, whose build drops it. It is the live proof that the holder epoch of a role claim never goes down or repeats, through two real `envoy-listener` builds, the base commit's and this checkout's, on one natsd it builds (internal/testnats/cmd/natsd), as a rolling release runs them, ending with a restore of the role bucket and this checkout's `envoy-listener raise-holder-epochs`. The property is covered in CI by internal/store's TestARoleClaimsEpochSurvivesThePreviousBuildsWrites, which writes the previous build's records in-process; the script is run as a Job of the builds namespace from a full clone with go, git, tar, curl and jq, and needs no Postgres, no Docker and no secret"
+    },
+    {
       "script": "dispatch-session-settings.sh",
       "needs": "a model provider key of its own for each of its two models, ANTHROPIC_API_KEY and OPENAI_API_KEY, which this repository holds as no secret and will not: no API key goes into cybermonklabs/legion, and a smoke test which calls a model runs in the deployment repository on workload identity federation"
     },
@@ -1255,7 +1275,7 @@
     },
     {
       "script": "plan-task-size.sh",
-      "needs": "the caller's own builds of Dispatch at 6cece6d2631c, the version-16 release before (LEGION_E2E_SIZE_V16_BINARY), of the ordinary Dispatch and of the overlay-built candidate writer, whose embedded manifest alone is raised to size's creatable_since (LEGION_E2E_SIZE_READER_BINARY and LEGION_E2E_SIZE_WRITER_BINARY), a disposable loopback PostgreSQL with pgvector and permission to create and drop databases (LEGION_TEST_PG_DSN), a writable TMPDIR, go, awk, python3 and libpq. The wrapper uses a native nats-server from LEGION_E2E_NATS_BIN or builds its pinned version. The daemon's boot also needs git and jj 0.38 or later. scripts/e2e/docs/plan-task-size.md gives the build commands"
+      "needs": "the caller's own builds of Dispatch at 6cece6d2631c, the version-16 release before (LEGION_E2E_SIZE_V16_BINARY), and of Dispatch built from this checkout with overlays selecting schemas 18 and 19 (LEGION_E2E_SIZE_READER_BINARY and LEGION_E2E_SIZE_WRITER_BINARY), a disposable loopback PostgreSQL with pgvector and permission to create and drop databases (LEGION_TEST_PG_DSN), a writable TMPDIR, go, awk, python3 and libpq. The wrapper uses a native nats-server from LEGION_E2E_NATS_BIN or builds its pinned version. The daemon's boot also needs git and jj 0.38 or later. scripts/e2e/docs/plan-task-size.md gives the build commands"
     },
     {
       "script": "role-profile-tmux.sh",

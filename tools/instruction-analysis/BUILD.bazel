@@ -3,10 +3,11 @@ load("//bazel/sh:defs.bzl", "deadline_test")
 
 deadline_test(
     name = "unittest_test",
+    size = "small",
     src = "//bazel/sh:python-unittest.sh",
     args = [
         "tools/instruction-analysis",
-        "instruction_analysis_test",
+        "claims_test",
         "before_window_test",
         "sources_test",
         "models_test",
@@ -15,6 +16,8 @@ deadline_test(
         "kinds_test",
         "classify_test",
         "report_test",
+        "live_test",
+        "page_data_test",
     ],
     data = glob(
         ["**"],

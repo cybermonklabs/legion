@@ -227,7 +227,7 @@ type DesignGateDocument struct {
 }
 
 // RoleHolder is one entry of an issue's role-holder publication, as Dispatch's route takes it: Role
-// is one of the six Legion roles or a role the deployment defines, and Session the session that
+// is one of the six Legion roles or a role the issue's plan defines, and Session the session that
 // holds it on the issue, Claim the claim it holds the role by and WorksStep whether that claim
 // works the role's step. The role is a string here rather than claim.Role, because this package
 // names Dispatch's wire shapes.
@@ -421,6 +421,7 @@ func CarriesLegionLabel(labels []string) bool {
 // this bool; Labels is the raw list itself, whose one reader is the copy of Dispatch's issues.
 type IssueSummary struct {
 	Key        string
+	CreatedAt  time.Time
 	Title      string
 	Status     string
 	Parent     *string
@@ -462,7 +463,7 @@ func (s IssueSummary) Issue() Issue {
 	if kind, id, ok := strings.Cut(s.ClaimedBy, ":"); ok {
 		claim = &Claim{Kind: kind, ID: id}
 	}
-	return Issue{Key: s.Key, Title: s.Title, Status: s.Status, Parent: s.Parent, Rank: s.Rank, Priority: s.Priority, Resolved: s.Resolved, Labels: s.Labels, HandedOver: s.HandedOver,
+	return Issue{Key: s.Key, CreatedAt: s.CreatedAt, Title: s.Title, Status: s.Status, Parent: s.Parent, Rank: s.Rank, Priority: s.Priority, Resolved: s.Resolved, Labels: s.Labels, HandedOver: s.HandedOver,
 		PrimaryArtifactID: s.PrimaryArtifactID, LastSeq: s.LastSeq, RankRevision: s.RankRevision, ResolvedRepo: s.ResolvedRepo, BlockedBy: s.BlockedBy, Claim: claim, ClaimUnread: s.ClaimUnread}
 }
 
@@ -472,6 +473,7 @@ func (s IssueSummary) Issue() Issue {
 type Issue struct {
 	Key               string
 	Project           string
+	CreatedAt         time.Time
 	Title             string
 	Status            string
 	Parent            *string
@@ -1389,6 +1391,10 @@ func Contended(err error) bool {
 // apicode.ParentContended). No mechanism shares a value between this module and Dispatch's, so
 // the two spellings change together.
 const ParentContended = "PARENT_CONTENDED"
+
+// IssueChecksNotPassing uses Dispatch's apicode.IssueChecksNotPassing spelling
+// (packages/envoy/internal/dispatch/api/apicode/codes.go). The two spellings change together.
+const IssueChecksNotPassing = "ISSUE_CHECKS_NOT_PASSING"
 
 // WriteIDTaken is Dispatch's 409 to a marked status write (HTTPClient.SetStatusMarked) whose UUID
 // an event already carries, on that issue or another: Dispatch stores a given UUID on at most one
