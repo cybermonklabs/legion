@@ -3,6 +3,7 @@ import Engine.Proofs.R9.WakeCurrentFrame
 import Engine.Proofs.R9.WakeLedgerFrame
 import Engine.Proofs.R9.HeldWorkingSlot
 import Engine.Proofs.Outbox.IssueBasis
+import Engine.Proofs.R9.WaitAnswerFrame
 
 namespace Engine.V7.Contracts.Proofs.R9
 
@@ -175,7 +176,8 @@ private theorem registrationRouting {e : RuleRunner.Event} {i : Nat}
 
 private def AcceptedSlotAt (s t : RuleRunner.State) (i : Nat) : Prop :=
   ∃ id ask, (world s).dispatch.personAsks id = some ask ∧ ask.key.issue = i ∧
-    (world t).daemon.personWaits i = some id ∧ (timed s).current ask.key ∧ (fleet s).hasAdmittedSlot ask.key
+    (world t).daemon.personWaits i = some id ∧ (timed s).current ask.key ∧ (fleet s).hasAdmittedSlot ask.key ∧
+    (world s).agents.personWaitIntents i = some id
 
 private theorem acceptedSlotAt {s t : RuleRunner.State} {p e i} (edge : RuleRunner.Step Original s p e t)
     (seen : timedEvent e = some (accepts i)) (limits : Limits) (configured : s.native.limits = some limits) :
@@ -183,8 +185,8 @@ private theorem acceptedSlotAt {s t : RuleRunner.State} {p e i} (edge : RuleRunn
   have fromGuard (guard : Original.permitsNativeFleet s (accepts i) t.fleet) : AcceptedSlotAt s t i := by
     unfold RuleRunner.Rules.permitsNativeFleet at guard
     rw [configured] at guard
-    obtain ⟨_, id, ask, _, known, which, accepted, current, held⟩ := guard
-    exact ⟨id, ask, known, which, accepted, current, held⟩
+    obtain ⟨_, id, ask, intent, known, which, accepted, current, held⟩ := guard
+    exact ⟨id, ask, known, which, accepted, current, held, intent⟩
   rcases registrationRouting seen with rfl | rfl
   · cases edge <;> exact fromGuard (by assumption)
   · cases edge
@@ -254,7 +256,7 @@ theorem registeredWaitHasAdmittedSlot (r : Runner Original) (boot : Boots r) (li
   have actual := r.nativeStepAt m (r.event m) rfl (by intro a bad; rw [bad] at seen; cases seen)
   have policy : r.policy m = Original := by simp [Runner.policy]
   rw [policy] at actual
-  obtain ⟨id, original, recorded, _, chosen, priorCurrent, held⟩ := acceptedSlotAt actual seen limits (configured m)
+  obtain ⟨id, original, recorded, _, chosen, priorCurrent, held, _⟩ := acceptedSlotAt actual seen limits (configured m)
   have same := Option.some.inj (chosen.symm.trans named)
   subst id
   have kept := (recordedWakeRowsPersist r m n (Nat.le_of_lt past)).1 ask original recorded
@@ -273,6 +275,114 @@ theorem registeredWaitHasAdmittedSlot (r : Runner Original) (boot : Boots r) (li
         (stays (m + j) (Nat.le_add_right ..) before) (prior before)
   rw [h]
   exact replay offset (by omega)
+
+private theorem fleetAcceptanceKeepsIntent {s t : Fleet.State} {p i}
+    (selected : Fleet.Step s p (.engine (.engine (.acceptPersonWait i))) t) :
+    t.engine.world.agents.personWaitIntents = s.engine.world.agents.personWaitIntents := by
+  cases selected
+  cases ‹V7.Step _ _ _ _›
+  cases ‹Move _ _ _ _›
+  rfl
+
+private theorem timedAcceptanceKeepsIntent {s t : TimedFleet.State} {p i}
+    (selected : TimedFleet.Step s p (accepts i) t) :
+    (NativeDuties.world t).agents.personWaitIntents = (NativeDuties.world s).agents.personWaitIntents :=
+  fleetAcceptanceKeepsIntent (TimedFleet.projectsFleet selected)
+
+private theorem acceptanceKeepsIntent {s t : RuleRunner.State} {p e i}
+    (selected : RuleRunner.Step Original s p e t) (seen : timedEvent e = some (accepts i)) :
+    (world t).agents.personWaitIntents = (world s).agents.personWaitIntents := by
+  rcases registrationRouting seen with rfl | rfl
+  · cases selected with
+    | fleet => exact timedAcceptanceKeepsIntent (Audit.originalStep (by assumption))
+    | admission =>
+      cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first
+        | exact timedAcceptanceKeepsIntent (by assumption)
+        | (cases ‹AdmissionControls.DispatchObservation _ _ _›)
+        | (expose_names; cases mutant)
+    | parent =>
+      rcases ParentCapacityControls.originalMoves (by assumption) with actual | ⟨_, observed⟩
+      · exact timedAcceptanceKeepsIntent actual
+      · cases observed
+  · cases selected
+    cases ‹GapControls.Step _ _ _ _ _›
+    exact timedAcceptanceKeepsIntent (by assumption)
+
+/-- A changed accepted pointer names the actual daemon acceptance. At
+that cut, its latest intent still matches; the answer bit need not be read. -/
+theorem newAcceptedWaitHasCurrentIntent (r : Runner Original) (boot : Boots r) {limits : Limits}
+    (configured : (r.state n).native.limits = some limits)
+    (key : EscalationKey) (id : Nat) (payload : PersonAsk)
+    (current : (timed (r.state (n + 1))).current key)
+    (fresh : (world (r.state n)).daemon.personWaits key.issue ≠ some id)
+    (registered : (world (r.state (n + 1))).daemon.personWaits key.issue = some id)
+    (stored : (world (r.state (n + 1))).dispatch.personAsks id = some payload) (belongs : payload.key = key) :
+    CurrentWait (r.state (n + 1)) key id := by
+  cases sender : r.senderEvent n with
+  | some action =>
+    rw [((r.senderMoveAt n action).mp sender).2.1] at registered
+    exact (fresh registered).elim
+  | none =>
+    have valid := r.valid n
+    rw [sender] at valid
+    have step : RuleRunner.Step Original (r.state n) (r.owner n) (r.event n) (r.state (n + 1)) := by
+      simpa only [Runner.policy, ite_self] using (valid.1 : RuleRunner.Step (r.policy n) _ _ _ _)
+    have selected := (nativeOrigin step key.issue id registered).resolve_left fresh
+    obtain ⟨actual, _, _, _, after, _, _, intent⟩ := acceptedSlotAt step selected limits configured
+    have exactId := Option.some.inj (registered.symm.trans after)
+    subst actual
+    have same := congrFun (acceptanceKeepsIntent step selected) key.issue
+    exact ⟨payload, stored, belongs, committedAskIsAuthored r boot (n + 1) id payload stored,
+      registered, same.trans intent, current⟩
+
+#print axioms newAcceptedWaitHasCurrentIntent
+
+/-- An established accepted pointer has its already committed payload.
+The payload cannot first appear after the pointer was written. -/
+theorem acceptedWaitHasCommittedPayload (r : Runner Original) (boot : Boots r) {limits : Limits}
+    (configured : ∀ j, (r.state j).native.limits = some limits) (n issue id : Nat)
+    (accepted : (world (r.state n)).daemon.personWaits issue = some id) :
+    ∃ payload, (world (r.state n)).dispatch.personAsks id = some payload := by
+  obtain ⟨author, earlier, seen, written⟩ := acceptedWaitHasWriter r boot n issue id accepted
+  change timedEvent (r.event author) = some (accepts issue) at seen
+  have actual := r.nativeStepAt author _ rfl (by intro a bad; rw [bad] at seen; cases seen)
+  have pinned : r.policy author = Original := by simp [Runner.policy]
+  rw [pinned] at actual
+  obtain ⟨oldId, payload, committed, _, after, _, _, _⟩ := acceptedSlotAt actual seen limits (configured author)
+  have sameId := Option.some.inj (written.symm.trans after)
+  subst oldId
+  exact ⟨payload, (recordedWakeRowsPersist r author n (Nat.le_of_lt earlier)).1 id payload committed⟩
+
+#print axioms acceptedWaitHasCommittedPayload
+
+/-- At the first cut of a new open wait the actual acceptance has just
+recorded the intent. A historical, already-answered registration cannot
+be mistaken for this new wait. -/
+theorem firstOpenWaitHasCurrentIntent (r : Runner Original) (boot : Boots r) {limits : Limits}
+    (configured : ∀ j, (r.state j).native.limits = some limits) (n : Nat) (key : EscalationKey)
+    (current : (timed (r.state (n + 1))).current key)
+    (noWait : ¬ (world (r.state n)).openPersonWait key)
+    (waiting : (world (r.state (n + 1))).openPersonWait key) :
+    ∃ ask, CurrentWait (r.state (n + 1)) key ask ∧ (world (r.state (n + 1))).dispatch.personAnswers ask = none := by
+  obtain ⟨id, payload, registered, stored, belongs, unanswered⟩ := waiting
+  have fresh : (world (r.state n)).daemon.personWaits key.issue ≠ some id := by
+    intro incumbent
+    obtain ⟨original, oldPayload⟩ :=
+      acceptedWaitHasCommittedPayload r boot configured n key.issue id incumbent
+    have newPayload := (recordedWakeRowsPersist r n (n + 1) (Nat.le_succ _)).1 id original oldPayload
+    have agrees := Option.some.inj (stored.symm.trans newPayload)
+    subst original
+    have notAnswered : (world (r.state n)).dispatch.personAnswers id = none := by
+      cases shown : (world (r.state n)).dispatch.personAnswers id with
+      | none => rfl
+      | some mark =>
+        cases mark
+        cases unanswered.symm.trans (configuredAnswerPersists r n id limits configured shown (n + 1) (Nat.le_succ _))
+    exact noWait ⟨id, payload, incumbent, oldPayload, belongs, notAnswered⟩
+  exact ⟨id, newAcceptedWaitHasCurrentIntent r boot (configured n) key id payload current fresh registered stored belongs,
+    unanswered⟩
+
+#print axioms firstOpenWaitHasCurrentIntent
 
 #print axioms registeredWaitHasAdmittedSlot
 #print axioms acceptedWaitHasWriter
