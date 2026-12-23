@@ -1,9 +1,8 @@
 // Package agenttoken admits a Dispatch agent token: it asks Dispatch who the token is at that
 // moment, and answers the caller (the id of the token, the person it acts for and the projects it
 // sees now) or why the token is refused. It is this module's one admission of an agent token, made
-// a unit of its own so that another perimeter may reuse it as it is. The edge listener's request
-// gate and socket recheck, the shared listener's hold of an edge-forwarded session and the NATS
-// auth service's admission of an edge session's connection each call Admit.
+// a unit of its own so that another perimeter may reuse it as it is. The edge listener's
+// request gate (apiAuth) and its relay sockets' recheck call Admit.
 //
 // # Nothing is kept
 //
@@ -67,10 +66,9 @@ import (
 )
 
 // AnswerLife is how long a holder may act on one answer, from the moment its ask began
-// (Caller.AskedAt): the edge's request gate and socket recheck, the shared listener's hold and its
-// relay, and the NATS auth service each act on an answer only while LiveAt holds, and the auth
-// service ends an edge session's user by AnswerEnds at the latest. Past it the holder asks again;
-// a caller that Dispatch has since refused is then refused.
+// (Caller.AskedAt): the edge's request gate, its relay sockets and its session relay act on an
+// answer only while LiveAt holds. Past it the holder asks again; a caller that Dispatch has
+// since refused is then refused.
 const AnswerLife = 40 * time.Second
 
 // AnswerEnds is the moment an answer whose ask began at askedAt stops being one a holder may act
@@ -105,9 +103,8 @@ const (
 )
 
 // scopeRead is the scope whoami names for a read-only token, the value of model.ScopeRead
-// (internal/dispatch/model). It is not imported from there: the broker links this package, and
-// internal/dispatch/model would add modules to the broker binary that its module list does not
-// name (cmd/cipher, TestTheBrokerBinaryLinksItsListedModules).
+// (internal/dispatch/model). It is not imported from there, so this package does not depend on
+// Dispatch's model package.
 const scopeRead = "read"
 
 // ErrNotAgentToken is a bearer that is not a Dispatch agent token's shape, `dsp_` and 43 base64url
@@ -169,8 +166,8 @@ type Admission struct {
 
 // idleConnsToDispatch is how many idle connections the Admission's own client keeps to Dispatch,
 // where http.DefaultTransport keeps two to a host: every ask of a listener's gate, its sockets'
-// rechecks and the auth service's connects goes to that one host, and past two at once each would
-// otherwise dial, and shake hands, anew.
+// rechecks goes to that one host, and past two at once each would otherwise dial and
+// shake hands anew.
 const idleConnsToDispatch = 64
 
 // New is an Admission of the Dispatch at o.DispatchURL. It sends on a copy of o.HTTPClient that

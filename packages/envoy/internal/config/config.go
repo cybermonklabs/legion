@@ -163,6 +163,22 @@ func Load(defaultPort int) (Service, error) {
 			dispatch.Hostname() == "" || dispatch.User != nil || dispatch.ForceQuery || dispatch.RawQuery != "" || dispatch.Fragment != "" {
 			return Service{}, fmt.Errorf("%s must be an HTTP or HTTPS base URL without credentials, query, or fragment", EdgeDispatchURLEnvVar)
 		}
+		if dispatch.Scheme == "http" {
+			host := dispatch.Hostname()
+			switch {
+			case host == "localhost", net.ParseIP(host).IsLoopback():
+			case HostName(dispatch.Host) == "localhost":
+				// Go's HTTP transport bypasses proxies for the exact name localhost.
+				port := dispatch.Port()
+				dispatch.Host = "localhost"
+				if port != "" {
+					dispatch.Host = net.JoinHostPort(dispatch.Host, port)
+				}
+				edgeURL = dispatch.String()
+			default:
+				return Service{}, fmt.Errorf("%s must use HTTPS unless the host is localhost or a loopback IP address", EdgeDispatchURLEnvVar)
+			}
+		}
 	}
 	return Service{
 		AllowedHosts:      allowedHosts,

@@ -97,7 +97,7 @@ func TestTheEdgeRefusesToStartWithoutTheStream(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-listener")
 	uri := testnats.URL(t)
-	const dispatchURL = "http://dispatch.example"
+	const dispatchURL = "https://dispatch.example"
 	refused := startEdgeListenerProcess(t, binary, uri, "edge-no-stream", dispatchURL)
 	refused.WaitExit(t, "its start")
 	output := refused.Output.String()
@@ -132,7 +132,7 @@ func TestAnEdgeListenersClientRunsTheConsumerNamingMode(t *testing.T) {
 			t.Setenv("ENVOY_MACHINE_ID", "edge-naming-mode")
 			t.Setenv("NATS_URLS", testnats.URL(t))
 			t.Setenv(consumernames.ModeEnvVar, string(mode))
-			t.Setenv(config.EdgeDispatchURLEnvVar, "http://dispatch.example")
+			t.Setenv(config.EdgeDispatchURLEnvVar, "https://dispatch.example")
 			for _, name := range []string{bus.ReplicasEnvVar, bus.StreamMaxBytesEnvVar, bus.ListenerRoleEnvVar} {
 				fixtureenv.Unset(t, name)
 			}

@@ -150,10 +150,15 @@ func (d *listenerDeps) bindEdgeRegistration(ctx context.Context, r *http.Request
 		checkEdgePrincipal = func() error {
 			principal, state, err := recordedPrincipal(ctx, d.clk(), d.known, id)
 			if err != nil {
-				return err
+				return fmt.Errorf("%w: %w", session.ErrPrincipalUnrecorded, err)
 			}
-			if state == principalRecorded && principal != edgeTokenPrincipalPrefix+caller.TokenID {
-				return session.ErrEdgeNotBound
+			switch state {
+			case principalUnavailable, principalUnrecorded:
+				return session.ErrPrincipalUnrecorded
+			case principalRecorded:
+				if principal != edgeTokenPrincipalPrefix+caller.TokenID {
+					return session.ErrEdgeNotBound
+				}
 			}
 			return nil
 		}
@@ -164,6 +169,10 @@ func (d *listenerDeps) bindEdgeRegistration(ctx context.Context, r *http.Request
 		return 0, firstRegistrationInFlight(), nil
 	case errors.Is(err, session.ErrEdgeNotBound):
 		return 0, wrongEdgeBinding(), nil
+	case errors.Is(err, session.ErrPrincipalUnrecorded):
+		refusal := refuseEdge(http.StatusServiceUnavailable, "session_principal_unanswered", "the listener could not confirm the session's last registered principal")
+		refusal.retryAfter = 1
+		return 0, refusal, nil
 	case err != nil:
 		return 0, nil, err
 	}

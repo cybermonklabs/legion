@@ -68,6 +68,36 @@ func TestEdgeAdmitsOnlyTokensOfItsProjects(t *testing.T) {
 	}
 }
 
+func TestEdgeFirstRegistrationRequiresAnAnsweredKnownPrincipal(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []string{"store unavailable", "unrecorded principal", "no prior registration"} {
+		t.Run(scenario, func(t *testing.T) {
+			rig := newEdgeRigServing(t, []string{"PRIV"})
+			const id = "ses_check_known_principal"
+			switch scenario {
+			case "store unavailable":
+				rig.deps.known = nil
+			case "unrecorded principal":
+				if err := rig.deps.known.RecordWithin(t.Context(), session.KnownSession{SessionID: id}, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			result := rig.subscribe(t, rig.personToken(id, "PRIV"), id)
+			if scenario == "no prior registration" {
+				requireStatus(t, result, http.StatusOK, "an authoritative absence allows first registration")
+				return
+			}
+			requireEdgeRefusal(t, result, http.StatusServiceUnavailable, "session_principal_unanswered", scenario)
+			if result.Header().Get("Retry-After") != "1" {
+				t.Fatalf("%s: Retry-After = %q, want 1", scenario, result.Header().Get("Retry-After"))
+			}
+			if _, found, err := rig.deps.sessions.StoredByWriter(t.Context(), id); err != nil || found {
+				t.Fatalf("%s: session record found=%t err=%v; no reservation may be written", scenario, found, err)
+			}
+		})
+	}
+}
+
 func TestEdgeModeRefusesABrokerToken(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)
@@ -438,7 +468,7 @@ func TestEdgeSessionEntryRecordsTheRegisteringTokensProjects(t *testing.T) {
 // The binary's startup fence runs before it connects to NATS.
 func TestEdgeRefusesToStartBesideSharedCredentials(t *testing.T) {
 	t.Parallel()
-	const dispatchURL = "http://dispatch.example"
+	const dispatchURL = "https://dispatch.example"
 	for _, input := range []string{
 		"ENVOY_API_TOKEN=shared",
 		"ENVOY_OIDC_ISSUER=https://issuer.example",
@@ -600,7 +630,9 @@ func TestAnEdgeHoldsThePlanItMakesAgainAfterAConflict(t *testing.T) {
 		t.Fatalf("UNKNOWN: the bucket holds %s's row %v, without the other listener's topics", sessionID, stored.Topics)
 	}
 
-	answer := rig.subscribe(t, token, sessionID, privIssues)
+	// A new delivery epoch forces the full path whose retry this test exercises.
+	answer := rig.call(t, http.MethodPost, token, "/v1/interests/subscribe",
+		consumerRegistration(sessionID, "epoch-after-conflict", privIssues))
 	requireStatus(t, answer, http.StatusOK, "the registration after the other listener's write")
 	row := bucketInterestRow(t, rig.harness.client, sessionID)
 	if slices.Contains(row.Topics, slack) || slices.Contains(row.Topics, infra) || !slices.Contains(row.Topics, privIssues) {

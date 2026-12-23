@@ -355,7 +355,8 @@ An isolated test can set `GITHUB_API_URL` and `CODE_SURVIVAL_GIT_BASE` to its ow
 
 ## The edge listener
 
-Set `ENVOY_EDGE_DISPATCH_URL` to Dispatch's base URL to run the listener in edge mode.
+Set `ENVOY_EDGE_DISPATCH_URL` to Dispatch's HTTPS base URL to run the listener in edge mode.
+Plain HTTP is allowed only on loopback.
 Without it the listener runs in shared mode. The obsolete `ENVOY_EDGE_PROJECTS` setting
 refuses startup. Edge mode also refuses shared bearer, identity, broker-token and webhook settings.
 
@@ -368,9 +369,13 @@ The listener holds no Dispatch credential of its own.
 A first registration binds its session ID to the token before writing interests or creating a
 relay. A competing first registration must wait for that decision. While the binding
 exists, a different credential cannot register or delete the session, claim a role for it,
-or remove its interests or claims, including through a shared listener. An agent token can
-only act for its own session IDs. One person can have at most 16 live edge sessions across
-their tokens.
+or remove its interests or claims, including through a shared listener of this release or later;
+a listener of an earlier release does not check the binding. An agent token can only act for its
+own session IDs. One person can have at most 16 live edge sessions across their tokens.
+
+Before a first registration writes its binding, the listener checks the session's previous
+registration. If the store is unavailable or an existing record has no recorded identity, the
+listener writes no binding and answers `503 session_principal_unanswered` with `Retry-After: 1`.
 
 The edge trusts the forwarded caller address only from Google's load balancer or a peer in
 `ENVOY_TRUSTED_PROXY_RANGES`, using the second-to-last entry of the one `X-Forwarded-For` line.
@@ -508,6 +513,13 @@ Every other listener answers the path `404`, an upgrade included, so no shared l
   compare the deployed edge grant with `natsgrant.Edge` and check every session-held subscribe
   grant on the same NATS account, including host credentials. Do not enable the route while
   any of those grants can read the edge subject.
+  Before edge delivery turns on, and while it stays on, every process that writes the session
+  bucket on the edge's NATS account runs this release or a later one: the shared listeners,
+  Dispatch's listener and any host listener. An earlier build does not check the binding. Its
+  registration writes over a bound record and keeps `edge_token` as an unknown key, so the edge
+  still reads the session as bound while that build relays it on `notifications.envoy.deliver.<session>`.
+  Its delete removes the binding. Disable the edge route before any of those processes rolls back
+  past this release.
 
 ## Local end-to-end
 

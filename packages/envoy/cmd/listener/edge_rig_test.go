@@ -97,6 +97,9 @@ func newEdgeRigServingOn(t *testing.T, projects []string, rig *relayRig, configu
 	edge := &edgeRig{relayRig: rig, projects: projects, agents: agents,
 		tokens: make(map[string]string), answers: make(map[string]edgeTokenAnswer)}
 	if len(projects) > 0 {
+		if rig.deps.known == nil {
+			rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
+		}
 		// Every edge listener runs with its grant (main.go): it keeps no role message for a next
 		// holder, so a publish to a role no session holds is the 404, and its relays take over no
 		// frame (takeOverFrame). The rig's role lane, rig.harness.config, stays the shared

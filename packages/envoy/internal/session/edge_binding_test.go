@@ -208,6 +208,47 @@ func TestAnUnboundWriterCannotReplaceAnEdgeBinding(t *testing.T) {
 	}
 }
 
+func TestAnEdgeWriteConfirmsAMissingDirectReadWithTheLeader(t *testing.T) {
+	client := setupNATS(t)
+	r := openBindingRegistry(t, client)
+	const sessionID = "ses_edge_direct_miss"
+	binding := NewEdgeBinding("tok-owner", "person", 1_000)
+	entry := SessionEntry{
+		SessionID: sessionID, MachineID: "edge-first", UpdatedAt: time.Now().UnixMilli(),
+		Delivery: DeliveryConsumer, Projects: []string{"PROJ"}, Edge: binding,
+	}
+	value, err := encodeSessionEntry(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	useKV(t, r, &directMissWithLeaderWrite{KeyValue: r.watcher.KV().Legacy(), key: sessionID, value: value})
+	entry.MachineID = "edge-second"
+	revision, _, err := r.PutWithin(t.Context(), sessionID, entry, nil)
+	if err != nil || revision == 0 {
+		t.Fatalf("register the matching token after a direct miss: revision %d, error %v", revision, err)
+	}
+	got, stored := newestRecord(t, client, sessionID)
+	if stored != revision || got.MachineID != "edge-second" || !got.BoundTo(binding.Token()) {
+		t.Fatalf("leader record has revision %d, machine %q, binding %v; want the matching token's write", stored, got.MachineID, got.Edge)
+	}
+}
+
+type directMissWithLeaderWrite struct {
+	nats.KeyValue
+	key   string
+	value []byte
+}
+
+func (kv *directMissWithLeaderWrite) Get(key string) (nats.KeyValueEntry, error) {
+	if key != kv.key {
+		return kv.KeyValue.Get(key)
+	}
+	if _, err := kv.KeyValue.Put(key, kv.value); err != nil {
+		return nil, err
+	}
+	return nil, nats.ErrKeyNotFound
+}
+
 func TestFirstSharedAndEdgeRegistrationsFenceOnTheSameRevision(t *testing.T) {
 	client := setupNATS(t)
 	shared := openBindingRegistry(t, client)
@@ -366,6 +407,19 @@ func TestTheReaperDoesNotTreatRegistrationPlaceholdersAsHeartbeats(t *testing.T)
 		t.Fatal(err)
 	}
 	now.advance(3 * time.Second)
+	recorded := make(map[string]Registration)
+	r.CopyRegistrations(recorded)
+	if _, ok := recorded[settled]; len(recorded) != 1 || !ok {
+		t.Errorf("census copy = %v, want only the settled session", recorded)
+	}
+	if _, ok := r.CachedRegistration(settled); !ok {
+		t.Error("census did not find the settled session")
+	}
+	for _, id := range []string{shared, edge} {
+		if _, ok := r.CachedRegistration(id); ok {
+			t.Errorf("census treated placeholder %s as a registration", id)
+		}
+	}
 	if got := r.goneCandidates(now.Now()); len(got) != 1 || got[0].sessionID != settled {
 		t.Errorf("gone candidates = %+v, want only the settled session", got)
 	}

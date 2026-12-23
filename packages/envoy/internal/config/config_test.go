@@ -378,6 +378,40 @@ func TestHostName(t *testing.T) {
 	}
 }
 
+func TestEdgeDispatchURLRequiresHTTPSOffLoopback(t *testing.T) {
+	fixtureenv.Unset(t, EdgeProjectsEnvVar)
+	for _, tc := range []struct {
+		name string
+		url  string
+		want string
+	}{
+		{name: "HTTPS", url: "https://dispatch.example/base", want: "https://dispatch.example/base"},
+		{name: "localhost", url: "http://localhost:9020", want: "http://localhost:9020"},
+		{name: "normalized localhost", url: " HTTP://LocalHost.:9020/base ", want: "http://localhost:9020/base"},
+		{name: "IPv4 loopback", url: "http://127.0.0.2:9020", want: "http://127.0.0.2:9020"},
+		{name: "IPv6 loopback", url: "http://[::1]:9020", want: "http://[::1]:9020"},
+		{name: "remote name", url: "http://dispatch.example"},
+		{name: "private IPv4", url: "http://10.0.0.1:9020"},
+		{name: "unspecified IPv4", url: "http://0.0.0.0:9020"},
+		{name: "non-loopback IPv6", url: "http://[fd00::1]:9020"},
+		{name: "localhost lookalike", url: "http://localhost.example"},
+		{name: "loopback lookalike", url: "http://127.0.0.1.example"},
+		{name: "rooted numeric name", url: "http://127.0.0.1."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(EdgeDispatchURLEnvVar, tc.url)
+			cfg, err := loadWith(t, nil)
+			if tc.want == "" {
+				if err == nil || !strings.Contains(err.Error(), EdgeDispatchURLEnvVar) {
+					t.Errorf("edge URL %q: %v, want refusal naming %s", tc.url, err, EdgeDispatchURLEnvVar)
+				}
+			} else if err != nil || cfg.EdgeDispatchURL != tc.want {
+				t.Errorf("edge URL %q: got %q, %v, want %q", tc.url, cfg.EdgeDispatchURL, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestEdgeDispatchURLRejectsCredentialsAndNonHTTPURLs(t *testing.T) {
 	fixtureenv.Unset(t, EdgeProjectsEnvVar)
 	for _, invalid := range []string{"dispatch.example", "file:///tmp", "https://user@dispatch.example", "https://dispatch.example?other=", "https://dispatch.example#other"} {

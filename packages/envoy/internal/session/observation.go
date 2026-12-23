@@ -37,8 +37,8 @@ func (s *KnownSessions) Observe(ctx context.Context, bound time.Duration) (kvwat
 	return s.watch().Observe(ctx, bound)
 }
 
-// CopyRegistrations includes every decoded cached registration, even an unresponsive one's:
-// admission age is measured against the census's observed clock, not this process's wall clock.
+// CopyRegistrations includes every completed cached registration, even an unresponsive one's.
+// Admission age is measured against the census's observed clock, not this process's wall clock.
 func (r *SessionRegistry) CopyRegistrations(into map[string]Registration) {
 	clear(into)
 	if r == nil {
@@ -47,11 +47,14 @@ func (r *SessionRegistry) CopyRegistrations(into map[string]Registration) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	for id, row := range r.cache.All() {
+		if row.entry.registrationPlaceholder() {
+			continue
+		}
 		into[id] = registrationOf(row.entry)
 	}
 }
 
-// CachedRegistration reads sessionID's current decoded cache row, including one past its live
+// CachedRegistration reads a completed cached registration, including one past its live
 // deadline, as CopyRegistrations does.
 func (r *SessionRegistry) CachedRegistration(sessionID string) (Registration, bool) {
 	if r == nil {
@@ -60,7 +63,7 @@ func (r *SessionRegistry) CachedRegistration(sessionID string) (Registration, bo
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	row, ok := r.cache.Get(sessionID)
-	if !ok {
+	if !ok || row.entry.registrationPlaceholder() {
 		return Registration{}, false
 	}
 	return registrationOf(row.entry), true

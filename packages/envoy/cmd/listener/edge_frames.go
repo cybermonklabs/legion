@@ -16,21 +16,21 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// withheldProjectNotHeld is the reason envoy_edge_github_withheld_total counts a frame under that
+// withheldProjectNotHeld is the reason the edge logs a withheld frame under when it
 // is of no project the session's token lists.
 const withheldProjectNotHeld = "project_not_held"
 
-// withheldAmbiguousKey is the reason envoy_edge_github_withheld_total counts a frame under that
+// withheldAmbiguousKey is the reason the edge logs a withheld frame under when it
 // names a field the edge judges by under more than one top-level key, or under a key that differs
 // from the field's name only in case (errAmbiguousFrameKey).
 const withheldAmbiguousKey = "ambiguous_key"
 
-// withheldPrototypeKey is the reason envoy_edge_github_withheld_total counts a frame under that
+// withheldPrototypeKey is the reason the edge logs a withheld frame under when it
 // holds a top-level "__proto__" key (errPrototypeFrameKey).
 const withheldPrototypeKey = "prototype_key"
 
-// withheldDispatchProjectUnread is the reason envoy_edge_github_withheld_total counts a Dispatch
-// frame under that the edge cannot place in a project: no payload, or a payload the session's
+// withheldDispatchProjectUnread is the reason the edge logs a withheld Dispatch frame under when
+// it cannot place that frame in a project: no payload, or a payload the session's
 // plugin reads as no event (dispatchFrameEvent, contracts.DispatchPayloadIsEvent), an event that
 // names no project and no issue and is no person's message in the session's own conversation
 // (dispatchDirectMessage), or two projects that disagree (dispatchEventProject). The frame cannot
@@ -39,8 +39,8 @@ const withheldPrototypeKey = "prototype_key"
 const withheldDispatchProjectUnread = "dispatch_project_unread"
 
 // frameKeyWithheld is the verdict on a frame whose read of a field the edge judges by answered err
-// (exactFrameField): withheld, counted under withheldPrototypeKey for a "__proto__" key and under
-// withheldAmbiguousKey for a key readers disagree on, so the log and the count say why.
+// (exactFrameField): withheld, logged under withheldPrototypeKey for a "__proto__" key and under
+// withheldAmbiguousKey for a key readers disagree on.
 func frameKeyWithheld(err error) frameVerdict {
 	if errors.Is(err, errPrototypeFrameKey) {
 		return frameDrops(withheldPrototypeKey)

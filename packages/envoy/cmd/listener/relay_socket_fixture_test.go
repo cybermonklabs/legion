@@ -158,6 +158,7 @@ func newRelaySocketRig(t *testing.T, options ...relaySocketRigOption) *relaySock
 		t.Fatalf("the owner's edge grant: %v", err)
 	}
 	owner := newRelayRigUnownedAs(t, relayPauseFirst, relayPauseMax, grant)
+	owner.deps.known = openKnownSessionsOn(t, owner.harness.client.Conn, time.Now)
 	owner.deps.delivery.edge = grant
 	owner.relays.setOwned(true)
 
