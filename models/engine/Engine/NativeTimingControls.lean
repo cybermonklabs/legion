@@ -1,4 +1,6 @@
 import Engine.RuleRunner
+import Engine.SilentDeliveryControl
+import Engine.ReadyRecoveryControl
 
 namespace Engine.V7.RuleRunner.TimingControls
 
@@ -173,7 +175,8 @@ theorem readyBeforeDeadlineControl (merge : OpaqueMerge.State) :
   have failed := atSample.trans (congrArg (fun now => some (TimedFleet.StartResult.timedOut now)) due)
   exact ⟨begin, live, ready, _, bumped, _, ticket, sendEdge, .ingress _ _, .ingress _ _, due,
     fun _ => noTickWhileReady rfl rfl, connect, received, later,
-    quietFleetStep (.native timeout) rfl rfl trivial (Or.inl rfl) ⟨rfl, sent⟩ rfl
+    quietFleetStep (.native timeout) rfl rfl trivial (Or.inl rfl)
+      ⟨rfl, sent, State.noProtectedReady rfl⟩ rfl
       (.timeout _) (daemonKeepsModes timeout) (by
         have clock : bumped.fleet.starts 8 = some ticket := pending.1
         simp [NativeDuties.State.captureFleet, NativeDuties.State.captureFailedWorker,
@@ -207,8 +210,13 @@ theorem lateReadyIntake (merge : OpaqueMerge.State) :
       rintro ⟨t, _, exactPending, _, _, onTime, _⟩
       have same : ticket = t := Option.some.inj (pending.1.symm.trans exactPending.1)
       subst t
-      exact (Nat.not_lt_of_ge expired) onTime),
-    pending.2.1, tickStep _ rfl rfl ⟨trivial, trivial⟩ rfl⟩
+      exact (Nat.not_lt_of_ge expired) onTime) (by
+      rintro ⟨frame, deferred⟩
+      have live := deferred.2.2.2.2.1
+      have same : ticket = frame.ticket := Option.some.inj (pending.1.symm.trans live.1.1)
+      have timely := live.2.2.2.1
+      rw [deferred.2.2.2.1, ← same] at timely
+      exact (Nat.not_lt_of_ge expired) timely), pending.2.1, tickStep _ rfl rfl ⟨trivial, trivial⟩ rfl⟩
 
 /-- The fault allows the same keyed ready frame to finish an actual sent
 attempt while the held grant is unanswered. A bare connection cannot do so. -/
