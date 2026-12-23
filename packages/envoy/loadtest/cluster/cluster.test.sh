@@ -5008,14 +5008,17 @@ run_dir=$LOADTEST_CLUSTER_ROOT/$run
 [[ $run =~ ^lt-[0-9]{8}t[0-9]{6}-[0-9a-f]{4}$ ]] || fail "own7's run id is not one cluster.sh makes: $run"
 # Every object own7 sent, its lock among them, is named own7-..., and every Service selects this
 # run's pods alone: by its run label, or the hub by its own instance.
-names=$(yq -N '.metadata.name // ""' "$fake/named.yaml" | grep -v '^$' | sort -u)
+named_docs=$(PATH=$real_path python3 -c 'import sys,yaml,json
+for d in yaml.safe_load_all(open(sys.argv[1])):
+    if d: print(json.dumps(d))' "$fake/named.yaml") || fail "named.yaml does not parse as YAML"
+names=$(jq -r '.metadata.name // ""' <<<"$named_docs" | grep -v '^$' | sort -u)
 for want in own7-dispatch-loadtest-lock own7-dispatch own7-dispatch-pprof own7-listener own7-nats own7-nats-headless own7-nats-box own7-nats-config \
   own7-oidc-issuer own7-runner own7-storage own7-stub-identity own7-stub-chat own7-stub-broker own7-dispatch-credentials own7-listener-credentials \
   own7-stub-file-store-account own7-migrate-probe; do
   grep -qxF "$want" <<<"$names" || fail "own7 made no $want: $(tr '\n' ' ' <<<"$names")"
 done
 ! grep -v '^own7-' <<<"$names" || fail "own7 named objects without its prefix: $(grep -v '^own7-' <<<"$names" | tr '\n' ' ')"
-unselected=$(yq -N 'select(.kind == "Service") | .metadata.name + " " + ([.spec.selector // {} | to_entries[] | .key + "=" + .value] | join(","))' "$fake/named.yaml" |
+unselected=$(jq -r 'select(.kind == "Service") | .metadata.name + " " + ([.spec.selector // {} | to_entries[] | .key + "=" + .value] | join(","))' <<<"$named_docs" |
   grep -vE "dispatch-loadtest/run=$run(,|\$)|app.kubernetes.io/instance=own7-nats(,|\$)" || true)
 [ -z "$unselected" ] || fail "Services of own7 select pods other than its own: $unselected"
 # Every address of the namespace own7's pods dial is its own: the Services by name, and the file

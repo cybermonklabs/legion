@@ -151,7 +151,7 @@ func serveCatalog(t *testing.T, pages catalogPages) (string, *catalogRequests) {
 		_, _ = w.Write(bodies[i])
 	}))
 	t.Cleanup(srv.Close)
-	return srv.URL, seen
+	return srv.URL + "/v1", seen
 }
 
 // catalogTestFetchedAt is when the stored answer's catalog file says it was read.
@@ -245,7 +245,7 @@ func TestCatalogFetchWritesEverySKUOfEveryPage(t *testing.T) {
 			t.Errorf("SKU %d written as %s, want it as the Catalog wrote it", i+1, raw)
 		}
 	}
-	if f.Service != catalogCloudSQLService || f.API != api+"/v1/services/"+catalogCloudSQLService+"/skus" ||
+	if f.Service != catalogCloudSQLService || f.API != api+"/services/"+catalogCloudSQLService+"/skus" ||
 		f.FetchedAt.Before(before.Add(-time.Second)) || f.FetchedAt.After(after.Add(time.Second)) ||
 		!slices.Equal(f.Regions, []string{"us-west1", "us-central1"}) {
 		t.Errorf("service %q, api %q, fetched at %v, regions %q; want %s, the fake's list, between %v and %v, us-west1 and us-central1",
@@ -322,7 +322,7 @@ func TestCatalogFetchRefusalNamesTheCallAndTheAnswer(t *testing.T) {
 	if err == nil {
 		t.Fatal("a refused read answered no error")
 	}
-	for _, want := range []string{"GET " + api + "/v1/services/" + catalogCloudSQLService + "/skus", "401", "UNAUTHENTICATED"} {
+	for _, want := range []string{"GET " + api + "/services/" + catalogCloudSQLService + "/skus", "401", "UNAUTHENTICATED"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the refusal %q does not name %q", err, want)
 		}

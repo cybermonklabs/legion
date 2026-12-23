@@ -25,7 +25,7 @@ import (
 // service account, since the Catalog refuses the issue pod's federated workload identity token.
 
 const (
-	catalogBase = "https://cloudbilling.googleapis.com"
+	catalogBase = "https://cloudbilling.googleapis.com/v1"
 	// catalogCloudSQLService is Cloud SQL's service in the Catalog.
 	catalogCloudSQLService = "9662-B51E-5089"
 	// catalogPageSize is the most SKUs the list gives in one page.
@@ -86,9 +86,9 @@ func (m catalogMoney) amount() (float64, error) {
 	return float64(units) + float64(m.Nanos)/1e9, nil
 }
 
-// catalogSKUsURL is the list of Cloud SQL's SKUs under base.
+// catalogSKUsURL is the list of Cloud SQL's SKUs under base, the API's versioned base URL.
 func catalogSKUsURL(base string) string {
-	return strings.TrimSuffix(base, "/") + "/v1/services/" + catalogCloudSQLService + "/skus"
+	return strings.TrimSuffix(base, "/") + "/services/" + catalogCloudSQLService + "/skus"
 }
 
 // catalogFile is what catalog-fetch writes and shape-price prices from: the SKUs of Cloud SQL's
@@ -200,7 +200,7 @@ JSON fields: service, api (the list read), fetched_at (when the read began, UTC)
 (-regions) and skus (each SKU kept, as the Catalog wrote it).`)
 	out := fs.String("out", "", "where the file is written (required)")
 	regionList := fs.String("regions", catalogDefaultRegions, "the regions whose SKUs the file keeps, comma-separated")
-	api := fs.String("api", catalogBase, "the Cloud Billing Catalog API's base URL, for a test server")
+	api := fs.String("api", catalogBase, "the Cloud Billing Catalog API's versioned base URL, for a test server")
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
@@ -218,7 +218,7 @@ JSON fields: service, api (the list read), fetched_at (when the read began, UTC)
 	case len(regions) == 0:
 		return errors.New("-regions is required: the regions whose SKUs the file keeps")
 	case *api == "":
-		return errors.New("-api is required: the Cloud Billing Catalog API's base URL")
+		return errors.New("-api is required: the Cloud Billing Catalog API's versioned base URL")
 	}
 	ctx := context.Background()
 	tokens, err := tokenSource(ctx)

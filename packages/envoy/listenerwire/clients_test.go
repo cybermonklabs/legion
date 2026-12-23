@@ -52,7 +52,8 @@ func TestListenerClientsUseListenerwire(t *testing.T) {
 // /v1 path segment at the start of s, after a format verb that stands for the base ("%s/v1/..."),
 // or after a URL's scheme and host with no path between ("http://host:port/v1/..."), and the
 // "v1" segment a path join takes on its own. A /v1 after a path segment is another API's version
-// (Dispatch's /api/v1, the metadata server's /computeMetadata/v1), which the harness also calls.
+// (Dispatch's /api/v1, the metadata server's /computeMetadata/v1), which the harness also calls, and
+// so is a /v1 right after a Google API's host (Cloud SQL's Admin API, the Cloud Billing Catalog).
 func namesListenerRoute(s string) bool {
 	if s == "v1" || strings.HasPrefix(s, "v1/") {
 		return true
@@ -60,7 +61,7 @@ func namesListenerRoute(s string) bool {
 	for i := strings.Index(s, "/v1"); i >= 0; {
 		end := i + len("/v1")
 		if end == len(s) || strings.ContainsRune("/?#", rune(s[end])) {
-			if before := s[:i]; before == "" || formatVerbAtEnd.MatchString(before) || baseURLOnly.MatchString(before) {
+			if before := s[:i]; before == "" || formatVerbAtEnd.MatchString(before) || baseURLOnly.MatchString(before) && !googleAPIBase.MatchString(before) {
 				return true
 			}
 		}
@@ -76,6 +77,7 @@ func namesListenerRoute(s string) bool {
 var (
 	formatVerbAtEnd = regexp.MustCompile(`%[a-z]$`)
 	baseURLOnly     = regexp.MustCompile(`^[a-z][a-z0-9+.-]*://[^/]*$`)
+	googleAPIBase   = regexp.MustCompile(`^https://[a-z0-9-]+\.googleapis\.com$`)
 )
 
 func TestTheRouteGuardNamesEveryFormOfAListenerRoute(t *testing.T) {
@@ -93,6 +95,9 @@ func TestTheRouteGuardNamesEveryFormOfAListenerRoute(t *testing.T) {
 		"/api/v1/issues":                     false,
 		"GET %s/api/v1/projects answered %d": false,
 		"http://metadata.example/computeMetadata/v1/instance": false,
+		"https://sqladmin.googleapis.com/v1":                  false,
+		"https://cloudbilling.googleapis.com/v1/services":     false,
+		"https://listener.googleapis.com.example/v1/sessions": true,
 		"/v10/sessions": false,
 		"v12":           false,
 	} {
