@@ -51,13 +51,18 @@ type scannedRead struct {
 
 // layoutMentions is the mentions of the blocks read hold, resolved through r, each located by the
 // layout from the state it recorded where that block begins (pmdoc.Layout.MentionsIn), and false
-// where the layout records no such block: it is not the layout of this markdown, or it was
-// recorded with another document's blocks.
+// where the layout records no such block: it is not the layout of this markdown, it was recorded
+// with another document's blocks, or its records are not measured, which hold the states the scan
+// starts from. That last answer comes before anything is allocated, since every layout a render
+// or a splice makes is unmeasured and its caller scans the markdown instead.
 //
 // A scan the layout makes may read past the block it was asked for, where the state that block
 // leaves is not the one the layout recorded at the block after it, and what it read then stands
 // for the blocks after it too: the blocks it covered are not read again.
 func layoutMentions(r *refs.Reader, layout *pmdoc.Layout, markdown string, origins text.Origins, read []scannedBlock) ([]text.Located, bool) {
+	if !layout.BlocksMeasured() {
+		return nil, false
+	}
 	return r.CollectMentions(func(resolver mentions.Resolver) ([]text.Located, bool) {
 		return scanLayoutMentions(resolver, layout, markdown, origins, read)
 	})

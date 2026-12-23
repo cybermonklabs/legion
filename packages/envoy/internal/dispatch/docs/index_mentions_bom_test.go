@@ -24,6 +24,11 @@ func TestADerivedMentionScanKeepsLaterLeadingContentMarks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The layout scan starts each block from the state measured records hold
+	// (pmdoc.Layout.MentionsIn); a render measures none.
+	if err := layout.MeasureBlocks(markdown, func(index int) (*pmdoc.Node, error) { return tree.Children[index], nil }); err != nil {
+		t.Fatal(err)
+	}
 	blocks := offsetBlocks(offsets)
 	scan := make([]int, len(blocks))
 	for index := range scan {

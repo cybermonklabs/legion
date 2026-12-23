@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // Add the room-ahead row to the layout-source measurement when this file is linked.
@@ -254,6 +255,11 @@ func TestAnIndexResolvesAllScannedIssueKeysInOneRead(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				// The layout scan starts each block from the state measured records hold
+				// (pmdoc.Layout.MentionsIn); a render measures none.
+				if err := layout.MeasureBlocks(markdown, func(index int) (*pmdoc.Node, error) { return tree.Children[index], nil }); err != nil {
+					t.Fatal(err)
+				}
 				blocks := offsetBlocks(offsets)
 				scan := make([]int, len(blocks))
 				for at := range scan {
@@ -287,5 +293,35 @@ func TestAnIndexResolvesAllScannedIssueKeysInOneRead(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A layout whose records are not measured holds no state a block scan starts each block from
+// (pmdoc.Layout.MentionsIn), so its scan answers false before it allocates anything: the markdown
+// scan that follows it is the version's one scan of the blocks that write a reference.
+//
+//nolint:paralleltest // testing.AllocsPerRun panics during a parallel test.
+func TestAnUnmeasuredLayoutsMentionScanAllocatesNothing(t *testing.T) {
+	tree, err := pmdoc.Parse("CORE-1 opens the document.\n\nCORE-2 follows in another block.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pmdoc.EnsureBlockIDs(tree)
+	markdown, offsets, layout, err := pmdoc.RenderWithLayout(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if layout.BlocksMeasured() {
+		t.Fatal("the render measured its blocks: the test reads nothing of an unmeasured layout")
+	}
+	blocks := offsetBlocks(offsets)
+	read := scannedBlocks(markdown, blocks, []int{0, 1})
+	reader := refs.NewReader(context.Background(), nil, model.Actor{Kind: "user", ID: "alice"}, "artifact", "", text.Origins{})
+	var ok bool
+	allocations := testing.AllocsPerRun(10, func() {
+		_, ok = layoutMentions(reader, layout, markdown, text.Origins{}, read.blocks)
+	})
+	if ok || allocations != 0 {
+		t.Errorf("the scan of an unmeasured layout answers %t after %v allocations, want false after none", ok, allocations)
 	}
 }
