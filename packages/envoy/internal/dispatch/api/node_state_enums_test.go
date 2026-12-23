@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -81,7 +82,7 @@ func TestEveryNodeStateAndVisibilityEnumIsTheStoresValues(t *testing.T) {
 	}
 }
 
-// TestTheStructuralEdgeKindsNameEveryKindTheStoreAloneStates holds model.GraphEdgeKinds, the
+// TestTheStructuralEdgeKindsNameEveryKindTheStoreAloneStates holds blockwire.GraphEdgeKinds, the
 // structural edge kinds a reference read takes in `?kind=` and a typed block's `block[]`
 // attribute may never be named after, to the kinds graph_edges answers from the node and tuple
 // store alone, with no projection row behind them: each pointer the store's type rules hold
@@ -99,8 +100,8 @@ func TestTheStructuralEdgeKindsNameEveryKindTheStoreAloneStates(t *testing.T) {
 		if !slices.Contains(rendered, kind) {
 			t.Errorf("refs.TupleKinds %v leaves out %s, which graph_edges answers from the store alone", rendered, kind)
 		}
-		if !slices.Contains(model.GraphEdgeKinds, kind) {
-			t.Errorf("model.GraphEdgeKinds %v leaves out %s, a kind graph_edges answers", model.GraphEdgeKinds, kind)
+		if !slices.Contains(blockwire.GraphEdgeKinds, kind) {
+			t.Errorf("blockwire.GraphEdgeKinds %v leaves out %s, a kind graph_edges answers", blockwire.GraphEdgeKinds, kind)
 		}
 	}
 }
