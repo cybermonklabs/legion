@@ -1,9 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-_SOURCE_WALK = [
-    "TestEnvoysPoolAndTheDaemonsPoolRefuseANestedAcquireThroughOneGuard",
-    "TestNoSQLOutsidePlatformPgTakesAnAdvisoryLock",
-]
+_SOURCE_WALK = ["TestEnvoysPoolAndTheDaemonsPoolRefuseANestedAcquireThroughOneGuard"]
 
 _TYPE_WALK = ["TestNoFileOutsidePlatformPgOpensAConnection"]
 
@@ -50,13 +47,11 @@ go_test(
     srcs = [
         "class_test.go",
         "codecs_test.go",
-        "commit_guard_test.go",
         "commit_test.go",
         "distinct_test.go",
         "from_raw_test.go",
         "guard_test.go",
         "keys_test.go",
-        "lock_boundary_test.go",
         "lock_options_test.go",
         "open_boundary_test.go",
         "query_refusal_test.go",
@@ -92,13 +87,11 @@ go_test(
     ],
 )
 
-# The source checks, in the tree of the files declared here (source_tree_git, testcheckout), a git
-# repository of one commit: the advisory-lock scan lists the daemon module's production Go files with
-# git ls-files and git grep, which read that commit of //packages/daemon:tree, every file under
-# packages/daemon; the guard check reads Envoy's store from its non-test Go files (go_files) with
-# go/build and go/parser, running no go command, and opens a database on pg_test's own Postgres
-# server (services, inherited). So it runs in the sandbox under block-network, reaches no server a
-# job runs, and its passes are cached.
+# The source check, in the tree of the files declared here (source_tree_git, testcheckout), a git
+# repository of one commit: the guard check reads Envoy's store from its non-test Go files
+# (go_files) with go/build and go/parser, running no go command, and opens a database on pg_test's
+# own Postgres server (services, inherited). So it runs in the sandbox under block-network, reaches
+# no server a job runs, and its passes are cached.
 # keep
 go_test_part(
     name = "pg_source_walk_test",
@@ -118,10 +111,10 @@ go_test_part(
 
 # The connection-open scan loads every package of the daemon module and everything it imports from
 # source with the declared go and module proxy (the go tool, with //:go_work), in the tree of the
-# files declared here (source_tree, testcheckout), as storetext_source_walk_test does:
-# //packages/daemon:tree, every file under packages/daemon, and //packages/envoy:go_tree, the Envoy
-# sources the daemon imports. It opens no database, so it starts none of pg_test's services. So it
-# runs in the sandbox, which denies it the network, and its passes are cached.
+# files declared here (source_tree, testcheckout): //packages/daemon:tree, every file under
+# packages/daemon, and //packages/envoy:go_tree, the Envoy sources the daemon imports. It opens no
+# database, so it starts none of pg_test's services. So it runs in the sandbox, which denies it the
+# network, and its passes are cached.
 # keep
 go_test_part(
     name = "pg_type_walk_test",

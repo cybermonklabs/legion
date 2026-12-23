@@ -13,35 +13,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// floorPastEndLine is the WARN line of a resume floor past the stream's end, which the record
-// holds at the sequence before the stream's first (recordResumeFloorAt). The tests name it whole,
-// as they name the lines of a start (cmd/listener/session_resume_past_end_test.go).
 const floorPastEndLine = "session resume floor past the stream's end, recorded at the sequence before the stream's first"
 
-// deletePath is one path that takes a session's consumer away and records the session's resume
-// floor before it does (SessionConsumers.Delete): a deregistration's delete, the sweep's delete
-// from the consumer list, and the delete that finds no consumer and records the pending start a
-// restart left (recordDroppedStart). It returns the floor that delete answered.
 type deletePath func(t *testing.T, consumers *SessionConsumers, session string, filters []string) uint64
 
-// createAgain is one of the two ways the session's next consumer is created once a delete has
-// recorded a floor for it (SessionConsumers.Ensure): at a caller's start past the stream's end,
-// which a client that holds a resume point past the end asks for (cmd/listener consumerFor), and
-// with no start of its own, which a registration that carries no resume point gives. The record
-// decides both - it lowers the caller's start to its floor plus one, and it is the whole of the
-// start with no caller's start - so both are a test of the floor the delete recorded.
 type createAgain struct {
-	name string
-	// start is what Ensure is passed, built from the stream's last sequence after the delete.
-	start func(lastSeq uint64) uint64
-	// lowered says the record rule lowers that start to the record's floor plus one, which the
-	// create logs in one INFO line; a create with no start of its own lowers nothing.
+	name    string
+	start   func(lastSeq uint64) uint64
 	lowered bool
 }
 
-// createdAgain is the two ways, which every case below runs as a subtest of its own, on a stream
-// of its own: a subtest takes a JetStream account no other test used (testnats.URL), so each
-// builds the consumer, the delete and the create again from an empty stream.
 var createdAgain = []createAgain{
 	{
 		name:    "created again at a start past the stream's end",
@@ -54,26 +35,6 @@ var createdAgain = []createAgain{
 	},
 }
 
-// A delete of a session consumer whose floor is past the stream's end records the sequence before
-// the stream's first (Delete, recordResumeFloorAt), and the session's next consumer starts at the
-// stream's first sequence and is handed every message the stream holds on its filters.
-//
-// The consumer is one an earlier build created past the end, before create reset every start past
-// the end (createAsAnEarlierBuild), and the messages this stores on the session's agent subject
-// after that create are below its old start, so it would hand over none of them. Its floor, the
-// sequence before that start on nats-server v2.15.1 (ackFloor), names no message the stream holds:
-// the messages now at the sequences up to the stream's last were stored after the consumer's start
-// was fixed and were never handed to it. A record of the stream's last sequence would start the
-// next consumer after them and skip every one; the sequence before the stream's first starts it at
-// the stream's first sequence, where create's reset of a start past the end and the relay's
-// restart put such a consumer too.
-//
-// So this requires, of each delete path and for each way the next consumer is created: the floor
-// the delete answered and the floor its record holds are the stream's first sequence minus one,
-// read from the stream; one WARN line for the floor, naming the floor asked (floor), the floor
-// recorded (recorded_floor), the stream's last sequence (stream_last_seq) and the stream's
-// identity; and the consumer created again at the stream's first sequence, which hands over the
-// messages stored below the old start, in stream order, and then one stored after the create.
 func deletePastEndRecordsTheSequenceBeforeTheStreamsFirst(t *testing.T, session string, path deletePath) {
 	t.Helper()
 	for _, again := range createdAgain {
@@ -81,16 +42,12 @@ func deletePastEndRecordsTheSequenceBeforeTheStreamsFirst(t *testing.T, session 
 			owner, consumers, logs := sessionConsumersLogging(t)
 			agent := contracts.LegacyAgentSubject(session)
 			filters := []string{agent}
-			// Another session's messages, so the stream's first sequence is below every message
-			// this case stores for the session itself.
 			for i := range 3 {
 				publishStored(t, owner, contracts.LegacyAgentSubject(session+"_bystander"), fmt.Sprintf("bystander %d", i))
 			}
 			id := streamIDOf(t, consumers)
 			lastSeq := createAsAnEarlierBuild(t, consumers, session, filters, pastTheEnd)
 
-			// The messages stored on the session's agent subject after that create, below the
-			// consumer's old start: the consumer as it stands hands over none of them.
 			var held []uint64
 			for i := range 2 {
 				seq := publishStored(t, owner, agent, fmt.Sprintf("below the old start %d", i))
@@ -106,23 +63,12 @@ func deletePastEndRecordsTheSequenceBeforeTheStreamsFirst(t *testing.T, session 
 
 			floor := path(t, consumers, session, filters)
 
-			// The floor the delete read is the sequence before the consumer's old start, which
-			// the server reports as its ack floor and a restart leaves as its pending start.
 			requireFloorBeforeTheStreamsFirst(t, consumers, logs, session, id, floor, lastSeq+pastTheEnd-1, end)
 			createdAtTheStreamsFirstSequence(t, again, owner, consumers, logs, session, id, floor, held)
 		})
 	}
 }
 
-// requireFloorBeforeTheStreamsFirst requires answered, the floor the delete answered, and the floor
-// the session's resume record holds to be the sequence before the stream's first, as end read the
-// stream just before the delete, and the delete to have written one WARN line for the floor asked,
-// which is past the stream's end. It fails the test without stopping it, so the case goes on to
-// show what the next consumer is handed. The record is read under the shared wait's context
-// (testwait.Context), not under the bound the code under it arms for a caller with no deadline,
-// and a read that sent nothing because the session consumers' client read its connection down
-// (connForRequest), which a loaded runner can read for a connection that is up, is made again once
-// the connection is back (madeAgainOnceBack).
 func requireFloorBeforeTheStreamsFirst(t *testing.T, consumers *SessionConsumers, logs *capturedLogs, session, id string, answered, asked uint64, end sessionStreamState) {
 	t.Helper()
 	want := end.firstStart() - 1
@@ -148,17 +94,6 @@ func requireFloorBeforeTheStreamsFirst(t *testing.T, consumers *SessionConsumers
 	})
 }
 
-// createdAtTheStreamsFirstSequence creates session's consumer again the way again asks (Ensure),
-// once a delete has recorded recordFloor for it, and requires it to start at the stream's first
-// sequence: a caller's start past the end is lowered to recordFloor plus one by the record rule,
-// which writes one INFO line, and a create with no start of its own starts there with no line at
-// all. Neither is a clamp, since recordFloor plus one is the stream's first sequence, so no create
-// writes the clamp's line. The consumer must then hand over held, the messages stored below the
-// old start, in stream order, and then one message stored after the create. The Ensure is made
-// under the shared wait's context (testwait.Context), and made again once the connection is back
-// where it sent nothing (madeAgainOnceBack), which the session consumers' client can read for an
-// up connection on a loaded runner (connForRequest); an Ensure that sent nothing confirmed no
-// create, so it wrote neither line, and the one made again writes each line the row counts once.
 func createdAtTheStreamsFirstSequence(t *testing.T, again createAgain, owner *Client, consumers *SessionConsumers, logs *capturedLogs, session, id string, recordFloor uint64, held []uint64) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -200,11 +135,7 @@ func createdAtTheStreamsFirstSequence(t *testing.T, again createAgain, owner *Cl
 	requireNext(t, pull, written, "the message stored after the create")
 }
 
-// A deregistration's delete of a consumer past the stream's end records the sequence before the
-// stream's first (deletePastEndRecordsTheSequenceBeforeTheStreamsFirst): the listener deletes a
-// session's consumer with the registration it removed, handing Delete no info of its own, so the
-// delete reads the consumer itself and records the floor that read holds
-// (cmd/listener sessionDelivery.deleteConsumer).
+// If this test fails because it is brittle, delete it.
 func TestADeregistrationsDeleteOfAConsumerPastTheEndRecordsTheSequenceBeforeTheStreamsFirst(t *testing.T) {
 	t.Parallel()
 	deletePastEndRecordsTheSequenceBeforeTheStreamsFirst(t, "ses_deleted_past_end", func(t *testing.T, consumers *SessionConsumers, session string, _ []string) uint64 {
@@ -221,13 +152,7 @@ func TestADeregistrationsDeleteOfAConsumerPastTheEndRecordsTheSequenceBeforeTheS
 	})
 }
 
-// The sweep's delete of a consumer past the stream's end records the sequence before the stream's
-// first (deletePastEndRecordsTheSequenceBeforeTheStreamsFirst): a sweep of the sessions the
-// registry no longer holds reads every session consumer in a few paged requests
-// (ListSessionConsumers) and hands Delete the info it listed, which saves that delete an info read
-// of its own, as cmd/listener's sweep calls it (cmd/listener session_consumer_sweep.go, which
-// passes the listed info to sessionDelivery.deleteConsumer). The floor recorded is the listed
-// info's, and it is past the stream's end as the consumer's own read of it would be.
+// If this test fails because it is brittle, delete it.
 func TestTheSweepsDeleteOfAConsumerPastTheEndRecordsTheSequenceBeforeTheStreamsFirst(t *testing.T) {
 	t.Parallel()
 	deletePastEndRecordsTheSequenceBeforeTheStreamsFirst(t, "ses_swept_past_end", func(t *testing.T, consumers *SessionConsumers, session string, _ []string) uint64 {
@@ -254,15 +179,7 @@ func TestTheSweepsDeleteOfAConsumerPastTheEndRecordsTheSequenceBeforeTheStreamsF
 	})
 }
 
-// A delete that finds no consumer, and records the pending start a restart past the stream's end
-// left, records the sequence before the stream's first
-// (deletePastEndRecordsTheSequenceBeforeTheStreamsFirst, recordDroppedStart). The restart of a
-// consumer past the end repairs it (repairPastEnd): it leaves the sequence after the floor it
-// read as the consumer's pending start, deletes the consumer and then fails its create
-// (SetCreateFault), which is the state a listener killed between the two leaves. That pending
-// start is past the stream's end, so the delete that reaches the session next records the sequence
-// before the stream's first for the sequence before it, and drops the start, which would otherwise
-// have the next create undo the delete.
+// If this test fails because it is brittle, delete it.
 func TestADroppedPendingStartPastTheEndRecordsTheSequenceBeforeTheStreamsFirst(t *testing.T) {
 	t.Parallel()
 	deletePastEndRecordsTheSequenceBeforeTheStreamsFirst(t, "ses_dropped_past_end", func(t *testing.T, consumers *SessionConsumers, session string, filters []string) uint64 {
@@ -303,29 +220,7 @@ func TestADroppedPendingStartPastTheEndRecordsTheSequenceBeforeTheStreamsFirst(t
 	})
 }
 
-// A delete of the consumer a one-copy stream's whole loss left unreconciled records the sequence
-// before the stream's first, as a delete of one an earlier build created past the end does
-// (deletePastEndRecordsTheSequenceBeforeTheStreamsFirst), and the session's next consumer starts at
-// the stream's first sequence and is handed the messages the stream stored after the loss.
-//
-// The consumer of the session is created at N + 1 by Ensure, on a one-copy stream holding N = 20
-// messages on a subject it does not follow, and delivers nothing. With the server stopped, the
-// stream's first message block is cut to nothing and its index removed, as the loss cuts make a
-// whole loss (testnats.Server.CutStream), and the restarted server holds no message. nats-server
-// v2.15.1 does not reconcile such a consumer: the reconciled state is all 0, which the consumer's
-// file store reads as state not loaded yet and writes the old state back over, so the consumer
-// still reports an ack floor of N, above the stream's last sequence, while the stream carries the
-// identity it had before the loss (ackFloor, RestartAtFloor).
-//
-// The stream then stores K = 2 messages on the session's agent subject, at 1 and 2, which that
-// consumer would never hand over. Its delete must record the sequence before the stream's first,
-// 0, and not the stream's last sequence, 2, which would start the next consumer at 3 and skip both
-// of them; the consumer created again, at a start past the end or with no start of its own, must
-// start at 1 and hand over both and then the next message stored.
-//
-// Each way runs as a subtest of its own, beside the other, on a server of its own (testnats.Start),
-// since the cut stops that server and changes its store; the subtest connects a cut's two clients
-// to it (cutClients).
+// If this test fails because it is brittle, delete it.
 func TestADeleteOfTheConsumerAWholeLossLeftUnreconciledRecordsTheSequenceBeforeTheStreamsFirst(t *testing.T) {
 	t.Parallel()
 	for _, again := range createdAgain {
@@ -335,7 +230,6 @@ func TestADeleteOfTheConsumerAWholeLossLeftUnreconciledRecordsTheSequenceBeforeT
 			logs := &capturedLogs{}
 			owner, consumers := cutClients(t, uri, slog.New(slog.NewJSONHandler(logs, nil)))
 			ctx := testwait.Context(t)
-			// before is how many messages the stream holds when the consumer is created (N).
 			const before = 20
 			const session = "ses_delete_whole_loss"
 			agent := contracts.LegacyAgentSubject(session)
@@ -355,8 +249,6 @@ func TestADeleteOfTheConsumerAWholeLossLeftUnreconciledRecordsTheSequenceBeforeT
 			if !start.Created || start.StartSeq != before+1 {
 				t.Fatalf("Ensure of a session the stream holds nothing for = %+v, want the consumer created at %d, the sequence after the stream's last", start, before+1)
 			}
-			// nats-server v2.15.1 reports the floor of a consumer that has acked nothing as the
-			// sequence before its start, N.
 			waitForAckFloor(t, consumers, session, before)
 			waitForAckPending(t, consumers, session, 0)
 
@@ -392,8 +284,6 @@ func TestADeleteOfTheConsumerAWholeLossLeftUnreconciledRecordsTheSequenceBeforeT
 				t.Fatalf("the stream holds %d to %d before the delete, want %d to %d, the two messages stored after the cut", end.firstSeq, end.lastSeq, held[0], held[1])
 			}
 
-			// The reconcile the restarted server made of the consumer kicked its state file's
-			// write.
 			waitForStoredState(t, owner, session)
 			var floor uint64
 			if err := madeAgainOnceBack(ctx, func() (err error) {

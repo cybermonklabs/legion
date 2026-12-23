@@ -16,6 +16,13 @@
 # The branch is compared exactly because ci.yaml's conditions ignore case and would read
 # Force-March/x as the train.
 #
+# A run with more than one attempt counts only when every test job of its latest attempt
+# concluded success, because a later attempt runs ci-ok again over the jobs it did not re-run,
+# which keep their earlier results, and a cancel can leave one of them skipped: each test job's
+# `if:` holds only while its run is not cancelled. The latest attempt's list
+# (actions/runs/<id>/jobs?filter=latest) holds those jobs too. It is read after any re-run, of
+# every event, so it rests neither on an earlier attempt's conclusion nor on ci-ok's judge.
+#
 # Its tests are in release-tree-check.test.sh, which sets RELEASE_TREE_CHECK_GH to a stub.
 # With no explicit commit, run from a trusted repository checkout whose origin is GitHub:
 # an attestation cannot sign a different source commit than GITHUB_SHA.
@@ -33,6 +40,28 @@ else
   source "$script_dir/gh-read.sh"
   _gh() { gh_wait_reset gh "$@"; }
 fi
+
+# latest_attempt_miss <run id> <run attempt>: prints why a run does not count by its attempts, or
+# nothing when it has one attempt or its latest attempt passed every test job.
+latest_attempt_miss() {
+  local id=$1 attempts=$2 test_jobs
+  if ! [[ $attempts =~ ^[1-9][0-9]{0,3}$ ]]; then
+    echo "has no attempt count to read"
+  elif [ "$attempts" != 1 ]; then
+    if ! test_jobs=$(_gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=latest&per_page=100" \
+      --jq '.jobs[] | select(.name | test("^test-(arm64|x86_64|browser)( |$)")) | {name, conclusion}'); then
+      echo "has $attempts attempts, and the jobs of its latest attempt could not be read"
+    else
+      jq -rs --arg attempts "$attempts" '
+        if length == 0 then "has \($attempts) attempts, and its latest attempt lists no test job"
+        else map(select(.conclusion != "success"))
+          | if length == 0 then empty
+            else "has \($attempts) attempts, and in its latest attempt \(map("\(.name) concluded \(.conclusion // "nothing yet")") | join(", "))"
+            end
+        end' <<<"$test_jobs" 2>/dev/null || echo "has $attempts attempts, and the jobs of its latest attempt could not be read"
+    fi
+  fi
+}
 
 resolve_main=false
 if [[ -z ${COMMIT_SHA:-} ]]; then
@@ -116,7 +145,7 @@ for event in merge_group push workflow_dispatch; do
     if [[ "$event" == workflow_dispatch && "$branch" != main ]]; then
       why=''
       attempts=$(jq -r '.runAttempt // ""' <<<"$run")
-      if [[ $attempts =~ ^[1-9][0-9]*$ ]]; then
+      if [[ $attempts =~ ^[1-9][0-9]{0,3}$ ]]; then
         for ((n = 1; n <= attempts; n++)); do
           account=$(_gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/attempts/$n" \
             --jq '.triggering_actor.login // ""') || account=''
@@ -140,6 +169,11 @@ for event in merge_group push workflow_dispatch; do
         echo "run $id on $branch $why: not counted" >&2
         continue
       fi
+    fi
+    why=$(latest_attempt_miss "$id" "$(jq -r '.runAttempt // ""' <<<"$run")")
+    if [ -n "$why" ]; then
+      echo "run $id on $branch $why: not counted" >&2
+      continue
     fi
     ci_ok=$(_gh api --paginate \
       "repos/$GITHUB_REPOSITORY/commits/$head/check-runs?check_name=${ci_ok_name// /%20}&filter=all&per_page=100" \

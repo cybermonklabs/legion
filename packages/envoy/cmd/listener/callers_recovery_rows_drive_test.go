@@ -109,7 +109,7 @@ func TestARoleLaneForwardTheDropLostIsReportedDeliveryFailedAndForwardedAgainAtT
 				}
 			}
 			cfg.roleForwards.settled(t)
-			if cfg.attemptCache.Seen(item.DedupeKey, holder) {
+			if cfg.attemptCache.Seen(bus.MsgIDKey(item), holder) {
 				t.Fatalf("the attempt of %s to %s is still recorded once the forwarder settled the lost forward; want it cleared, so the next send is forwarded again", item.DedupeKey, holder)
 			}
 			assertDeliveryException(t, probe, item, "delivery_failed")

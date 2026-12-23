@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A request whose send nats.go refuses while it reconnects the connection waits for the connection
-// and goes out once it is back, in each of the three request forms (requestConfirmed, RequestCore,
-// RequestOnConnection), whether the call begins while the connection is already down or the
-// connection drops between the wait for the connection (ensureConnWithContext) and the send.
 func TestARequestRefusedBeforeItsSendWaitsForTheConnectionAndSendsOnce(t *testing.T) {
 	t.Parallel()
 	const wantReply = "answered"

@@ -309,7 +309,7 @@
 #                                 and its built-from's model line names it. standin-report is the
 #                                 same route for a path check: the stand-in plays the calls of the
 #                                 run's standin-script.json, which run_forward writes (forward_script)
-# `judge` and `judge-omp` use Docker when it is on PATH, or bubblewrap with a memory cap.
+# `judge` and `judge-omp` use capped Bubblewrap if selected or if Docker is not on PATH.
 # `judge-image` needs Docker.
 # Optional:
 #   SKILL_SCENARIOS_WORK      work directory, outside any checkout, and with no `.omp` in it or in
@@ -322,12 +322,13 @@
 #                             SKILL_SCENARIOS_TIMEOUT; a call past it ends the judge, or the pull,
 #                             at once with a refusal that names the call, with no further call and
 #                             no further pull (cmd_judge_omp, cmd_judge_image)
+#   SKILL_SCENARIOS_JUDGE_BWRAP  absolute path to the Bubblewrap executable; use it even when
+#                             Docker is on PATH
 #   SKILL_SCENARIOS_JUDGE_GRACE  seconds a judge under bubblewrap gets past SKILL_SCENARIOS_TIMEOUT
 #                             before the hard kill of its process group (default 30)
 #   SKILL_SCENARIOS_JUDGE_IMAGE  the tag Docker holds the judge image's bytes under, in place of its
-#                             digest (judge_image), for a Docker that loaded it and cannot pull
-#                             (//packages/pi-legion:bun_test_judge_docker); it must end in `-` and
-#                             the first eight hex of that digest, or every command refuses it
+#                             digest (judge_image), for a Docker that loaded it and cannot pull.
+#                             The tag must end in a hyphen and the first eight hex of the digest.
 #   SKILL_SCENARIOS_CGROUP      writable cgroup v2 directory with memory enabled in
 #                             cgroup.subtree_control. The caller must be able to move a process
 #                             into it: cgroup v2 checks write access to the common ancestor's
@@ -690,11 +691,8 @@ judge_thinking=high
 # pinned omp binary. Every image a CI job fetches is a copy in ghcr.io/cybermonklabs/legion/ci, named by
 # digest, which image-publish.yaml's ci-images job copies from .github/ci-images.yaml.
 judge_image=ghcr.io/cybermonklabs/legion/ci@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
-# SKILL_SCENARIOS_JUDGE_IMAGE names the tag a Docker holds those bytes under, where a loaded tarball
-# recorded no registry digest (a requires-docker Bazel target's, bazel/images), so judge_image would
-# make that Docker pull, which it cannot. A loaded tag ends in the first eight hex of its row's
-# digest (bazel/images/tags.bzl); one that does not end in judge_image's names another image, whose
-# pass would say nothing of the image a judge runs.
+# A loaded tarball can have a tag but no recorded digest. The tag must match judge_image's
+# digest prefix, or the rig could run an image other than the one the caller intended.
 if [ -n "${SKILL_SCENARIOS_JUDGE_IMAGE:-}" ]; then
   judge_digest=${judge_image##*@sha256:}
   case $SKILL_SCENARIOS_JUDGE_IMAGE in
@@ -2830,10 +2828,9 @@ stop_judge() {
 # thinking level, its transcript under DIR/sessions, its output to DIR/out.txt with a last line
 # exit=<n>. It exits with omp's status.
 #
-# The judge runs in a Docker container of judge_image when Docker is on PATH. Otherwise it runs
-# under bubblewrap with the system mounts and PID namespace that launch uses. Both mount only
-# what the judge needs. A judge with the whole filesystem read the run's transcript and spec
-# versions when its directory held no input, and returned rows it made up from them. Mounted:
+# Use Bubblewrap with the system mounts and process namespace that launch uses when selected
+# by SKILL_SCENARIOS_JUDGE_BWRAP or when Docker is not on PATH. Otherwise use the Docker image.
+# Both hide other runs and the operator's home from the judge. The mounts are:
 #   DIR                     read-only, so the judge reads its inputs and nothing beside them
 #   DIR/OUTPUT, DIR/sessions  writable: its one answer file and its transcript
 #   the pinned omp's install read-only (SKILL_SCENARIOS_JUDGE_OMP names another binary, for tests)
@@ -2865,7 +2862,8 @@ stop_judge() {
 cmd_judge_omp() {
   [ $# = 3 ] || fail "usage: rig.sh judge-omp <ste|bare> <dir> <output file name>"
   local kind=$1 dir output=$3 skills status=0 omp P agent keys key_file h=/home/judge
-  local omp_timeout=${SKILL_SCENARIOS_TIMEOUT:-1500} docker_timeout bwrap cap=() run_judge
+  local omp_timeout=${SKILL_SCENARIOS_TIMEOUT:-1500} docker_timeout cap=() run_judge
+  local bwrap=${SKILL_SCENARIOS_JUDGE_BWRAP:-}
   local late='' late_refusal
   local judge_isolation='A judge runs in Docker or under bwrap with a memory cap.'
   case $kind in ste) skills=(--skills asd-ste100) ;; bare) skills=(--no-skills) ;; *) fail "judge-omp: '$kind' is ste or bare" ;; esac
@@ -2877,14 +2875,19 @@ cmd_judge_omp() {
   case "$(omp_ancestor "$dir" || true)" in "") ;; *) fail "judge-omp: $dir is under $(omp_ancestor "$dir"), whose plugins Oh My Pi would load" ;; esac
   case ${LEGION_E2E_MODEL_ROUTE:-gateway} in gateway | key-file | provider) ;; *) fail "judge-omp: LEGION_E2E_MODEL_ROUTE is '$LEGION_E2E_MODEL_ROUTE': it is gateway, key-file or provider" ;; esac
   [[ $omp_timeout =~ ^[1-9][0-9]*$ ]] || fail "judge-omp: SKILL_SCENARIOS_TIMEOUT is '$omp_timeout', not a whole number of seconds"
-  if command -v docker >/dev/null; then
+  if [ -z "$bwrap" ] && command -v docker >/dev/null; then
     docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300}
     [[ $docker_timeout =~ ^[1-9][0-9]*$ ]] ||
       fail "judge-omp: SKILL_SCENARIOS_DOCKER_TIMEOUT is '$docker_timeout', not a whole number of seconds"
     run_judge=judge_run_docker
     judge_profiles
   else
-    bwrap=$(command -v bwrap) || fail "judge-omp: docker and bwrap are not on PATH. $judge_isolation"
+    if [ -n "$bwrap" ]; then
+      [[ "$bwrap" = /* && -f "$bwrap" && -x "$bwrap" ]] ||
+        fail "judge-omp: SKILL_SCENARIOS_JUDGE_BWRAP '$bwrap' is not an absolute path to an executable file"
+    else
+      bwrap=$(command -v bwrap) || fail "judge-omp: docker and bwrap are not on PATH. $judge_isolation"
+    fi
     run_judge=judge_run_bwrap
     on_exit stop_judge
     memory_cap 4G "judge-$$" judge 'judge-omp: ' ". $judge_isolation"
