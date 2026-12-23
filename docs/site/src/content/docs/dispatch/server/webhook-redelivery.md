@@ -125,5 +125,5 @@ The [`redeliverWebhooks` comment](https://github.com/cybermonklabs/legion/blob/m
 Run inside the Dispatch container it reaches that deployment's NATS with `ENVOY_ALLOW_REMOTE_NATS=1 envoy-dispatch redeliver-webhooks …`.
 It connects with the NATS credential its environment names, as `bus.Connect` reads it (`natscred.FromEnvironment`): the service token `NATS_SERVICE_TOKEN_FILE` names, a token minted for the audience `NATS_SERVICE_GOOGLE_AUDIENCE` names, or the nkey user `NATS_NKEY_SEED_FILE` (or `NATS_NKEY_SEED`) names.
 A service variable set beside any other of these is an error before any dial.
-It never runs `envoy.natsSeed`, so a run against a NATS that requires a credential needs one of these set.
+It never uses `envoy.natsSeed`, whether that holds a seed or a `!` command, so a run against a NATS that requires a credential needs one of these set.
 

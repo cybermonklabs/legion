@@ -144,11 +144,11 @@ Each later type migration's header names its own change.
 
 ## [Input errors](../../../../docs/site/src/content/docs/dispatch/server/api-errors.md)
 
-Every code is declared in [`apicode/codes.go`](../../internal/dispatch/api/apicode/codes.go), and a code that needs more than its name has a doc comment there.
+Each code the API's error writers render is declared in [`apicode/codes.go`](../../internal/dispatch/api/apicode/codes.go); its doc comment there, where it has one, or the doc comment of each condition in `apicode/conditions.go` that a v2 route pairs it with says when it answers, and the test hooks' two codes and a broker refusal that `/api/v1` relays as the broker wrote it are not declared there.
 
 ## [Document errors](../../../../docs/site/src/content/docs/dispatch/server/api-errors.md)
 
-Every code is declared in [`apicode/codes.go`](../../internal/dispatch/api/apicode/codes.go), and a code that needs more than its name has a doc comment there.
+Each code the API's error writers render is declared in [`apicode/codes.go`](../../internal/dispatch/api/apicode/codes.go); its doc comment there, where it has one, or the doc comment of each condition in `apicode/conditions.go` that a v2 route pairs it with says when it answers, and the test hooks' two codes and a broker refusal that `/api/v1` relays as the broker wrote it are not declared there.
 
 ### [A block of a document whose block index is owed](../../internal/dispatch/api/apicode/codes.go)
 
@@ -156,7 +156,7 @@ The doc comment of `BlockIndexOwed` holds these answers.
 
 ## [Comment errors](../../../../docs/site/src/content/docs/dispatch/server/api-errors.md)
 
-Every code is declared in [`apicode/codes.go`](../../internal/dispatch/api/apicode/codes.go), and a code that needs more than its name has a doc comment there.
+Each code the API's error writers render is declared in [`apicode/codes.go`](../../internal/dispatch/api/apicode/codes.go); its doc comment there, where it has one, or the doc comment of each condition in `apicode/conditions.go` that a v2 route pairs it with says when it answers, and the test hooks' two codes and a broker refusal that `/api/v1` relays as the broker wrote it are not declared there.
 
 ## Build and run
 

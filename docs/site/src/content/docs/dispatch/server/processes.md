@@ -780,7 +780,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   No deployment step runs the removed migration census; no-flag `census` exits 2, while `census --store` remains the [graph-store census](/legion/dispatch/server/store-census/).
   The deployment stack, outside this repository, runs `backfill-files` (`backfillFiles` in `cmd/dispatch/subcommands.go`) as a Job of its own.
   The stack starts that Job once the server has rolled out, and only when a file move or restore is set.
-  It refuses the Job when `replaceUnderHold` is set, since that input lets the apply finish without waiting for the rollout (`packages/envoy/infra/README.md`, "gcp:Dispatch").
+  That stack refuses the Job when the `gcp:Dispatch` input `replaceUnderHold` is set, since that input lets the apply finish without waiting for the rollout, as `packages/envoy/infra/README.md`, "gcp:Dispatch", says; no component in this repository starts that Job.
   The Job carries `pulumi.com/skipAwait=true`, so the apply does not wait for the Job to finish.
 
 The two-build test checks this rule (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild ./cmd/dispatch`, in CI `//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test`).

@@ -75,7 +75,7 @@ a `401` is the one early answer that stands, since a caller nobody resolves is r
 The repeat-body read and early-answer drain enforce bounded waits; see [`request_keys.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/request_keys.go) and [`body_drain.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/body_drain.go) for their deadlines and connection-close behavior.
 An `Expect: 100-continue` request answered early is never asked for its body: Dispatch sends no `100 Continue`, sends the answer and closes the connection.
 
-Each item below names a status and code, then its meaning.
+Each item below names an answer, by its status and code where it has them, then its meaning.
 
 - The first answer, with `Idempotency-Replayed: ?1`
 

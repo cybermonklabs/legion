@@ -62,7 +62,7 @@ A pull request that leaves a table empty must add its entry to `applyOrderSeedVa
 The entry identifies the constraint, trigger or unsupported column type it handles.
 
 `TestEveryMigrationFileIsEmbedded` checks the files on disk against the `all:` embedding, and `TestTheEmbeddedMigrationsPassEveryCheckLoadMakes` runs `pgmigrate.Load` on the embedded set.
-The [package documentation of `internal/pgmigrate`](../../pgmigrate/doc.go) describes the loaders, version identities and verbatim refusals, retry and lock rules, and migration execution modes.
+The [package documentation of `internal/pgmigrate`](../../pgmigrate/doc.go) describes the loaders, baselines, version identities and refusal messages, edit checks, retry and lock rules, and migration execution modes.
 The two-build rollout harness (`cmd/dispatch/twobuild_harness_test.go`) and the browser harness (`packages/dispatch/e2e/harness-listeners.ts`) use a starting schema the earlier executable migrated from empty.
 Before the later executable migrates forward, the two-build harness seeds through the earlier executable's own API (`seedThroughTheEarlierBuild`).
 The seed logs growth in logical tables as `seeded rows: <table> <count>` and requires growth in each of the twelve tables its writes must fill.
@@ -322,7 +322,8 @@ The predicate of each partial index that serves a shadow matches the shadow's li
 `asof.TestEachEventIndexNamesTheTypesItsShadowReads` compares the type list of each index whose predicate is `type in (…)` or `type not in (…)` with its shadow's list.
 `events_created_at` has no predicate, and the predicates of `events_artifact_renamed` and `events_repo_project` each name one type.
 `asof.TestTheShadowsUseTheirIndexes` checks that each index that serves a read appears in the plan of that read.
-A build that fails leaves an invalid index, which the planner does not use, and the next boot drops it and builds it again.
+A build that fails leaves an invalid index, which the planner does not use.
+The next attempt to apply its migration drops that index and builds it again: a boot with `DISPATCH_MIGRATE_STEP` off, or `envoy-dispatch migrate` with it on.
 Reads at a cut stay correct until then, and slower.
 
 - `20261120004315_events_issue_state`, `(issue_key, seq desc) include (created_at)` over `asof.IssueStateTypes`: the newest state of each issue at the cut (the `issues` shadow).

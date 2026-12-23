@@ -34,7 +34,7 @@ When the document's text may be read, a block reference pinned to a version of i
 the node's `pin` carries the block's text at `N` and says whether the block is `unchanged`, `changed` or `removed` since.
 `GET /api/v1/block-links?from=<document>&to=<document>` lists the links from the blocks of one document to the blocks of another.
 A typed block's `block[]` attribute holds canonical block references joined by one space, and its `targets` limit the types of the blocks it points at:
-an agent's or API write introducing a pointer to an existing block of another type is refused, a browser's write never is, and every block-aware read lists a pointer's edge only while its target has an allowed type, so retyping the target hides or shows it.
+an agent's or API write introducing a pointer to an existing block of another type is refused, a browser's write never is, and every block-aware read lists a pointer's edge to a document's block only while that block has an allowed type, so retyping the target hides or shows it; a pointer into a block of an ask, a comment or a message is listed whatever that block's type.
 Block schema 21 reads and keeps a plan task's `needs` that names a task of another issue, such as `dispatch://ACME-2/artifact/plan-md#b-build`.
 Structured document writes cannot introduce such a need before block schema 24, which `needs` names in `issue_tree_creatable_since` (`pmdoc/schema/blocks.json`); a build of an earlier schema reads such a need and refuses a structured write that introduces one.
 When a writer can introduce one, its target must be a visible `plan_task` block of an issue in the same parent tree.

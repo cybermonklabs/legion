@@ -1457,9 +1457,9 @@ server that takes over after another dies starts from what is left.
 - The fourth, `issue-ask-repair`, first sweeps every closed and reopened issue with no time window,
   tries again when another server holds its lease at startup, and then runs every 10 minutes.
   Each of its passes stops after 5 minutes.
-- A step-on server's fifth, the parent status repair, reopens each listed issue that a server of
-  the earlier list closed over an open one after `migrate` repaired them and before this run, as
-  the release pass does
+- On a step-on server, the parent status repair, its fifth, runs before the other three on that
+  connection (above) and reopens each listed issue that a server of the earlier list closed over
+  an open one after `migrate` repaired them and before this run, as the release pass does
   ([The parent status repair](/legion/dispatch/server/processes/#parent-status-repair)); one
   closed after this run waits for the next start or `migrate` run.
 
@@ -1476,6 +1476,7 @@ it forward. Dispatch does not refuse to start against a schema newer than its ow
 server keeps writing to the migrated database as if nothing changed. Some releases depend on that
 never happening: the one that adds each issue's repository (migration `0113`) holds every issue to
 32 links below its root in its API alone, and an issue an older server puts deeper fails to load
+where its repository walk reaches that cap with no repository named and links still above it,
 until you clear the parent of an ancestor that still loads. That release was deployed with the
 running server stopped first, and no server older than it has run against the database since.
 
