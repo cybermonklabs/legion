@@ -80,17 +80,22 @@ function readGraph() {
       "-c",
       `${loadFixtureReader}
 import json
-from daemon_go_job_test_selection import missing_requirements
+from daemon_go_job_test_selection import declared_services, missing_requirements
 package = sys.argv[2]
 graph = fixture_reader['RuleGraph'](sys.stdin)
 notices = []
+
+def requirements(test):
+    label = f'{package}:{test}'
+    return missing_requirements(graph, label, declared_services(graph, label), {sys.argv[3]})
+
 fixtures, _ = fixture_reader['fixture_labels'](graph, {package}, notices)
 print(json.dumps({
     'fixtures': {key: sorted(groups) for key, groups in fixtures[package].items()},
     'notices': notices,
-    'direct': missing_requirements(graph, package + ':legion_service_test', {sys.argv[3]}),
-    'timed': missing_requirements(graph, package + ':legion_timed_service_test', {sys.argv[3]}),
-    'future': missing_requirements(graph, package + ':legion_timed_service_test_v2', {sys.argv[3]}),
+    'direct': requirements('legion_service_test'),
+    'timed': requirements('legion_timed_service_test'),
+    'future': requirements('legion_timed_service_test_v2'),
 }))`,
       fixtureReader,
       cli,
@@ -128,21 +133,20 @@ graphGate.describe("missing services in the Bazel graph", () => {
   });
 });
 
-async function firstLine(stream: ReadableStream<Uint8Array>) {
+async function readFixtureLog(stream: ReadableStream<Uint8Array>, firstLine = false) {
   const reader = stream.getReader();
-  const decode = async () => {
-    const decoder = new TextDecoder();
-    let text = "";
+  const decoder = new TextDecoder();
+  let text = "";
+  try {
     for (;;) {
       const chunk = await reader.read();
-      if (chunk.done) throw new Error(`Fixture stderr ended before a complete line: ${text}`);
+      if (chunk.done) {
+        if (firstLine) throw new Error(`Fixture stderr ended before a complete line: ${text}`);
+        return text + decoder.decode();
+      }
       text += decoder.decode(chunk.value, { stream: true });
-      const newline = text.indexOf("\n");
-      if (newline !== -1) return text.slice(0, newline + 1);
+      if (firstLine && text.includes("\n")) return text;
     }
-  };
-  try {
-    return await settled("the first fixture progress line on stderr", decode());
   } finally {
     reader.releaseLock();
   }
@@ -183,13 +187,17 @@ sys.exit(${exitCode})
       );
       let stdinOpen = true;
       try {
-        expect(await firstLine(child.stderr)).toBe("fixture build started\n");
+        expect(
+          await settled("the first fixture progress line on stderr", readFixtureLog(child.stderr, true))
+        ).toBe("fixture build started\n");
         child.stdin.write("release fixture\n");
         child.stdin.end();
         stdinOpen = false;
-        expect(await settled("daemon_go_fixtures to exit", child.exited)).toBe(
-          exitCode === 0 ? 0 : 3
+        const [status, remainingStderr] = await settled(
+          "daemon_go_fixtures to exit",
+          Promise.all([child.exited, readFixtureLog(child.stderr)])
         );
+        expect(status).toBe(exitCode === 0 ? 0 : 3);
         expect(existsSync(join(evidence, "setup_failed"))).toBe(exitCode !== 0);
         const notice =
           exitCode === 137
@@ -198,6 +206,7 @@ sys.exit(${exitCode})
               ? "The fixture builder exited with an error before test selection was ready. See its output above.\n"
               : "";
         expect(readFileSync(join(evidence, "notice"), "utf8")).toBe(notice);
+        expect(remainingStderr).toBe(`fixture build ended\n${notice}`);
         expect(readFileSync(join(evidence, "stderr"), "utf8")).toBe(
           `fixture build started\nfixture build ended\n${notice}`
         );

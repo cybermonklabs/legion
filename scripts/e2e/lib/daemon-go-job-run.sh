@@ -347,13 +347,13 @@ daemon_go_group_databases() {
   jq -c --slurpfile step <(printf '%s\n' "$step") '
     $step[0] as $step |
     .groups[] |
-    if $step.whole_package then
+    (if $step.whole_package then
       .tests |= map(. as $name | {name: ., database:
         (if ($step.pg_stat_tests | index($name)) == null then "postgres" else "pg_stat" end)}) |
       .tests | group_by(.database == "pg_stat")[]
     else
       .tests | map({name: ., database: ($step.database // "postgres")})
-    end as $tests |
+    end) as $tests |
     select($tests | length > 0) |
     .database = $tests[0].database | .tests = ($tests | map(.name))'
 }
@@ -364,8 +364,8 @@ daemon_go_service_tests() {
   local lib
   lib=$(dirname "$0")/scripts/e2e/lib
   mkdir -p "$logs" || return 3
-  if env -u INPUT -u OUTPUT python3 "$lib/daemon-go-job-fixtures.py" --service-inputs \
-      "$cache" "$services" >"$logs/inputs.log" 2>&1; then
+  if env -u INPUT -u OUTPUT python3 -u "$lib/daemon-go-job-fixtures.py" --service-inputs \
+      "$cache" "$services" 2>&1 | tee "$logs/inputs.log" >&2; then
     daemon_go_run_tests "$logged" "$errors" "$@" \
       python3 "$lib/daemon-go-job-event-store.py" "$cache" "$services" "$scratch" "$logs" "${test_command[@]}" || return 3
     [ "$status" -ne 125 ] || return 3
@@ -504,7 +504,7 @@ daemon_go_main() {
         if [[ $assignment == RUNFILES_DIR=* ]]; then runfiles_root=${assignment#*=}; fi
       done
       local helper_rel
-      helper_rel=$(realpath --relative-to="$runfiles_root" "$daemon_helper") || return 3
+      helper_rel=$(realpath -s --relative-to="$runfiles_root" "$daemon_helper") || return 3
       runfiles+=("RUNFILES_DIR=$runfiles_root" "LEGION_TEST_NATS_IMAGE_HELPER=$helper_rel")
     elif [ "$dir" != packages/daemon ] && [ -n "$go_helper" ]; then
       runfiles+=("LEGION_TEST_NATS_IMAGE_HELPER=$go_helper")
@@ -559,7 +559,7 @@ daemon_go_main() {
       filter=()
       if [ "$whole" = true ] && [ "$services" = '[]' ] && [ "${#database[@]}" -eq 0 ]; then
         # A package's full inventory may not fit in one Linux argument.
-        pattern=$(jq -r --argjson all "$names" '$all - .tests | join("|")' <<<"$group")
+        pattern=$(jq -r --slurpfile all <(printf '%s\n' "$names") '$all[0] - .tests | join("|")' <<<"$group")
         [ -z "$pattern" ] || filter=(-skip "^($pattern)\$")
       else
         pattern=$(jq -r '.tests | join("|")' <<<"$group")

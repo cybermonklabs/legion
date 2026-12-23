@@ -18,6 +18,7 @@ from pathlib import Path
 HOST = "127.0.0.1"
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 CLICKHOUSE = "//bazel/clickhouse:server"
+CLICKHOUSE_VOLUME = "//bazel/clickhouse:server_volume"
 EVENT_NATS = "//bazel/nats:server_event_store"
 POSTGRES_BUN = "//bazel/postgres:server_bun"
 SEAWEEDFS = "//bazel/seaweedfs:server"
@@ -129,6 +130,7 @@ class Run:
         self.logs = logs
         self.cleanup = cleanup
         self.processes = {}
+        self.services = {}
         self.signal = None
         self.environment = os.environ.copy()
 
@@ -139,14 +141,14 @@ class Run:
         if self.signal is not None:
             raise InterruptedError(f"received signal {self.signal}")
 
-    def stop(self, process, grace):
+    def stop(self, process, grace, stop_signal=signal.SIGTERM):
         def send(signum):
             try:
                 os.killpg(process.pid, signum)
             except ProcessLookupError:
                 pass
 
-        send(signal.SIGTERM)
+        send(stop_signal)
         deadline = time.monotonic() + grace
         while process.poll() is None or any(group == process.pid for _, _, group in pgrp_members()):
             if time.monotonic() >= deadline:
@@ -169,20 +171,21 @@ class Run:
     def files(self, label):
         return {target: Path(path) for target, path in self.inputs[label]["files"].items()}
 
-    def launch(self, label, script, env, args=(), grace=10, cwd=None):
+    def launch(self, label, script, env, args=(), grace=10, cwd=None, stop_signal=signal.SIGTERM):
         log = self.logs / (label.split("/")[-1].replace(":", "-") + ".log")
         elapsed = time.monotonic() - self.inputs[label]["prepare_started"]
-        print(f"Starting {label} {elapsed:.3f} seconds after its inputs began preparation. Log: {log}",
+        print(f"Starting {label} {elapsed:.3f} seconds after input preparation began. Log: {log}",
               file=sys.stderr, flush=True)
         self.check_signal()
-        with log.open("ab") as output:
+        with log.open("xb") as output:
             start = time.monotonic()
             process = subprocess.Popen(["bash", str(Path(script).absolute()), *args], cwd=cwd,
                                        start_new_session=True, stdout=output, stderr=output,
                                        env={**os.environ, **env, "TEST_TMPDIR": str(self.work),
                                             "TEST_UNDECLARED_OUTPUTS_DIR": ""})
         self.processes[process.pid] = label
-        self.cleanup.callback(self.stop, process, grace)
+        self.services[label] = process
+        self.cleanup.callback(self.stop, process, grace, stop_signal)
         return process, start, log
 
     def ready(self, label, launched, probe, timeout):
@@ -198,24 +201,20 @@ class Run:
             time.sleep(0.2)
         raise RuntimeError(f"the readiness check did not pass within {timeout} seconds")
 
-    def clickhouse(self):
-        bound = ports("HTTP", "NATIVE", "INTERSERVER", "KEEPER", "RAFT")
-        env = {**self.inputs[CLICKHOUSE]["env"], **{f"CLICKHOUSE_{p}_PORT": str(v) for p, v in bound.items()}}
-        runfiles = self.work / "clickhouse-runfiles"
+    def clickhouse(self, label):
+        env = self.inputs[label]["env"].copy()
+        files = self.files(label)
+        runfiles = self.work / label.split(":")[-1]
         runfiles.mkdir()
-        tested = Path.cwd()
-        for key in ("CLICKHOUSE_CONFIG", "CLICKHOUSE_BASE_USERS", "CLICKHOUSE_FIXTURE_CONFIG", "CLICKHOUSE_FIXTURE_USERS"):
-            label = env[key].removeprefix("$(rlocationpath ").removesuffix(")")
-            if label.startswith(":"):
-                path = tested / "bazel/clickhouse" / label[1:]
-            else:
-                path = tested / label.removeprefix("//").replace(":", "/", 1)
-            (runfiles / key).symlink_to(path)
+        for key, target in self.inputs[label]["configs"].items():
+            (runfiles / key).symlink_to(files[target])
             env[key] = key
-        (runfiles / "clickhouse").symlink_to(self.files(CLICKHOUSE)["//bazel/clickhouse:clickhouse"])
+        (runfiles / "clickhouse").symlink_to(files["//bazel/clickhouse:clickhouse"])
         env.update(RUNFILES_DIR=str(runfiles), CLICKHOUSE="clickhouse")
-        launched = self.launch(CLICKHOUSE, "bazel/clickhouse/run-clickhouse.sh", env, grace=30)
-        self.ready(CLICKHOUSE, launched, lambda: http_ready(bound["HTTP"], "/ping") and tcp_ready(bound["NATIVE"]), 90)
+        bound = ports("HTTP", "NATIVE", "INTERSERVER", "KEEPER", "RAFT")
+        env.update({f"CLICKHOUSE_{name}_PORT": str(port) for name, port in bound.items()})
+        launched = self.launch(label, "bazel/clickhouse/run-clickhouse.sh", env, grace=30)
+        self.ready(label, launched, lambda: http_ready(bound["HTTP"], "/ping") and tcp_ready(bound["NATIVE"]), 90)
         return {"TELEMETRY_CLICKHOUSE_URL": f"http://{HOST}:{bound['HTTP']}",
                 "TELEMETRY_CLICKHOUSE_NATIVE": f"{HOST}:{bound['NATIVE']}"}
 
@@ -248,7 +247,9 @@ class Run:
                "POSTGRES": str(files["//bazel/postgres:bin_postgres"].relative_to(root)),
                "LOCALE_CTYPE": str(files["//bazel/postgres:locale_ctype"].relative_to(root)),
                "SCRAM_ITERATIONS": self.inputs[POSTGRES_BUN]["env"]["SCRAM_ITERATIONS"]}
-        launched = self.launch(POSTGRES_BUN, "bazel/postgres/pg_server.sh", env)
+        # Fast shutdown lets the postmaster stop its backends, which have sessions of their own.
+        launched = self.launch(POSTGRES_BUN, "bazel/postgres/pg_server.sh", env,
+                               self.inputs[POSTGRES_BUN]["args"], stop_signal=signal.SIGINT)
         checker = files["//bazel/postgres:bin_pg_isready"].relative_to(root)
 
         def probe():
@@ -273,6 +274,7 @@ class Run:
         master_get = str(files["//packages/envoy/internal/tests3/cmd/masterget"].relative_to(root))
         collection = self.inputs[SEAWEEDFS]["env"]["FILER_COLLECTION"]
         logs = self.logs / "weed.log"
+        logs.touch(exist_ok=False)
         launched = self.launch(SEAWEEDFS, "bazel/seaweedfs/weed_server.sh",
                                {"RUNFILES_DIR": str(root), "LOG": str(logs), "SOCKETS": ".",
                                 "WEED": weed, "FILER_COLLECTION": collection}, args, cwd=self.work)
@@ -283,15 +285,23 @@ class Run:
                 "TESTS3_FILER": f"{HOST}:{bound['filer']}.{bound['filer.grpc']}",
                 "TESTS3_MASTER": f"{HOST}:{bound['master']}.{bound['master.grpc']}"}
 
+    def check_services(self):
+        for label, process in self.services.items():
+            if (status := process.poll()) is not None:
+                raise RuntimeError(f"{label} exited with status {status}")
+
     def tests(self, command):
         self.check_signal()
+        self.check_services()
         process = subprocess.Popen(command, env=self.environment, start_new_session=True)
         self.processes[process.pid] = "go test"
         self.cleanup.callback(self.stop, process, 5)
         while True:
             self.check_signal()
+            self.check_services()
             try:
                 result = process.wait(timeout=0.2)
+                self.check_services()
                 return result if result >= 0 else 128 - result
             except subprocess.TimeoutExpired:
                 pass
@@ -306,7 +316,8 @@ def main(cache, labels, scratch, logs, command):
             for signum in (signal.SIGTERM, signal.SIGINT):
                 signal.signal(signum, run.cancel)
             stack.enter_context(Measurements(scratch, run.processes))
-            starters = {CLICKHOUSE: run.clickhouse, EVENT_NATS: run.nats,
+            starters = {CLICKHOUSE: lambda: run.clickhouse(CLICKHOUSE),
+                        CLICKHOUSE_VOLUME: lambda: run.clickhouse(CLICKHOUSE_VOLUME), EVENT_NATS: run.nats,
                         POSTGRES_BUN: run.postgres_bun, SEAWEEDFS: run.seaweedfs}
             if set(labels) - starters.keys():
                 raise ValueError(f"no service launcher for {', '.join(sorted(set(labels) - starters.keys()))}")

@@ -1,5 +1,6 @@
 """Select Go tests that can run in the build Job without the CI leg's added capabilities."""
 
+import re
 from collections import defaultdict
 from functools import cache
 from pathlib import Path
@@ -14,8 +15,11 @@ CI_ONLY = set(JOB_HOST_NEEDS)
 POSTGRES_SERVICES = {"//bazel/postgres:server", "//bazel/postgres:server_pg_stat", "//bazel/postgres:server_bun"}
 NATS_SERVICES = {"//bazel/nats:server", "//bazel/nats:server_jetstream", "//bazel/nats:server_jetstream_pool"}
 EVENT_NATS = "//bazel/nats:server_event_store"
+CLICKHOUSE = "//bazel/clickhouse:server"
+CLICKHOUSE_VOLUME = "//bazel/clickhouse:server_volume"
 JOB_SERVICES = {
-    "//bazel/clickhouse:server",
+    CLICKHOUSE,
+    CLICKHOUSE_VOLUME,
     "//bazel/postgres:server_bun",
     "//bazel/seaweedfs:server",
     EVENT_NATS,
@@ -24,7 +28,8 @@ JOB_SERVICES = {
 
 @cache
 def tests_in_source(path):
-    return {name for _, name in tests_of(go_code_only(Path(path).read_text(errors="replace")))}
+    code = go_code_only(Path(path).read_text(errors="replace"))
+    return {name for _, name in tests_of(re.sub(r"(?m)^[ \t]+(?=func )", "", code))}
 
 
 def declared_services(graph, label):

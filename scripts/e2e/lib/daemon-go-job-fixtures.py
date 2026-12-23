@@ -14,7 +14,7 @@ from typing import NamedTuple
 TOOLS = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(TOOLS / "bazel"), str(TOOLS / ".github/scripts"), str(TOOLS / ".github/scripts/ci-targets")]
 from bazel_patterns import QueryFailed, RuleGraph, values  # noqa: E402
-from daemon_go_job_test_selection import EVENT_NATS, select, selectors  # noqa: E402
+from daemon_go_job_test_selection import CLICKHOUSE, CLICKHOUSE_VOLUME, EVENT_NATS, select, selectors  # noqa: E402
 from go_name_lists import GO_BINARY_TEST_KINDS  # noqa: E402
 
 CLI = "//packages/daemon/cmd/legion"
@@ -25,12 +25,15 @@ NON_EXECUTABLE = {"LEGION_TEST_DISPATCH_JS", "DISPATCH_MIGRATION_BASE_STATE"}
 STANDALONE_NAMES = {"GH_PILOT_TEST_RUNFILES": "GH_PILOT_TEST_BIN", "QUALITY_TEST_BINARY_RUNFILE": "QUALITY_TEST_BINARY"}
 RUNFILE = re.compile(r"\$\(rlocationpath ([^\s)]+)\)")
 SERVICE_INPUTS = {
-    "//bazel/clickhouse:server": ("//bazel/clickhouse:clickhouse",),
+    CLICKHOUSE: ("//bazel/clickhouse:clickhouse",),
+    CLICKHOUSE_VOLUME: ("//bazel/clickhouse:clickhouse",),
     EVENT_NATS: ("//bazel/tools:nats_server_2_15_4", "//bazel/redpanda:connect"),
     "//bazel/postgres:server_bun": ("//bazel/postgres:bin_postgres", "//bazel/postgres:bin_pg_isready",
                                     "//bazel/postgres:locale_ctype"),
     "//bazel/seaweedfs:server": ("//bazel/seaweedfs:weed", "//packages/envoy/internal/tests3/cmd/masterget"),
 }
+CLICKHOUSE_CONFIG_KEYS = ("CLICKHOUSE_CONFIG", "CLICKHOUSE_BASE_USERS", "CLICKHOUSE_FIXTURE_CONFIG",
+                          "CLICKHOUSE_FIXTURE_USERS")
 VERSION_FLAGS = {
     "//bazel/clickhouse:clickhouse": "--version",
     "//bazel/tools:nats_server_2_15_4": "--version",
@@ -144,27 +147,48 @@ def service_inputs(cache, services):
     if not missing:
         return
     started = time.monotonic()
-    targets = sorted({target for service in missing for target in SERVICE_INPUTS[service]})
-    bazel = [os.environ.get("BAZEL", "bazel")]
     graph = RuleGraph.load(pattern="set(" + " ".join(map(json.dumps, sorted(missing))) + ")")
-    paths, root = build_outputs(bazel, [], targets)
+    envs, configs = {}, {}
     for service in sorted(missing):
-        files = {}
-        for target in SERVICE_INPUTS[service]:
+        rule = graph.rules[service]
+        envs[service] = {entry["key"]: entry["value"] for entry in rule.attrs["env"]["stringDictValue"]}
+        configs[service] = {}
+        if service in {CLICKHOUSE, CLICKHOUSE_VOLUME}:
+            for key in CLICKHOUSE_CONFIG_KEYS:
+                if not (match := RUNFILE.fullmatch(envs[service][key])):
+                    raise ValueError(f"{service}: {key} does not name one Bazel file.")
+                target = match[1]
+                configs[service][key] = f"//bazel/clickhouse{target}" if target.startswith(":") else target
+    files = {key: Path(value) for service in inputs.values() for key, value in service["files"].items()}
+    executable = {target for service in missing for target in SERVICE_INPUTS[service]
+                  if target != "//bazel/postgres:locale_ctype"}
+    targets = {target for service in missing for target in SERVICE_INPUTS[service]}
+    targets.update(target for config in configs.values() for target in config.values())
+    needed = sorted(targets - files.keys())
+    if needed:
+        bazel = [os.environ.get("BAZEL", "bazel")]
+        flags = [f"--downloader_config={downloader_config(cache.parent / 'fixtures')}"]
+        paths, root = build_outputs(bazel, flags, needed)
+        for target in needed:
             path = paths.get(target)
-            if path is None or not path.is_file() or (
-                    target != "//bazel/postgres:locale_ctype" and not os.access(path, os.X_OK)):
-                raise ValueError(f"{service}: Bazel did not produce a usable file for {target}.")
-            files[target] = str(path)
+            if path is None or not path.is_file() or (target in executable and not os.access(path, os.X_OK)):
+                raise ValueError(f"Bazel did not produce a usable file for {target}.")
             with path.open("rb") as binary:
                 digest = hashlib.file_digest(binary, "sha256").hexdigest()
             version = ""
             if target in VERSION_FLAGS:
                 version = subprocess.check_output([path, VERSION_FLAGS[target]], text=True, timeout=15).strip()
-            print(f"{service}: {target} at {path}, sha256={digest} {version}", file=sys.stderr, flush=True)
-        rule = graph.rules[service]
-        env = {entry["key"]: entry["value"] for entry in rule.attrs["env"]["stringDictValue"]}
-        inputs[service] = {"root": str(root), "files": files, "env": env, "prepare_started": started}
+            print(f"{target}: {path}, sha256={digest} {version}", file=sys.stderr, flush=True)
+        files.update(paths)
+    else:
+        root = next(iter(inputs.values()))["root"]
+    for service in sorted(missing):
+        service_targets = (*SERVICE_INPUTS[service], *configs[service].values())
+        inputs[service] = {
+            "root": str(root), "files": {target: str(files[target]) for target in service_targets},
+            "env": envs[service], "configs": configs[service], "args": graph.values(service, "args"),
+            "prepare_started": started,
+        }
     cache.write_text(json.dumps(inputs))
     print(f"Bazel service input preparation: {time.monotonic() - started:.3f} seconds.", file=sys.stderr)
 
@@ -294,7 +318,8 @@ if __name__ == "__main__":
             try:
                 service_inputs(Path(sys.argv[2]), json.loads(sys.argv[3]))
             except (ValueError, KeyError, OSError, subprocess.SubprocessError, QueryFailed) as error:
-                print(f"The Job could not prepare the Bazel services {sys.argv[3]}: {error}", file=sys.stderr)
+                labels = ", ".join(json.loads(sys.argv[3]))
+                print(f"The Job could not prepare {labels}: {error}", file=sys.stderr)
                 sys.exit(3)
         else:
             print("Preparing Go test fixtures and reading Bazel test rules.", file=sys.stderr)
