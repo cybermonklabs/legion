@@ -1176,3 +1176,98 @@ func callerKeyPastWithdrawn(t *testing.T, key, source string, credential callerK
 		}
 	}
 }
+
+// takeoverSpellings are the two takeover key forms a kept lane can hold for a publish.
+// message: the one main wrote for every source and the one Dispatch's copy gets now.
+var takeoverSpellings = []string{bus.PublishDedupePrefix, bus.PublishDedupePrefix + "takeover."}
+
+func TestCallerKeyBoundaryAndRetainedRecords(t *testing.T) {
+	t.Parallel()
+	t.Run("prefix_already_present", func(t *testing.T) {
+		t.Parallel()
+		rig := callerKeyRig(t)
+		d, client := rig.deps, rig.harness.client
+		role, holder := callerKeyName(), callerKeyName()
+		key := "dispatch-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+		claimRoleFor(t, d.registry, d.sessions, holder, role, nil)
+		callerKeyAccepted(t, callerKeyPost(t, d, "publish", callerKeyPublishBody(role, callerKeyName(), "envoy.caller."+key), callerKeyCredential{}), http.StatusOK, false)
+		subject := contracts.LegacyAgentSubject(holder)
+		stored := callerKeyStored(t, client, subject)
+		if want := "envoy.caller.envoy.role.forward.envoy.caller." + key + ":" + subject; len(stored) != 1 || stored[0].MsgID != want {
+			t.Fatalf("the caller's forward is stored as %+v, want one copy under %q", stored, want)
+		}
+		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, key)
+		item.Source, item.SourceEventID = "dispatch", strings.TrimPrefix(key, "dispatch-")
+		forward := item
+		forward.DedupeKey = contracts.RoleForwardDedupeKey(item, holder)
+		ack, err := client.PublishStoredAckKeptFor(testwait.Context(t), subject, forward, bus.ForwardMsgID(forward.DedupeKey, subject), bus.Keep{})
+		if err != nil || ack.Duplicate {
+			t.Fatalf("Dispatch forward acknowledgement: %+v, error %v; want Duplicate == false", ack, err)
+		}
+		callerKeyCount(t, client, subject, 2)
+	})
+	for _, prefix := range takeoverSpellings {
+		t.Run("frozen_takeover_drains/"+prefix, func(t *testing.T) {
+			t.Parallel()
+			rig := callerKeyRig(t)
+			role, holder := callerKeyName(), callerKeyName()
+			key := bus.PublishDedupePrefix + uuid.NewString()
+			const seq = uint64(61)
+			frozen := listenerTestEnvelope(contracts.RoleTopicPrefix+role, spelledTakeoverKey(prefix, key, seq))
+			frozen.Source = "dispatch"
+			if err := rig.harness.client.PublishStoredAs(testwait.Context(t), bus.KeptRoleSubject(role), frozen, takenFrameMsgID(key, role, seq)); err != nil {
+				t.Fatalf("store the frozen takeover copy: %v", err)
+			}
+			callerKeyDrain(t, rig.deps, role, holder)
+			callerKeyCount(t, rig.harness.client, contracts.LegacyAgentSubject(holder), 1)
+		})
+		t.Run("frozen_takeover_expiry_and_receipt/"+prefix, func(t *testing.T) {
+			t.Parallel()
+			const role, holder, sendersKey, seq = "frozen-takeover", "ses_frozen_holder", "legion-outbox:17", uint64(5)
+			item := contracts.MessageEnvelope(contracts.Message{Source: "agent", SourceSession: receiptDaemon, Text: "a kept message"},
+				contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+sendersKey)
+			frozen := item
+			frozen.DedupeKey = spelledTakeoverKey(prefix, item.DedupeKey, seq)
+			stored := bus.StoredMessage{Sequence: 9, Time: time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC), Keep: bus.Keep{Receipts: true},
+				MsgID: takenFrameMsgID(item.DedupeKey, role, seq)}
+			at := stored.Time.Add(time.Minute)
+			letter, _ := keptRoleDeadLetter(role, stored, frozen, at, keptRoleDrop{reason: deadLetterExpired})
+			if letter.SourceDedupeKey != sendersKey {
+				t.Errorf("the expired copy's dead letter names key %q, want the sender's %q", letter.SourceDedupeKey, sendersKey)
+			}
+			owed := keptCopyReceipt(role, bus.ForwardMsgID(bus.MsgIDKey(frozen).String(), contracts.LegacyAgentSubject(holder)), stored, frozen)
+			receipt, _, ok := keptRoleReceipt(owed, frozen, holder, stored.Time, at)
+			if !ok || receipt.SourceDedupeKey != sendersKey {
+				t.Errorf("the copy's receipt (%t) names key %q, want the sender's %q", ok, receipt.SourceDedupeKey, sendersKey)
+			}
+		})
+		t.Run("withdrawal_mark/"+prefix, func(t *testing.T) {
+			t.Parallel()
+			rig := callerKeyRig(t)
+			d, client := rig.deps, rig.harness.client
+			role, holder := callerKeyName(), callerKeyName()
+			key := bus.PublishDedupePrefix + uuid.NewString()
+			const seq = uint64(67)
+			forwarded := listenerTestEnvelope(contracts.RoleTopicPrefix+role, contracts.RoleForwardDedupePrefix+key)
+			forwarded.Source = "dispatch"
+			mark := forwarded
+			mark.DedupeKey, mark.Payload = "withdrawn."+spelledTakeoverKey(prefix, key, seq), ""
+			if err := client.PublishStoredAs(testwait.Context(t), bus.KeptRoleSubject(role), mark, takenFrameMsgID(key, role, seq)); err != nil {
+				t.Fatalf("store the withdrawal mark: %v", err)
+			}
+			callerKeyDrain(t, d, role, holder)
+			callerKeyCount(t, client, contracts.LegacyAgentSubject(holder), 0)
+			ack, err := keepTakenRoleFrame(testwait.Context(t), *d.delivery, role, forwarded, seq, bus.Keep{})
+			if err != nil || !ack.Duplicate {
+				t.Fatalf("a takeover copy after the drain passed the mark: %+v, %v; want the mark's duplicate", ack, err)
+			}
+			if withdrawn, err := keptMarkAt(testwait.Context(t), *d.delivery, role, ack.Sequence); err != nil || !withdrawn {
+				t.Fatalf("the entry at %d reads as withdrawn %t, %v; want the mark", ack.Sequence, withdrawn, err)
+			}
+			if err := drainKeptRole(testwait.Context(t), *d.delivery, role, d.delivery.now); err != nil {
+				t.Fatal(err)
+			}
+			callerKeyCount(t, client, contracts.LegacyAgentSubject(holder), 0)
+		})
+	}
+}
