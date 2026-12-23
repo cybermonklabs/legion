@@ -5,23 +5,22 @@ package commitid
 // Hex is a commit id of any format inside a longer text, in lower-case hex. Its alternatives run
 // longest first, so an unanchored match takes all of a longer id. Generated from COMMIT_ID_HEX in
 // packages/contracts.
-const Hex = "(?:[0-9a-f]{64}|[0-9a-f]{40})"
+const Hex = "(?:[0-9a-f]{40})"
 
 // Pattern is a whole commit id of any format, in lower-case hex: what Valid takes. A Postgres
 // check that spells the form writes it out, held to it by its store's test. Generated from
 // COMMIT_ID.
-const Pattern = "^(?:[0-9a-f]{64}|[0-9a-f]{40})$"
+const Pattern = "^(?:[0-9a-f]{40})$"
 
 // PrefixHex is a commit id or a prefix of one: 7 digits, Git's shortest abbreviation, up to the
 // longest format's. Generated from COMMIT_ID_PREFIX_HEX.
-const PrefixHex = "[0-9a-f]{7,64}"
+const PrefixHex = "[0-9a-f]{7,40}"
 
 // Words is the form as a person reads it, the one spelling every refusal and route description
 // names. Generated from COMMIT_ID_RULE_WORDS.
-const Words = "40 lowercase hex characters, or 64 for a SHA-256 repository"
+const Words = "40 lowercase hex characters"
 
 // formats is each object format Legion works, longest first. Generated from COMMIT_ID_FORMATS.
 var formats = []Format{
-	{name: "sha256", hexLength: 64, emptyTree: "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"},
 	{name: "sha1", hexLength: 40, emptyTree: "4b825dc642cb6eb9a060e54bf8d69288fbee4904"},
 }
