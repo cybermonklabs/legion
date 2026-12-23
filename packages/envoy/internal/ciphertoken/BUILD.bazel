@@ -104,6 +104,7 @@ go_test_part(
     tools = ["quint"],
 )
 
+# keep
 go_srcs(
     name = "formal_model_go_srcs",
     testonly = True,
@@ -128,7 +129,10 @@ with_tools_test(
         "//tools/models/cmd/models",
     ],
     deadline = 60,
-    tags = ["block-network"],
+    tags = [
+        "block-network",
+        "cpu:16",
+    ],
     test = "//bazel/sh:checkout.sh",
     tools = [
         "git",
