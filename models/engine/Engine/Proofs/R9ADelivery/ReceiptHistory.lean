@@ -339,6 +339,7 @@ theorem configuredReadRequiresExactReader (r : Runner Original) (input : InputTr
       rw [absent] at before
       rw [present] at after
       refine ⟨?_, after⟩
+      change (r.state m).native.duties.reads (.parent parent, id) = none
       cases stored : (r.state m).native.duties.reads (.parent parent, id) with
       | none => rfl
       | some value => rw [stored] at before; cases before

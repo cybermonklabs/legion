@@ -53,7 +53,7 @@ private theorem attachedActiveEntersDrain {s t : RuleRunner.State} {p e limits}
     · have agrees := actual.attachedControlAgreesAtPhaseEdge configured attachment mirror
       have beforeMode := agrees.1.symm.trans active
       cases actual
-      expose_names
+      rename_i next issue_1 move bound observes drain duties
       have same := Option.some.inj (bound.symm.trans attachment)
       subst issue
       have newMode : next.phase = .draining old target := by
@@ -85,7 +85,7 @@ private theorem attachedActiveEntersDrain {s t : RuleRunner.State} {p e limits}
       simp [RuleRunner.NativeState.afterAttachedMode, NativeDrain.State.followAttached, configured, excluded,
         NativeDrain.State.switchAttachedGrantsKeepsControl]) active draining).elim
 
-private theorem fleetCaptureKeepsControl (s : RuleRunner.NativeState) (f g : TimedFleet.State) (e : Event) :
+private theorem fleetCaptureKeepsControl (s : RuleRunner.NativeState) (f g : TimedFleet.State) (e : TimedFleet.Event) :
     (s.captureFleet f e g).drain.control = s.drain.control := by
   unfold RuleRunner.NativeState.captureFleet
   split <;> rfl
@@ -116,7 +116,9 @@ private theorem activeEntersDrainAtEdge {s t : RuleRunner.State} {p e limits}
   case ingress =>
     cases ‹RuleRunner.Ingress› <;> exact (controlledCannotEnterDrain rfl active draining).elim
   case releaseEndInput =>
-    have same : _ = (s.native.drain.control issue) := by
+    expose_names
+    have same : (s.native.recordReleaseEnd s.fleet.fleet.release episode).drain.control issue =
+        s.native.drain.control issue := by
       unfold RuleRunner.NativeState.recordReleaseEnd
       split <;> rfl
     exact (controlledCannotEnterDrain same active draining).elim
