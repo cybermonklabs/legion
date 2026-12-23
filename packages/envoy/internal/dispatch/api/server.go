@@ -1613,6 +1613,13 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	if route.RefusesClosedOwner {
 		handler = s.refuseUploadToAClosedIssue(handler)
 	}
+	if decoder == nil {
+		// The second run of the refusal of a comment with no issue and no document, outside the
+		// keyed layer, on a write whose body no decoder reads: it reads the body itself, so a
+		// copy of a message that committed while the caller held the body is refused, and no key
+		// keeps an answer (refuseOwnerlessCommentAfterBody).
+		handler = s.refuseOwnerlessCommentAfterBody(route, true, handler)
+	}
 	if decoder != nil {
 		// After the decoder has read the body and outside the keyed layer, so a value the
 		// credential lacks the scope for is refused before the handler runs and claims no
@@ -1623,6 +1630,11 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// (approve_policy.go).
 		handler = s.gateApproveOnlyStates(route, handler)
 		handler = s.gateCredentialCreationStates(route, handler)
+		// The second run of the refusal of a comment with no issue and no document, on the body
+		// the decoder read: a copy of a message that committed while the caller held the body is
+		// refused before the state gates, the authority gate and the keyed layer
+		// (refuseOwnerlessCommentAfterBody).
+		handler = s.refuseOwnerlessCommentAfterBody(route, false, handler)
 		// After the project, session and login checks and before the state check, the authority
 		// gate and the keyed layer: a JSON body is read once, bounded by the route's BodyLimit,
 		// decoded, and put back as the bytes the keyed layer fingerprints (decode_v2.go).
@@ -1646,8 +1658,6 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// a credential that lacks the row's scopes before it claims an idempotency key
 		// (gateControllerRule).
 		handler = s.gateControllerRule(route, handler)
-	}
-	if route.Method != http.MethodGet {
 		// Outside the keyed layer and the upload's spool, so a write to another project's
 		// object, into another session's own rows, or by a machine's credential that names no
 		// person claims no idempotency key and costs no body (withinProjectScope,
@@ -1661,12 +1671,6 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// check outside holds is that check's alone (withinSeenTarget): the gate carries its viewer,
 		// and both writes get the route's own answer of a missing row.
 		handler = s.holdToSight(route, handler)
-		// Just outside the sight gate and inside the session checks, so a comment with no issue
-		// and no document answers 403 THREAD_FORBIDDEN, not the gate's 404, before any of the
-		// route reads it, its body or its Idempotency-Key (refuseOwnerlessComment). A
-		// project-scoped credential's write, which the gate leaves to the project check, meets
-		// that check's refusal instead.
-		handler = s.refuseOwnerlessComment(route, handler)
 		handler = s.withinSessionScope(route, handler)
 		// Outermost of the three, so a machine's credential that names a service and no person,
 		// and that no job entry and no personless account entry minted, is told it may make no
@@ -1684,7 +1688,6 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// The sight gate of a read, just inside the prefix layer, so the row it reads is the
 		// whole id the handler reads (sight.go).
 		handler = s.holdToSight(route, handler)
-		handler = s.refuseOwnerlessComment(route, handler)
 	}
 	// Just inside the prefix layer and outside every other, so a request for an ask, or for a
 	// comment's create an issue, of a project its caller does not read is marked before any layer

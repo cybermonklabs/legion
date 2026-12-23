@@ -78,14 +78,19 @@ func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 	}
 	var attempt model.MessageDelivery
 	var committed retriedIntent
-	if err := s.recordPendingMessageDelivery(r.Context(), message, actor, delivery,
+	standing, err := s.recordPendingMessageDelivery(r.Context(), message, actor, delivery,
 		func(ctx context.Context, tx pgx.Tx, pending pendingMessageDelivery, superseded *model.MessageDelivery) error {
 			var err error
 			attempt, committed, err = s.commitMessageRetryIntent(ctx, tx, message, pending, superseded)
 			return err
 		},
-	); err != nil {
+	)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	if standing != nil {
+		WriteJSON(w, http.StatusCreated, *standing)
 		return
 	}
 	// The Retry waits for the relay's outcome of the attempt it took and answers that attempt as
@@ -497,6 +502,13 @@ type pendingMessageDelivery struct {
 // attempt rather than resuming it, and opens an attempt of its own pinned to the session that
 // attempt named - the recipient it was resolved for, whatever the message's target says now.
 //
+// An attempt the later release's rows name (model.LaterReleaseMessageAttemptSQL) is that
+// release's to send under the comment intent that names it, so the Retry neither resumes nor
+// settles one. Where no attempt of this build is takeable and such an attempt is pending, it
+// takes, opens and commits nothing, in either mode, and answers that attempt as it stands, which
+// the route answers: an attempt of its own in that mode would hand the recipient the post twice,
+// and a mode change of it is that release's to make. It answers nil for every other Retry.
+//
 // Once the call has taken or opened its attempt it runs retry before the commit, so the route
 // commits that attempt's delivery intent beside it (commitMessageRetryIntent), with superseded
 // the attempt a mode change failed.
@@ -506,10 +518,10 @@ func (s *server) recordPendingMessageDelivery(
 	actor model.Actor,
 	delivery string,
 	retry func(ctx context.Context, tx pgx.Tx, pending pendingMessageDelivery, superseded *model.MessageDelivery) error,
-) error {
+) (*model.MessageDelivery, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback(ctx)
 	// The issue is locked before the message row and the attempt rows, the order every other
@@ -518,7 +530,7 @@ func (s *server) recordPendingMessageDelivery(
 	// closed issue still takes a delivery, so the lock refuses nothing.
 	if message.IssueKey != nil {
 		if _, err := s.lockIssue(ctx, tx, *message.IssueKey); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	// FOR NO KEY UPDATE, as the accept's is: the session's reply takes an attempt row and then
@@ -535,16 +547,33 @@ func (s *server) recordPendingMessageDelivery(
 		if err := tx.QueryRow(ctx, `
 			select target, body, edited_at, deleted_at is not null from messages where id = $1 for no key update
 		`, message.ID).Scan(&target, &message.Body, &message.EditedAt, &deleted); err != nil {
-			return err
+			return nil, err
 		}
 	} else if err := tx.QueryRow(ctx, `select target from messages where id = $1 for no key update`, message.ID).Scan(&target); err != nil {
-		return err
+		return nil, err
 	}
 	// The Retry resumes or opens an attempt of the message, so it is this row that decides
 	// whether any text is left to send: a delete that committed while the Retry waited on the
 	// lock refuses it here, where the route's own check read the message before the lock.
 	if deleted {
-		return deletedPostError(refs.ItemMessage)
+		return nil, deletedPostError(refs.ItemMessage)
+	}
+	// A message with no issue to a role is the later release's: this build stores none, since
+	// its own creation appends nothing ownerless for a role, and the expiry pass would find no
+	// owner to lock for a kept copy of such a send (keptMessageAttempts). Its Retry sends and keeps
+	// nothing in either mode, and answers that release's latest attempt as it stands.
+	if message.IssueKey == nil && strings.HasPrefix(target, "role:") {
+		var number int
+		if err := tx.QueryRow(ctx, `
+			select attempt from message_deliveries where message_id = $1 order by attempt desc limit 1
+		`, message.ID).Scan(&number); err != nil {
+			return nil, err
+		}
+		attempt, err := loadMessageDeliveryAttempt(ctx, tx, message.ID, number)
+		if err != nil {
+			return nil, err
+		}
+		return &attempt, tx.Commit(ctx)
 	}
 	resolved := ResolvedMention{Target: target, Delivery: delivery}
 	var pending pendingMessageDelivery
@@ -555,6 +584,7 @@ func (s *server) recordPendingMessageDelivery(
 		select attempt, delivery, session_id, urgency, `+model.ConnectedOnlySQL+`, `+model.DeliveryClaimFreeSQL+`
 		from message_deliveries
 		where message_id = $1 and state = 'pending'
+		  and not `+model.LaterReleaseMessageAttemptSQL("message_deliveries")+`
 		order by attempt
 		limit 1
 		for update
@@ -564,7 +594,7 @@ func (s *server) recordPendingMessageDelivery(
 	var superseded *model.Event
 	switch {
 	case err != nil && !errors.Is(err, pgx.ErrNoRows):
-		return err
+		return nil, err
 	case err == nil && lapsed:
 		// Nobody holds this attempt, or whoever claimed it never came back. It keeps the
 		// recipient its row names; only an attempt stranded before anything was resolved,
@@ -591,15 +621,15 @@ func (s *server) recordPendingMessageDelivery(
 				where message_id = $1 and attempt = $2 and state = 'pending'
 				returning attempt
 			`, message.ID, stranded.Attempt, failure).Scan(&stranded.Attempt); err != nil {
-				return err
+				return nil, err
 			}
 			receipt, err := s.appendEvent(ctx, tx, messageDeliveryReceipt(message, actor, stranded, resolved.title))
 			if err != nil {
-				return err
+				return nil, err
 			}
 			superseded = &receipt
 			if err := s.insertMessageDeliveryAttempt(ctx, tx, message, actor, resolved, &pending); err != nil {
-				return err
+				return nil, err
 			}
 			break
 		}
@@ -616,15 +646,33 @@ func (s *server) recordPendingMessageDelivery(
 			returning claimed_at, session_id
 		`, message.ID, pending.attempt, resolved.Delivery, resolved.attemptSessionID,
 		).Scan(&pending.claimedAt, &pending.resolved.attemptSessionID); err != nil {
-			return err
+			return nil, err
 		}
 	default:
+		var standing int
+		err := tx.QueryRow(ctx, `
+			select attempt from message_deliveries
+			where message_id = $1 and state = 'pending'
+			  and `+model.LaterReleaseMessageAttemptSQL("message_deliveries")+`
+			order by attempt
+			limit 1
+		`, message.ID).Scan(&standing)
+		switch {
+		case err == nil:
+			attempt, err := loadMessageDeliveryAttempt(ctx, tx, message.ID, standing)
+			if err != nil {
+				return nil, err
+			}
+			return &attempt, tx.Commit(ctx)
+		case !errors.Is(err, pgx.ErrNoRows):
+			return nil, err
+		}
 		// No attempt is pending, or a live sender holds the one that is, so this Retry opens an
 		// attempt of its own rather than two senders driving the same one. The message row is
 		// locked, so the highest attempt cannot move between reading it and inserting beside it.
 		pending.resolved = resolved
 		if err := s.insertMessageDeliveryAttempt(ctx, tx, message, actor, resolved, &pending); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	var failed *model.MessageDelivery
@@ -632,15 +680,15 @@ func (s *server) recordPendingMessageDelivery(
 		failed = &stranded
 	}
 	if err := retry(ctx, tx, pending, failed); err != nil {
-		return err
+		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return err
+		return nil, err
 	}
 	if superseded != nil {
 		s.publish(ctx, *superseded)
 	}
-	return nil
+	return nil, nil
 }
 
 // finishPendingMessageDelivery builds the frame the relay sends this claimed attempt with and

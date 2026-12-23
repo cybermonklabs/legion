@@ -225,13 +225,55 @@ func (s *server) clearDeletedPostBody(
 //
 // table is the post's attempts table and owner the column naming the post in it. matches is the
 // SQL that is true of an attempt row d the read found as it stands now, over the arrays args
-// holds from $3, one element per attempt read; pending is how many were read.
+// holds from $3, one element per attempt read; pending is how many were read. laterRelease is
+// true of an attempt row d the later release's rows name, which that release settles: the read
+// leaves such an attempt out (laterReleasePending) and the settle does not reach it.
 type pendingAttemptsRead struct {
 	table, owner string
 	matches      string
+	laterRelease string
 	args         []any
 	pending      int
 }
+
+// pendingAttemptKey names one attempt of a post: its target, empty for a message's, and number.
+type pendingAttemptKey struct {
+	target  string
+	attempt int
+}
+
+// laterReleasePending answers the pending attempts of the deleted post id in table, under owner,
+// that laterRelease names: the later release settles them, so a delete leaves them pending and
+// owes no receipt for them.
+func laterReleasePending(ctx context.Context, q queryer, table, owner, laterRelease, id string) (map[pendingAttemptKey]bool, error) {
+	target := "''"
+	if table == "comment_deliveries" {
+		target = "d.target"
+	}
+	rows, err := q.Query(ctx, `
+		select `+target+`, d.attempt from `+table+` d
+		where d.`+owner+` = $1 and d.state = 'pending' and `+laterRelease, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	held := map[pendingAttemptKey]bool{}
+	for rows.Next() {
+		var key pendingAttemptKey
+		if err := rows.Scan(&key.target, &key.attempt); err != nil {
+			return nil, err
+		}
+		held[key] = true
+	}
+	return held, rows.Err()
+}
+
+// commentAttemptsLaterRelease and messageAttemptsLaterRelease are the predicates over an attempt
+// row d of a deleted post that name the later release's attempts, which the delete leaves to it.
+var (
+	commentAttemptsLaterRelease = model.LaterReleaseCommentAttemptSQL("d")
+	messageAttemptsLaterRelease = model.LaterReleaseMessageAttemptSQL("d")
+)
 
 // commentAttemptsRead is pendingAttemptsRead of the pending attempts of a comment, as its
 // delete's read found them. session_id and resolve_error are null on an attempt nothing has
@@ -247,7 +289,7 @@ func commentAttemptsRead(pending []model.CommentDelivery) pendingAttemptsRead {
 		sessions[i], resolveErrors[i] = attempt.SessionID, attempt.ResolveError
 	}
 	return pendingAttemptsRead{
-		table: "comment_deliveries", owner: "comment_id",
+		table: "comment_deliveries", owner: "comment_id", laterRelease: commentAttemptsLaterRelease,
 		matches: `exists (
 			select from unnest($3::text[], $4::int[], $5::text[], $6::text[], $7::text[])
 				as seen(target, attempt, delivery, session_id, resolve_error)
@@ -269,7 +311,7 @@ func messageAttemptsRead(pending []model.MessageDelivery) pendingAttemptsRead {
 		attempts[i], modes[i], sessions[i] = int32(attempt.Attempt), attempt.Delivery, attempt.SessionID
 	}
 	return pendingAttemptsRead{
-		table: "message_deliveries", owner: "message_id",
+		table: "message_deliveries", owner: "message_id", laterRelease: messageAttemptsLaterRelease,
 		matches: `exists (
 			select from unnest($3::int[], $4::text[], $5::text[]) as seen(attempt, delivery, session_id)
 			where (seen.attempt, seen.delivery, seen.session_id)
@@ -280,12 +322,13 @@ func messageAttemptsRead(pending []model.MessageDelivery) pendingAttemptsRead {
 	}
 }
 
-// queueDeletedPostSettlement queues the settle of every send of the deleted post still pending:
-// failed with deletedPostDeliveryError. A delivery Dispatch already sent keeps what it carried;
-// one still waiting would send the text after the delete, so it is settled here rather than left
-// to the delivery sweep. claimed_at moves with the settle, as every other settle of an attempt
-// moves it. That move tells a sender still holding the old claim that the row is no longer its own
-// only in a statement that matches the claim exactly (claimed_at = the claim it holds: the first
+// queueDeletedPostSettlement queues the settle of every send of the deleted post still pending,
+// but the later release's (pendingAttemptsRead.laterRelease): failed with deletedPostDeliveryError.
+// A delivery Dispatch already sent keeps what it carried; one still waiting would send the text
+// after the delete, so it is settled here rather than left to the delivery sweep. claimed_at moves
+// with the settle, as every other settle of an attempt moves it. That move tells a sender still
+// holding the old claim that the row is no longer its own only in a statement that matches the
+// claim exactly (claimed_at = the claim it holds: the first
 // statement of settleDeliveryAttempt). A statement that matches it by model.DeliveryClaimSinceSQL
 // counts this settle's claimed_at = now() as that sender's own claim whenever it lands less than a
 // lease after the claim held, and a relay's statement on its intent's attempt matches the
@@ -308,7 +351,7 @@ func messageAttemptsRead(pending []model.MessageDelivery) pendingAttemptsRead {
 func queueDeletedPostSettlement(b *store.WriteBatch, itemID string, read pendingAttemptsRead) {
 	b.Queue("", `
 		update `+read.table+` d set state = 'failed', error = $2, claimed_at = now()
-		where d.`+read.owner+` = $1 and d.state = 'pending'
+		where d.`+read.owner+` = $1 and d.state = 'pending' and not `+read.laterRelease+`
 		returning `+read.matches,
 		append([]any{itemID, deletedPostDeliveryError}, read.args...)...,
 	).Query(func(rows pgx.Rows) error {

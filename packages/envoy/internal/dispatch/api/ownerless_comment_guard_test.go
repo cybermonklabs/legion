@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -209,6 +210,18 @@ func requireOwnerlessRefused(t *testing.T, step string, answer *httptest.Respons
 	}
 }
 
+// normalizedAnswer is answer's status, headers and body, each with id written as <id>, so two
+// answers that differ only by the id they name read the same.
+func normalizedAnswer(answer *httptest.ResponseRecorder, id string) string {
+	var headers []string
+	for name, values := range answer.Header() {
+		headers = append(headers, name+": "+strings.Join(values, ", "))
+	}
+	slices.Sort(headers)
+	whole := fmt.Sprintf("%d\n%s\n%s", answer.Code, strings.Join(headers, "\n"), answer.Body.String())
+	return strings.ReplaceAll(whole, id, "<id>")
+}
+
 // requireControlRead fails where answer holds a text of the ownerless thread, and marks t failed
 // unless answer is 200 holding word, which an empty word always is.
 func requireControlRead(t *testing.T, step string, answer *httptest.ResponseRecorder, word string) {
@@ -331,25 +344,38 @@ func answerMembers(t *testing.T, answer *httptest.ResponseRecorder) []string {
 // the two sets differ, where a route of either has no request, and where a request of its own
 // tables, ownerlessV1Requests' and the route tour's steps of /comments/{id}, goes unsent. Each
 // request first answers 2xx as it is made, for a comment on an issue, and each read answers each
-// control as before, with its own word. Then the post's id and the reply's are each refused under
-// the route's own credential, a person's (a personal token holding the person scope, as a bearer,
-// where the route refuses a cookie) and a broker-issued token of the session the post mentions that
-// names no project, each write under an Idempotency-Key of its own, and each read that takes as_of
-// also at a time after the fixture was written. Under a token of that session that names a project,
-// each write is refused 403 PROJECT_SCOPE first, the project check answering a comment of no project
-// before the guard, and each read 403 THREAD_FORBIDDEN, which the /api/v2 document lists on each
-// operation of /api/v2. A write under its own credential that names, in Dispatch-Going-Run, a run
-// no one recorded is refused 403 THREAD_FORBIDDEN too, the guard answering before the run check's
-// 404. A key sent again is refused again rather than replayed. No row of the database but the
-// proofs and the token use a credential's check records differs once every refused request has
-// answered, request_keys holds no row under a key sent, and a write of a comment on an issue under
-// a key sent with the post is answered as a new one. A whole id no row has and a short id only the
-// post or the reply holds are each answered the 404 the route's table entry names. The thread
-// routes whose {id} names a thread of no kind, PUT /api/v1/me/threads/{id}/read and the read and
-// write of a thread's mark, answer the ownerless thread as they answer the control on the issue;
-// the answers of the session the post mentions list the post whole; and every other route whose
-// pattern holds {id}, sent either ownerless id, answers no text of the thread. No answer but that
-// list holds any text of the thread.
+// control as before, with its own word. Then the post's id and the reply's are each sent under:
+//   - the route's own credential, a person's (a personal token holding the person scope, as a
+//     bearer, where the route refuses a cookie) and a broker-issued token of the session the post
+//     mentions that names no project, each refused 403 THREAD_FORBIDDEN, each write under an
+//     Idempotency-Key of its own, and each read that takes as_of also at a time after the fixture
+//     was written;
+//   - a token of that session that names a project, under which each write is refused 403
+//     PROJECT_SCOPE by the project check first and each read 403 THREAD_FORBIDDEN;
+//   - no credential, a bearer no credential matches, and, on GET /api/v1/comments/{id} and PUT
+//     /api/v2/comments/{id}/state, a broker-issued token the broker answers inactive, each answered
+//     as an id no row has, 401;
+//   - a sign-in at a browser on a route only a bearer may call, with no Idempotency-Key, answered
+//     as an id no row has;
+//   - on a write, the route's own credential naming in Dispatch-Going-Run a run no one recorded,
+//     refused 403 THREAD_FORBIDDEN before the run check's 404.
+//
+// The /api/v2 document lists THREAD_FORBIDDEN on each operation of /api/v2 that refuses it. A key
+// sent again is refused again rather than replayed. No row of the database but the proofs and the
+// token use a credential's check records differs once every refused request has answered,
+// request_keys holds no row under a key sent, and a write of a comment on an issue under a key sent
+// with the post is answered as a new one. A whole id no row has and a short id only the post or the
+// reply holds are each answered the 404 the route's table entry names. The id of a direct message
+// that no comment holds is answered on every route exactly as an id no row has, under a person's
+// credential, a restricted member's and, on a write that sends a body, a person's with a malformed
+// body. A state write under such an id held at its body until the later build's copy of the
+// message commits is refused 403 THREAD_FORBIDDEN with no key kept, and under the project-naming
+// token 403 PROJECT_SCOPE before its body. The thread routes whose {id} names a thread of no kind,
+// PUT /api/v1/me/threads/{id}/read and the read and write of a thread's mark, answer the ownerless
+// thread as they answer the control on the issue; the answers of the session the post mentions
+// list neither the post nor the reply; and every other route whose pattern holds {id}, sent either
+// ownerless id, answers no text of the thread. The refusals and the message's answers hold again
+// once a project is private.
 func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 	t.Parallel()
 	thread := newOwnerlessThread(t)
@@ -485,7 +511,13 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 		var keys []string
 		// Each send of a token the broker answers inactive asks the broker again, and the tour's
 		// one address holds a bucket of such checks, so a read and a write carry it once a leg.
-		inactiveOn := map[string]bool{"GET /api/v1/comments/{id}": true, "PUT /api/v2/comments/{id}/state": true}
+		inactiveOn := map[string]bool{}
+		for _, name := range []string{"GET /api/v1/comments/{id}", "PUT /api/v2/comments/{id}/state"} {
+			if !slices.ContainsFunc(walk, func(step ownerlessWalkStep) bool { return step.route.Method+" "+step.route.Pattern == name }) {
+				t.Fatalf("the walk holds no %s, which carries the sends of a token the broker answers inactive", name)
+			}
+			inactiveOn[name] = true
+		}
 		for _, step := range walk {
 			read := step.route.Method == http.MethodGet
 			person := tourPerson("alice")
@@ -496,29 +528,34 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 			if read {
 				scopedCode = "THREAD_FORBIDDEN"
 			}
+			query := step.request.Query
+			forbidden := http.StatusForbidden
 			sends := []refusedSend{
-				{"its own credential", step.request.As, step.request.Query, http.StatusForbidden, "THREAD_FORBIDDEN", false, false},
-				{"a person's credential", person, step.request.Query, http.StatusForbidden, "THREAD_FORBIDDEN", false, false},
-				{"the mentioned session's token, which names no project", agent, step.request.Query, http.StatusForbidden, "THREAD_FORBIDDEN", false, false},
-				{"a session's token that names a project", scoped, step.request.Query, http.StatusForbidden, scopedCode, false, false},
+				{under: "its own credential", as: step.request.As, query: query, status: forbidden, code: "THREAD_FORBIDDEN"},
+				{under: "a person's credential", as: person, query: query, status: forbidden, code: "THREAD_FORBIDDEN"},
+				{under: "the mentioned session's token, which names no project", as: agent, query: query, status: forbidden, code: "THREAD_FORBIDDEN"},
+				{under: "a session's token that names a project", as: scoped, query: query, status: forbidden, code: scopedCode},
 				// A credential that does not resolve gets the answer an id no row has, 401, since
 				// a client renews a stale token only on a 401.
-				{"no credential", tourCaller{}, step.request.Query, http.StatusUnauthorized, "", true, false},
-				{"a bearer no credential matches", tourBearer("ownerless-guard-no-such-token"), step.request.Query, http.StatusUnauthorized, "", true, false},
+				{under: "no credential", as: tourCaller{}, query: query, status: http.StatusUnauthorized, asAbsent: true},
+				{under: "a bearer no credential matches", as: tourBearer("ownerless-guard-no-such-token"), query: query,
+					status: http.StatusUnauthorized, asAbsent: true},
 			}
 			if name := step.route.Method + " " + step.route.Pattern; inactiveOn[name] {
 				inactiveOn[name] = false
-				sends = append(sends, refusedSend{"a broker-issued token the broker answers inactive", inactive, step.request.Query, http.StatusUnauthorized, "", true, false})
+				sends = append(sends, refusedSend{under: "a broker-issued token the broker answers inactive", as: inactive, query: query,
+					status: http.StatusUnauthorized, asAbsent: true})
 			}
 			if step.route.Auth == authBearer {
-				// A route only a bearer may call refuses a browser's sign-in whatever id it names.
-				sends = append(sends, refusedSend{"a sign-in at a browser", tourPerson("alice"), step.request.Query, 0, "", true, true})
+				// A route only a bearer may call refuses a browser's sign-in whatever id it names,
+				// with any status the route answers an id no row has.
+				sends = append(sends, refusedSend{under: "a sign-in at a browser", as: tourPerson("alice"), query: query, asAbsent: true, keyless: true})
 			}
 			if step.route.Read.AsOf == asOfAnswers {
-				at := withQueryValue(step.request.Query, "as_of", asOf)
+				at := withQueryValue(query, "as_of", asOf)
 				sends = append(sends,
-					refusedSend{"a person's credential, as of " + asOf, person, at, http.StatusForbidden, "THREAD_FORBIDDEN", false, false},
-					refusedSend{"the mentioned session's token, as of " + asOf, agent, at, http.StatusForbidden, "THREAD_FORBIDDEN", false, false},
+					refusedSend{under: "a person's credential, as of " + asOf, as: person, query: at, status: forbidden, code: "THREAD_FORBIDDEN"},
+					refusedSend{under: "the mentioned session's token, as of " + asOf, as: agent, query: at, status: forbidden, code: "THREAD_FORBIDDEN"},
 				)
 			}
 			for _, id := range []string{post, reply} {
@@ -600,9 +637,18 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 			answer.Code, contracts.IdempotencyReplayedHeader, answer.Header().Get(contracts.IdempotencyReplayedHeader), answer.Body.String())
 	}
 
-	// A message's id is answered as a comment nobody holds, by the guard itself: the later build
-	// copies each message into a comment with no issue and no document under the message's own id,
-	// and that copy must not meet the route's own read.
+	missing := uuid.NewString()
+	for _, step := range walk {
+		status, code := notFoundOf(step.route)
+		for _, id := range []string{missing, post[:8], reply[:8]} {
+			requireOwnerlessRefused(t, step.name+" of "+id, tour.send(t, step.route, step.request.withID(id), ""), status, code)
+		}
+	}
+
+	// A message's id that no comment holds passes both runs of the refusal, and every route answers
+	// it exactly as it answers an id no row holds, from the same layers: the guard tells no caller
+	// whether a message exists. The later build copies each message into a comment with no issue
+	// and no document under the message's own id.
 	const messageMarker = "Bramblecote"
 	directMessage := func() string {
 		t.Helper()
@@ -613,33 +659,85 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 		return decodeBody[model.Message](t, sent).ID
 	}
 	message := directMessage()
-	missing := uuid.NewString()
-	for _, step := range walk {
-		status, code := notFoundOf(step.route)
-		for _, id := range []string{missing, post[:8], reply[:8], message} {
-			requireOwnerlessRefused(t, step.name+" of "+id, tour.send(t, step.route, step.request.withID(id), ""), status, code)
+	restricted := "ownerless-guard-restricted@example.com"
+	seedMember(t, tour.database, tour.served.deps, restricted, "restricted", tour.project(t))
+	// answeredAsMissing sends each step of the walk with the message's id and with an id no row
+	// holds, under a person's credential, a restricted member's and, on a write that sends a body,
+	// a person's with a malformed body, and fails where the two answers differ but by the id.
+	answeredAsMissing := func(beside string) {
+		t.Helper()
+		type idSend struct {
+			under     string
+			as        tourCaller
+			malformed bool
+		}
+		for _, step := range walk {
+			person := tourPerson("alice")
+			if step.route.Auth == authBearer {
+				person = tourBearer(tour.personToken)
+			}
+			sends := []idSend{
+				{under: "a person's credential", as: person},
+				{under: "a restricted member's credential", as: tourPerson(restricted)},
+			}
+			if step.route.Method != http.MethodGet && step.request.Body != nil {
+				sends = append(sends, idSend{under: "a person's credential, with a malformed body", as: person, malformed: true})
+			}
+			for _, send := range sends {
+				absent := uuid.NewString()
+				answers := map[string]string{}
+				for _, id := range []string{absent, message} {
+					request := step.request.withID(id)
+					request.As, request.Key = send.as, ""
+					sending := tour.request(t, step.route, request, "")
+					if send.malformed {
+						sending.Body, sending.ContentLength = io.NopCloser(strings.NewReader("{")), 1
+					}
+					answer := tour.serve(sending)
+					if strings.Contains(answer.Body.String(), messageMarker) {
+						t.Fatalf("%s of the message %s under %s%s answered its text: %s", step.name, id, send.under, beside, answer.Body.String())
+					}
+					answers[id] = normalizedAnswer(answer, id)
+				}
+				if answers[message] != answers[absent] {
+					t.Errorf("%s under %s%s answers a message's id that no comment holds otherwise than an id no row holds:\n%s\nwant\n%s",
+						step.name, send.under, beside, answers[message], answers[absent])
+				}
+			}
 		}
 	}
-	// A state write held at its body until the copy commits would read the copy and answer it
-	// whole, since a body of open on an open thread writes nothing, whoever sends it. Under a
-	// project-naming credential the project check refuses the id before the body, as it refuses any
-	// id no comment holds.
-	const open = `{"state":"open"}`
+	answeredAsMissing("")
+
+	// A write held at its body read while the message's copy commits meets the second run of the
+	// refusal, after the body and before the keyed layer: 403 THREAD_FORBIDDEN, no text, and no key
+	// keeps an answer. The /api/v2 state write's body is read by its decoder; the /api/v1 edit has
+	// none, so the second run reads its body itself. Under a project-naming credential the project
+	// check refuses the id before the body, as it refuses any id no comment holds.
+	v1Edit := walk[slices.IndexFunc(walk, func(step ownerlessWalkStep) bool {
+		return step.route.Method+" "+step.route.Pattern == "PATCH /api/v1/comments/{id}"
+	})]
+	editBody, err := json.Marshal(v1Edit.request.Body)
+	if err != nil {
+		t.Fatalf("encode the /api/v1 edit's body: %v", err)
+	}
 	stateWrite := tour.requireMounted(t, http.MethodPut, "/comments/{id}/state")
-	notFound, notFoundCode := notFoundOf(stateWrite)
 	for _, held := range []struct {
+		route  apiRoute
+		body   string
 		under  string
 		as     tourCaller
 		status int
 		code   string
 	}{
-		{"a person's credential", tourPerson("alice"), notFound, notFoundCode},
-		{"a session's token that names a project", scoped, http.StatusForbidden, "PROJECT_SCOPE"},
+		{stateWrite, `{"state":"open"}`, "a person's credential", tourPerson("alice"), http.StatusForbidden, "THREAD_FORBIDDEN"},
+		{stateWrite, `{"state":"open"}`, "a session's token that names a project", scoped, http.StatusForbidden, "PROJECT_SCOPE"},
+		{v1Edit.route, string(editBody), "a person's credential", tourPerson("alice"), http.StatusForbidden, "THREAD_FORBIDDEN"},
 	} {
 		id := directMessage()
-		sending := tour.request(t, stateWrite, tourRequest{Path: map[string]string{"id": id}, As: held.as}, "")
-		body := &heldBody{reached: make(chan struct{}), release: make(chan struct{}), rest: strings.NewReader(open)}
-		sending.Body, sending.ContentLength = io.NopCloser(body), int64(len(open))
+		key := "ownerless-guard-held-" + uuid.NewString()
+		sending := tour.request(t, held.route, tourRequest{Path: map[string]string{"id": id}, As: held.as}, key)
+		body := &heldBody{reached: make(chan struct{}), release: make(chan struct{}), rest: strings.NewReader(held.body)}
+		sending.Body, sending.ContentLength = io.NopCloser(body), int64(len(held.body))
 		served := make(chan *httptest.ResponseRecorder, 1)
 		go func() { served <- tour.serve(sending) }()
 		var answer *httptest.ResponseRecorder
@@ -653,9 +751,17 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 			close(body.release)
 			answer = <-served
 		}
+		name := held.route.Method + " " + strings.Replace(held.route.Pattern, "{id}", id, 1)
 		if strings.Contains(answer.Body.String(), messageMarker) || answer.Code != held.status || decodeBody[refusedAnswer](t, answer).Code != held.code {
-			t.Fatalf("PUT /api/v2/comments/%s/state under %s, held at its body until the message's copy landed: status=%d body=%s, want %d %s with no text of the message",
-				id, held.under, answer.Code, answer.Body.String(), held.status, held.code)
+			t.Fatalf("%s under %s, held at its body until the message's copy landed: status=%d body=%s, want %d %s with no text of the message",
+				name, held.under, answer.Code, answer.Body.String(), held.status, held.code)
+		}
+		var stored int
+		if err := tour.database.Pool.QueryRow(context.Background(), `select count(*) from request_keys where idempotency_key = $1`, key).Scan(&stored); err != nil {
+			t.Fatalf("count the request keys under %s: %v", key, err)
+		}
+		if stored != 0 {
+			t.Errorf("%s under %s, held at its body: request_keys holds %d rows under its key, want none", name, held.under, stored)
 		}
 	}
 
@@ -755,9 +861,10 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 	// Once a project is private, the sight gate holds every caller but the server to the rows it
 	// sees, and a comment with no issue and no document is none of them: each refusal stands, never
 	// the 404 of a comment nobody holds, which a client would read as a deleted post while release 1
-	// answers it 200.
+	// answers it 200, and a message's id is still answered as an id no row holds.
 	madePrivateUntilHeld(t, tour, tour.project(t))
 	refuseEach(", beside a private project")
+	answeredAsMissing(", beside a private project")
 }
 
 // heldBody is a request body whose first read waits: it closes reached, then reads nothing until

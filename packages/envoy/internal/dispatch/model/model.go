@@ -3740,6 +3740,13 @@ func OwnerlessCommentSQL(alias string) string {
 // of one id with no comment.created of its own, which is a message that release carried into
 // comments. A post that release writes in a thread it moved onto an issue or a document has its
 // comment.created, so this build relays its comment intent as one of its own.
+//
+// Its arm of a carried post is true of any id that a messages row holds and that no
+// comment.created names, and every message of this build has no comment.created, so a caller
+// applies it to a comment only: the expiry pass never tells apart a kept-expiry notice that names a
+// message (internal/dispatch/outbox, settleKeptDelivery), and the prune deletes a
+// kept_delivery_expiries row of post kind message at the bound whatever its post
+// (internal/dispatch/store, PruneKeptDeliveryExpiries).
 func LaterReleasePostSQL(id string) string {
 	return `(coalesce((select ` + OwnerlessCommentSQL("later_post") + `
 			from comments later_post where later_post.id = ` + id + `), false)

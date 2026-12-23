@@ -351,15 +351,20 @@ func seedLaterReplyRetry(t *testing.T, db *store.Store, reply string) string {
 	return intent
 }
 
-// seedLaterRetryMirrors writes count replies on T-1 to s-mirrored as seedLaterReplyRetry leaves
-// one, each a comment and the message of one id with its comment.created, published: the message
-// side's attempt 1 failed and its attempt 2, a Retry of this build, sent under its message intent,
-// settled; and the later release's mirror of both on the comment side, attempt 2 pending under a
-// claim that lapsed 66 hours ago, inside the duplicate window and before any attempt an older
-// build left in the test. Each mirrored attempt is one the adoption's comment arm would owe but
+// seedLaterRetryMirrors writes count replies on T-1 to s-mirrored, each a comment and the message
+// of one id with its comment.created, published, and a Retry of this build of each as a message:
+// the message side's attempt 1 failed and its attempt 2, the Retry's, pending under a claim that
+// lapsed 66 hours ago, inside the duplicate window and before any attempt an older build left in
+// the test, and the later release's mirror of both on the comment side, in step. The Retry's
+// message intent, first tried 30 hours after it committed, is bounded by its window alone, and
+// waits out a back-off three hours out, past every back-off of the later release's intents in the
+// test. That intent and the message attempt it names are this build's own rows - no comment
+// intent names the attempt (model.LaterReleaseIntentSQL) - whose claim this build's outbox renews
+// and whose back-off wakes its intent pass, so the test holds the mirrors' comment side alone to
+// the later release's rows. Each mirrored attempt is one the adoption's comment arm would owe but
 // for the message intent that names it (model.LaterReleaseCommentAttemptSQL): its comment has an
-// issue and a comment.created, and it is its mention's attempt, held by no sender. It answers the
-// posts.
+// issue and a comment.created, and it is its mention's attempt, pending and held by no sender. It
+// answers the posts.
 func seedLaterRetryMirrors(t *testing.T, db *store.Store, count int) []string {
 	t.Helper()
 	target := "session:" + laterMirror
@@ -375,28 +380,28 @@ func seedLaterRetryMirrors(t *testing.T, db *store.Store, count int) []string {
 		       false, now()
 		from unnest($1::uuid[]) p(id)
 	`, posts, relayIssue, author)
-	laterExec(t, db, "the mirrored replies' message attempts, the Retry's sent", `
+	laterExec(t, db, "the mirrored replies' message attempts, the Retry's pending", `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, error, claimed_at, created_at,
 		                                requested_by)
 		select id, 1, 'steer', $2, 'failed', 'not sent: the listener refused it', now() - interval '67 hours',
 		       now() - interval '67 hours', $3::jsonb from unnest($1::uuid[]) id
 		union all
-		select id, 2, 'steer', $2, 'sent', null, now() - interval '66 hours', now() - interval '66 hours', $3::jsonb
+		select id, 2, 'steer', $2, 'pending', null, now() - interval '66 hours', now() - interval '66 hours', $3::jsonb
 		from unnest($1::uuid[]) id
 	`, posts, laterMirror, author)
-	laterExec(t, db, "the Retries' message intents, settled", `
+	laterExec(t, db, "the Retries' message intents, backed off", `
 		insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery,
-		                              dedupe_id, state, attempt_count, claimed_at, first_tried_at, created_at, settled_at)
-		select 'message', p.id, $3, 2, 'issue:' || $4, $5, 'direct', 'steer', p.key, 'sent', 1,
-		       now() - interval '66 hours', now() - interval '66 hours', now() - interval '66 hours',
-		       now() - interval '66 hours'
+		                              dedupe_id, claimed_at, attempt_count, next_attempt_at, first_tried_at, last_error,
+		                              created_at)
+		select 'message', p.id, $3, 2, 'issue:' || $4, $5, 'direct', 'steer', p.key, d.claimed_at, 1,
+		       now() + interval '3 hours', d.created_at + interval '30 hours', 'the listener was not up', d.created_at
 		from unnest($1::uuid[], $2::text[]) p(id, key)
+		join message_deliveries d on d.message_id = p.id and d.attempt = 2
 	`, posts, keys, target, relayIssue, laterMirror)
-	laterExec(t, db, "the later release's mirror of the attempts, its attempt 2 pending", `
+	laterExec(t, db, "the later release's mirror of the attempts", `
 		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, error, claimed_at,
 		                                created_at, requested_by)
-		select message_id, $2, attempt, delivery, session_id, case when attempt = 2 then 'pending' else state end, error,
-		       claimed_at, created_at, requested_by
+		select message_id, $2, attempt, delivery, session_id, state, error, claimed_at, created_at, requested_by
 		from message_deliveries where message_id = any($1::uuid[])
 	`, posts, target)
 	return posts
@@ -404,16 +409,16 @@ func seedLaterRetryMirrors(t *testing.T, db *store.Store, count int) []string {
 
 // seedLaterNamedMessageAttempts writes count posts the later release carried into comments on
 // T-1, to s-named, each a comment and the message of one id with no comment.created: the message's
-// attempt 1, pending under a claim that lapsed 65 hours ago, inside the duplicate window and
-// before any attempt an older build left in the test, and the later release's copy of it on the
-// comment side, sent under its comment intent, settled. Each message attempt is one the
-// adoption's message arm would owe but for the comment intent that names it
-// (model.LaterReleaseMessageAttemptSQL): it is its message's latest, pending and held by no
-// sender. It answers the posts.
+// attempt 1 and the later release's copy of it on the comment side, pending in step under a claim
+// that lapsed 65 hours ago, inside the duplicate window and before any attempt an older build left
+// in the test, and the copy's comment intent, first tried a minute after it committed and waiting
+// out a back-off. Each message attempt is one the adoption's message arm would owe but for the
+// comment intent that names it (model.LaterReleaseMessageAttemptSQL): it is its message's latest,
+// pending and held by no sender. It answers the posts.
 func seedLaterNamedMessageAttempts(t *testing.T, db *store.Store, count int) []string {
 	t.Helper()
 	target := "session:" + laterNamed
-	posts := seedLaterBatchPosts(t, db, count, "s-named, a message the later release carried and sent, ", laterNamed)
+	posts := seedLaterBatchPosts(t, db, count, "s-named, a message the later release carried, ", laterNamed)
 	keys := make([]string, len(posts))
 	for i, post := range posts {
 		keys[i] = model.CommentMentionIdempotencyKey(post, target, "steer")
@@ -423,19 +428,20 @@ func seedLaterNamedMessageAttempts(t *testing.T, db *store.Store, count int) []s
 		select id, 1, 'steer', $2, 'pending', now() - interval '65 hours', now() - interval '65 hours', $3::jsonb
 		from unnest($1::uuid[]) id
 	`, posts, laterNamed, laterJSON(t, laterAuthor))
-	laterExec(t, db, "the comment side's copies of the attempts, sent", `
+	laterExec(t, db, "the comment side's copies of the attempts, pending", `
 		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at, created_at,
 		                                requested_by)
-		select message_id, $2, attempt, delivery, session_id, 'sent', claimed_at, created_at, requested_by
+		select message_id, $2, attempt, delivery, session_id, state, claimed_at, created_at, requested_by
 		from message_deliveries where message_id = any($1::uuid[])
 	`, posts, target)
-	laterExec(t, db, "the copies' comment intents, settled", `
+	laterExec(t, db, "the copies' comment intents, backed off", `
 		insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery,
-		                              dedupe_id, state, attempt_count, claimed_at, first_tried_at, created_at, settled_at)
-		select 'comment', p.id, $3, 1, 'issue:' || $4, $5, 'mention', 'steer', p.key, 'sent', 1,
-		       now() - interval '65 hours', now() - interval '65 hours', now() - interval '65 hours',
-		       now() - interval '65 hours'
+		                              dedupe_id, claimed_at, attempt_count, next_attempt_at, first_tried_at, last_error,
+		                              created_at)
+		select 'comment', p.id, $3, 1, 'issue:' || $4, $5, 'mention', 'steer', p.key, d.claimed_at, 1,
+		       now() + interval '1 hour', d.created_at + interval '1 minute', 'the listener was not up', d.created_at
 		from unnest($1::uuid[], $2::text[]) p(id, key)
+		join comment_deliveries d on d.comment_id = p.id and d.target = $3 and d.attempt = 1
 	`, posts, keys, target, relayIssue, laterNamed)
 	return posts
 }
@@ -487,8 +493,8 @@ func seedLaterRoleExpiries(t *testing.T, db *store.Store, client *bus.Client) la
 		forward bool
 		behind  keptDeliveryKind
 	}{
-		{new(laterOwnedIssue), false, keptDeliveryKinds[1]},
-		{nil, true, keptDeliveryKinds[0]},
+		{new(laterOwnedIssue), false, keptDeliveryKindOf(t, listenerwire.DispatchPostMessage)},
+		{nil, true, keptDeliveryKindOf(t, listenerwire.DispatchPostComment)},
 	} {
 		post := laterString(t, db, "the carried role post", `
 			insert into comments (issue_key, author, body) values ($1, $2, 'A message to the role, carried into comments.')
@@ -529,6 +535,18 @@ func seedLaterRoleExpiries(t *testing.T, db *store.Store, client *bus.Client) la
 	}
 	expiries.last = lastNotice(t, client, bus.KeptExpiredSubject(laterRole))
 	return expiries
+}
+
+// keptDeliveryKindOf is the kind of keptDeliveryKinds whose post is post.
+func keptDeliveryKindOf(t *testing.T, post string) keptDeliveryKind {
+	t.Helper()
+	for _, kind := range keptDeliveryKinds {
+		if kind.post == post {
+			return kind
+		}
+	}
+	t.Fatalf("no kept delivery kind is of post %q", post)
+	return keptDeliveryKind{}
 }
 
 // seedLaterBatchPosts writes count posts on T-1 to session, each a comment and the message of one

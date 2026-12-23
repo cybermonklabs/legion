@@ -85,11 +85,11 @@ var laterPlanSizes = []int{1000, 16000}
 //     attempt the later release mirrored to the comment side, both claims lapsed;
 //   - two full batches (batchSize each), older than any attempt an older build left and owed but
 //     for an intent that names each, which only the adoption's read leaves out: replies on T-1 to
-//     s-mirrored, each with a Retry of this build as a message, sent, which the later release
-//     mirrored to the comment side, pending there under a claim that lapsed 66 hours ago; and
-//     posts on T-1 the later release carried into comments, to s-named, whose message attempt is
-//     pending under a claim that lapsed 65 hours ago and whose comment side was sent under its
-//     comment intent;
+//     s-mirrored, each with a Retry of this build as a message, pending under a claim that lapsed
+//     66 hours ago, its message intent waiting out a back-off three hours out, which the later
+//     release mirrored to the comment side in step; and posts on T-1 the later release carried
+//     into comments, to s-named, whose message attempt and its comment side are pending in step
+//     under a claim that lapsed 65 hours ago, named by a comment intent that waits out a back-off;
 //   - two posts to the role later-kept that it carried into comments, one on T-2 and one on no
 //     issue and no document, each with its attempt on both sides queued with no session and no
 //     reply under the copy of its delivery kept on the role's kept lane, which names it as a
@@ -122,12 +122,14 @@ var laterPlanSizes = []int{1000, 16000}
 // nothing. With the holder at rest the edit's event is published, to T-1's topic and to s-edited's,
 // with no relay destination for its intent. Then, after three more passes, each with a claim
 // renewal, and a read of when the intent pass is next due, every one of the later release's rows
-// reads as it did, the stand-in listener took one send of each intent of this build and of the
-// reply's and nothing else but the failed tries of the messages to s-flaky and to s-adopted, this
-// build's Retries of the carried direct message and broadcast copy were neither tried nor sent, the
-// pass names no wake for the back-offs of the later release's intents, the abandoned attempt is not
-// settled, and, with comments, messages and events at the row counts of the package's plan test,
-// none of the outbox's reads scans them whole or reads them by no index condition.
+// reads as it did, the comment side it mirrored of this build's Retries among them, the stand-in
+// listener took one send of each intent of this build and of the reply's and nothing else but the
+// failed tries of the messages to s-flaky and to s-adopted, this build's Retries of the carried
+// direct message and broadcast copy were neither tried nor sent, the pass names its next wake at
+// the back-off of this build's Retries of the mirrored replies and none earlier for the back-offs
+// of the later release's intents, the abandoned attempt is not settled, and, with comments,
+// messages and events at the row counts of the package's plan test, none of the outbox's reads
+// scans them whole or reads them by no index condition.
 func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -215,11 +217,11 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	laterExec(t, db, "the earlier message's event, held unpublished",
 		`update events set next_attempt_at = now() + interval '1 hour' where id = $1`, earlierEvent)
 
-	laterPosts := append([]string{direct.post, direct.abandonedPost, past, carried, claimFree, retried, cast, owedCopy}, mirrors...)
-	laterPosts = append(laterPosts, named...)
+	laterPosts := append([]string{direct.post, direct.abandonedPost, past, carried, claimFree, retried, cast, owedCopy}, named...)
 	laterPosts = append(laterPosts, roleExpiries.carried...)
 	before := storetest.LaterReleaseRows(t, db, laterPosts, laterRowReads...)
-	mirroredBefore := storetest.LaterReleaseRows(t, db, []string{reply}, laterMirroredReads...)
+	mirrored := append([]string{reply}, mirrors...)
+	mirroredBefore := storetest.LaterReleaseRows(t, db, mirrored, laterMirroredReads...)
 
 	statements := &storetest.StatementArgsRecorder{}
 	deps := rig.deps(t)
@@ -433,8 +435,21 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 		}
 	}
 
-	if due := outbox.nextIntentPass(ctx, false, time.Time{}); due.relaying {
-		t.Errorf("the intent pass names a wake in %s with only the later release's intents waiting out a back-off, want none", due.relay)
+	var mirrorsDue *int64
+	if err := db.Pool.QueryRow(ctx, `
+		select (extract(epoch from min(next_attempt_at) - now()) * 1000000)::bigint from delivery_intents
+		where post_kind = 'message' and post_id = any($1::uuid[]) and state = 'pending'
+	`, mirrors).Scan(&mirrorsDue); err != nil {
+		t.Fatalf("read when this build's Retries of the mirrored replies are next due: %v", err)
+	}
+	if mirrorsDue == nil {
+		t.Fatalf("this build's Retries of the mirrored replies have no pending intent, want each still waiting out its back-off")
+	}
+	mirrorsWait := time.Duration(*mirrorsDue) * time.Microsecond
+	if due := outbox.nextIntentPass(ctx, false, time.Time{}); !due.relaying || (due.relay-mirrorsWait).Abs() > time.Minute {
+		t.Errorf("the intent pass names a wake in %s (relaying %t), want one at the back-off of this build's Retries of the "+
+			"mirrored replies, %s out, and none earlier for the later release's intents waiting out a back-off",
+			due.relay, due.relaying, mirrorsWait)
 	}
 	abandoned := mentionComment{ctx: ctx, deps: deps, id: carried, event: model.Event{
 		IssueKey: new(relayIssue), Type: "comment.created", Actor: laterAuthor,
@@ -447,8 +462,8 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	if after := storetest.LaterReleaseRows(t, db, laterPosts, laterRowReads...); !maps.Equal(after, before) {
 		t.Errorf("the later release's rows changed:\n%s", storetest.LaterReleaseDiff(before, after))
 	}
-	if after := storetest.LaterReleaseRows(t, db, []string{reply}, laterMirroredReads...); !maps.Equal(after, mirroredBefore) {
-		t.Errorf("the comment attempt the later release mirrored of this build's Retry changed:\n%s",
+	if after := storetest.LaterReleaseRows(t, db, mirrored, laterMirroredReads...); !maps.Equal(after, mirroredBefore) {
+		t.Errorf("the comment attempts the later release mirrored of this build's Retries changed:\n%s",
 			storetest.LaterReleaseDiff(mirroredBefore, after))
 	}
 
@@ -499,10 +514,7 @@ func laterAwaitSettled(t *testing.T, db *store.Store, what string, intents map[s
 // release's carried posts: failed with its envelope cleared, and one receipt of it.
 func requireLaterRoleExpiriesPassed(t *testing.T, db *store.Store, expiries laterRoleExpiries) {
 	t.Helper()
-	ends := map[string]keptDeliveryExpiryRow{}
-	for _, end := range keptDeliveryExpiryRows(t, db) {
-		ends[end.envelope] = end
-	}
+	ends := keptDeliveryEnds(t, db)
 	if !maps.Equal(ends, expiries.ends) {
 		t.Errorf("the recorded ends of kept deliveries are %+v, want the end of each copy whose notice the pass read, %+v", ends, expiries.ends)
 	}
@@ -527,10 +539,7 @@ func requireCarriedEndsOutliveThePrune(t *testing.T, db *store.Store, holder uui
 	}
 	want := maps.Clone(expiries.ends)
 	maps.DeleteFunc(want, func(_ string, end keptDeliveryExpiryRow) bool { return !slices.Contains(expiries.carried, end.post) })
-	ends := map[string]keptDeliveryExpiryRow{}
-	for _, end := range keptDeliveryExpiryRows(t, db) {
-		ends[end.envelope] = end
-	}
+	ends := keptDeliveryEnds(t, db)
 	if !maps.Equal(ends, want) {
 		t.Errorf("the ends of kept deliveries past their retention after the prune are %+v, want only the carried posts', %+v", ends, want)
 	}
@@ -598,8 +607,9 @@ func (r *laterRelays) passesOf(id string) []int {
 }
 
 // laterRowReads are the reads of every row of a post the later release wrote, by table, and
-// laterMirroredReads those of the comment attempt 2 it mirrored of the reply's Retry. Each answers
-// its rows as JSON in a fixed order, or a count, with $1 the posts' ids.
+// laterMirroredReads those of the comment attempt 2 it mirrored of each Retry of this build as a
+// message, the reply's and the mirrored replies'. Each answers its rows as JSON in a fixed order,
+// or a count, with $1 the posts' ids.
 var (
 	laterRowReads = slices.Concat(storetest.PostCommentSideReads, []string{storetest.PostFallbackCopiesRead},
 		storetest.PostMessageSideReads)

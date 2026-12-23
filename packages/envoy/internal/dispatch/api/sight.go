@@ -503,15 +503,18 @@ func viewerReadRefusal(err error) error {
 // answer, the gate's own 404 (sightNotFound), before any of those reads the request. No
 // idempotency key is claimed, the route decodes no body, and no header or word of the route's own
 // answer tells the two apart. (The outer drain still reads what is left of the body while the
-// answer is written, alike for both.)
+// answer is written, alike for both.) On the path it holds to the class, a comment with no issue
+// and no document is refused first (refuseOwnerlessComment), so the gate's 404 never answers it.
 func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	held := s.holdToSightClass(route, next)
+	held := s.refuseOwnerlessComment(route, s.holdToSightClass(route, next))
 	if holdsEveryCaller(route) {
 		return held
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		r, listed, left := s.leftToTheProjectCheck(r)
-		if left {
+		if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
+			r = s.withResolvedCaller(r)
+		}
+		if listed, scoped := s.callerProject(r); scoped {
 			r, viewer, resolved, err := s.requestViewerOf(r)
 			if err != nil {
 				s.writeAuthenticationError(w, r, err)
@@ -525,18 +528,6 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 		}
 		held(w, r)
 	}
-}
-
-// leftToTheProjectCheck reports whether holdToSight leaves r to the project check rather than
-// holding it to its route's class: a project-scoped credential's write. Its callers ask it only
-// of a route holdsEveryCaller does not hold for every caller, and test that once, when they mount.
-// It answers r with its caller resolved, and the project that credential lists.
-func (s *server) leftToTheProjectCheck(r *http.Request) (*http.Request, string, bool) {
-	if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
-		r = s.withResolvedCaller(r)
-	}
-	listed, scoped := s.callerProject(r)
-	return r, listed, scoped
 }
 
 // holdsEveryCaller reports whether holdToSight holds route to its class for every caller, leaving
