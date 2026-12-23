@@ -112,4 +112,54 @@ theorem noRetryCursorPersists {r : Runner { request := .dropsTimedOutRetry }} {n
 #print axioms lostWorkReplyRetryCut
 #print axioms noWireReceiptRefutesRequests
 
+/-- Lifts the actual work request wire edge without changing the fleet,
+possibly empty mailbox, or any part of the execution that authored the reply. -/
+theorem rawReplyStepComposes {rules : Rules} {s : RuleRunner.State}
+    {before after : RequestTransport.Cursor} {owner : Part} {e : RequestTransport.Event}
+    (cursor : s.request = some before) (unbuffered : s.native.pendingInput = none)
+    (wire : RequestTransport.Step rules.request s.fleet before owner e after)
+    (sender : RuleRunner.SenderState) :
+    ComposedStep rules s sender owner (.request e) none { s with request := some after } sender := by
+  refine ⟨.request _ cursor wire, rfl, Or.inr (Or.inl ?_)⟩
+  simp [RuleRunner.Rules.allowsNormal, unbuffered]
+
+/-- The concrete in-flight committed reply is lost on the identical edge
+under either policy. At the resulting cut the exact original retry is
+enabled and the selected mutant only permits the separately scripted replay. -/
+theorem configuredLostReplyFork (s : RuleRunner.State)
+    (accepted : s.fleet = RequestTransport.accepted)
+    (mounted : s.request = some (RequestTransport.onWire .committed))
+    (unbuffered : s.native.pendingInput = none) (sender : RuleRunner.SenderState) :
+    let lost := { s with request := some RequestTransport.lost }
+    ComposedStep Original s sender .daemon (.request (.lose 5)) none lost sender ∧
+    ComposedStep { request := .dropsTimedOutRetry } s sender .daemon (.request (.lose 5)) none lost sender ∧
+    ComposedStep Original lost sender .daemon (.request (.retry 5)) none
+      { lost with request := some RequestTransport.retried } sender ∧
+    (∀ owner event t, RuleRunner.Step { request := .dropsTimedOutRetry } lost owner (.request event) t →
+      event = .replay 5 .committed) := by
+  intro lost
+  obtain ⟨original, bad, retry, _, stuck⟩ := lostWorkReplyRetryCut
+  have exactOriginal : RequestTransport.Step .original s.fleet (RequestTransport.onWire .committed)
+      .daemon (.lose 5) RequestTransport.lost := accepted.symm ▸ original
+  have exactBad : RequestTransport.Step .dropsTimedOutRetry s.fleet (RequestTransport.onWire .committed)
+      .daemon (.lose 5) RequestTransport.lost := accepted.symm ▸ bad
+  have exactRetry : RequestTransport.Step .original lost.fleet RequestTransport.lost
+      .daemon (.retry 5) RequestTransport.retried := accepted.symm ▸ retry
+  refine ⟨rawReplyStepComposes mounted unbuffered exactOriginal sender,
+    rawReplyStepComposes mounted unbuffered exactBad sender,
+    rawReplyStepComposes rfl unbuffered exactRetry sender, ?_⟩
+  intro owner event t step
+  have requestStep {before after : RuleRunner.State} {part action}
+      (move : RuleRunner.Step { request := .dropsTimedOutRetry } before part (.request action) after) :
+      ∃ c d, before.request = some c ∧ RequestTransport.Step .dropsTimedOutRetry before.fleet c part action d := by
+    cases move
+    exact ⟨_, _, by assumption, by assumption⟩
+  obtain ⟨c, d, before, edge⟩ := requestStep step
+  have same : RequestTransport.lost = c := Option.some.inj before
+  subst c
+  exact stuck owner event d (accepted ▸ edge)
+
+#print axioms rawReplyStepComposes
+#print axioms configuredLostReplyFork
+
 end Engine.V7.Proofs.R12b
