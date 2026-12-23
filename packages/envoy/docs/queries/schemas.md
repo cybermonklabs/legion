@@ -39,7 +39,7 @@ The files read three columns of an entry:
 | `severity` | `VARCHAR` | The entry's severity. |
 | `jsonPayload` | `JSON` | The line's keys, each taken out by its name. |
 
-Each line that `eventline` writes, a mark line among them, carries `event`, `program`, `replica`, `lifetime_id`, `lifetime_start` and `line` under `jsonPayload`; the listener's census records carry `msg` `envoy census record`, `kind`, `record_seq`, `replica`, `lifetime_id` and `lifetime_start`.
+Each line that `eventline` writes, a mark line among them, carries `event`, `program`, `replica`, `lifetime_id`, `lifetime_start` and `line` under `jsonPayload`; the listener's census records carry `msg` `envoy census record`, `kind`, `record_seq`, `replica`, `lifetime_id`, `lifetime_start` and `ts`, the record's own time, which no file here reads: each file reads an entry's time from the entry's `timestamp`.
 A copy that runs again over the same hours repeats entries, so a file that counts entries counts each pair of `lifetime_id` and `line`, or of `lifetime_id` and `record_seq`, once.
 
 ## The stream read

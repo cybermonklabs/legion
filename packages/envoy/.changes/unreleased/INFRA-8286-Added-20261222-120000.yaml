@@ -13,7 +13,9 @@ body: |-
   `replica`, `lifetime_id`, `lifetime_start` and `line`, the next number of a sequence every line
   of the process takes. Every 60 seconds each program writes an `envoy.mark` line with the last
   number it issued, and the listener's mark also names the roles it holds, so a lost line shows as
-  a gap.
+  a gap. A write never waits for standard error: a line the queue (4096 lines and 4 MiB) has no
+  room for is lost and shows as a gap, and each program writes what is queued before it exits,
+  within its own stop budget.
   At production's rates the lines are about 6 to 7 million a day, about $4 a day in Cloud Logging,
   and `dispatch-ci`'s add at most about 2 million a day, about $1 a day, by GitHub's webhook rate on
   2026-12-01;
