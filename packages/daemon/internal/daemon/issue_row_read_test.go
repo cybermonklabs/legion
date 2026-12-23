@@ -21,26 +21,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// The tests of this file read one issue through the daemon's own Dispatch client, over HTTP, from
-// a Dispatch that serves the issue's row and holds every read of its detail, as the detail of an
-// issue with thousands of document versions can take longer than the client's bound. Every other
-// call they make is answered by the fakes of the boot catch-up's and the outbox's own tests. The
-// one-issue read is the embedded client's own method, and no line of this file names it, so the
-// file builds at every commit whatever that method is called, and a commit whose daemon reads the
-// detail fails these tests on the detail read.
-
-// rowOnlyServer is rowOnlyDispatch: the daemon's own Dispatch client of it, and what it was asked
-// of one issue, the reads of the issue's row it answered and the reads of its detail it held.
 type rowOnlyServer struct {
 	client        dispatch.Client
 	rows, details atomic.Int64
 }
 
-// rowOnlyDispatch is a Dispatch that answers GET /api/v2/issues/{key}?exclude=artifacts, the read
-// of one issue's row, with 200 and rows[key]. It counts every other read of one issue (GET
-// /api/v2/issues/{key} with any other query, and GET /api/v1/issues/{key}) as a read of the
-// issue's detail and holds it until the request's context ends. It answers anything else with
-// 500 and fails the test.
 func rowOnlyDispatch(t *testing.T, rows map[string]string) *rowOnlyServer {
 	t.Helper()
 	reads := &rowOnlyServer{}
@@ -64,9 +49,6 @@ func rowOnlyDispatch(t *testing.T, rows map[string]string) *rowOnlyServer {
 	return reads
 }
 
-// oneIssueRead is the issue r reads alone, "" for a request that reads no one issue, and whether
-// the read is of the issue's row: GET /api/v2/issues/{key} whose query is exactly
-// exclude=artifacts.
 func oneIssueRead(r *http.Request) (string, bool) {
 	if r.Method != http.MethodGet {
 		return "", false
@@ -79,8 +61,6 @@ func oneIssueRead(r *http.Request) (string, bool) {
 	return "", false
 }
 
-// catchUpOverHTTP uses the daemon's HTTP client for the root and a fake for approvals, events
-// and the delivery rank decision.
 type catchUpOverHTTP struct {
 	dispatch.Client
 	fake *awaitingDispatch
@@ -153,16 +133,12 @@ func TestTheBootCatchUpReadsARootsRowWhenItsDetailCannotBeRead(t *testing.T) {
 	}
 }
 
-// statusWriteCalls is the part of the outbox's fake that a status write calls besides its reads
-// of the issue: the write, and the post of its reason with the read that finds it already posted.
 type statusWriteCalls interface {
 	SetStatusAt(ctx context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error)
 	PostMessage(ctx context.Context, key, body, idempotencyKey string) error
 	MessageBodiesSince(ctx context.Context, key string, since time.Time) ([]string, error)
 }
 
-// statusOverHTTP is the Dispatch an outbox status write reads and writes: the daemon's own client
-// for each read of the issue, and the outbox's fake for everything else the write calls.
 type statusOverHTTP struct {
 	dispatch.Client
 	fake statusWriteCalls
@@ -192,12 +168,10 @@ func TestAStatusWriteReadsTheIssuesRowWhenItsDetailCannotBeRead(t *testing.T) {
 	t.Parallel()
 	const row = `{"key":"LEGION-208","project":"LEGION","title":"LEGION-208","status":"todo","rank":"A","labels":["legion"],"last_seq":4}`
 	for _, tc := range []struct {
-		name   string
-		reason string
-		// refusedOnce has Dispatch refuse the first write as changed (409 ISSUE_CHANGED).
+		name        string
+		reason      string
 		refusedOnce bool
-		// rowReads is how many reads of the issue's row the write makes.
-		rowReads int64
+		rowReads    int64
 	}{
 		{name: "a status write", rowReads: 1},
 		{name: "a status write with a reason, whose first write Dispatch refuses as changed", reason: "The planner started.",
@@ -208,10 +182,6 @@ func TestAStatusWriteReadsTheIssuesRowWhenItsDetailCannotBeRead(t *testing.T) {
 			written := &outboxDispatch{}
 			var fake statusWriteCalls = written
 			refusing := &refusedOnceDispatch{}
-			// The write reads its row's lease under its issue's lock before it reads Dispatch, so
-			// the row is enqueued and leased as the lane leases it; after a refusal the write asks
-			// whether it is still wanted, which reads the issue's record: an issue the daemon keeps
-			// none of is judged by the read alone.
 			runner := &outbox{log: quietLogger(), pool: isolatedOutboxPool(t), records: record.NewStore(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 			if tc.refusedOnce {
 				written, fake = &refusing.outboxDispatch, refusing

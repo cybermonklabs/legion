@@ -26,59 +26,29 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
-// doneByChecksProxy is the rig's proxy between the daemon's Dispatch client and the scratch
-// Dispatch (nextChangeWriteRig.proxy, through doneByChecksOptions.dispatchURL): a reverse proxy
-// (net/http/httputil) that forwards every request but the marked status write of the issue it
-// watches (dispatch.Client.SetStatusMarked, POST /api/v2/issues/{key}/status-writes), which it
-// answers as the test chose (markedReply). It keeps each status write of that issue, marked or on
-// PATCH, in the order it was sent (writesOf).
-// It serves at a loopback address of its own (testport.ListenLoopback, docs/testing/the-fixtures-a-test-takes-rather-than-copies.md) with
-// keep-alives off, so the daemon's client sends every request on a connection of its own:
-// net/http's transport sends a request that carries an Idempotency-Key again, unasked, when a
-// connection it reused breaks before the answer, and that second send would hide the break from the
-// row that made the request.
 type doneByChecksProxy struct {
-	t     *testing.T
-	url   string
-	proxy *httputil.ReverseProxy
-	// notServed is the router's 404 that a Dispatch which does not serve the marked write answers
-	// it with (routerNotFoundBody).
+	t         *testing.T
+	url       string
+	proxy     *httputil.ReverseProxy
 	notServed []byte
 
-	mu sync.Mutex
-	// issue is the issue whose status writes the proxy keeps and whose marked write it answers as
-	// answer says, "" for none (watch).
-	issue  string
-	answer markedReply
-	// release is closed to let a held answer go (releaseHeld).
+	mu      sync.Mutex
+	issue   string
+	answer  markedReply
 	release chan struct{}
 	writes  []proxiedWrite
 }
 
-// markedReply is how the proxy answers the marked status write of the issue it watches.
 type markedReply int
 
 const (
-	// markedForwarded forwards it and answers Dispatch's answer, as every other request.
 	markedForwarded markedReply = iota
-	// markedHeld forwards it, then holds Dispatch's answer until the test lets it go
-	// (releaseHeld), so the write's event comes back before the row that made it finishes.
 	markedHeld
-	// markedDropped forwards it, then breaks the connection before the answer: a reply lost after
-	// Dispatch committed the write.
 	markedDropped
-	// markedNotServed answers the router's 404 without forwarding: a Dispatch that does not serve
-	// the route.
 	markedNotServed
-	// markedLostThenNotServed breaks the connection without forwarding the first, and answers the
-	// router's 404 to each after it: the first answer of a Dispatch that does not serve the route,
-	// lost.
 	markedLostThenNotServed
 )
 
-// proxiedWrite is one status write of the watched issue the proxy was sent: its method and path,
-// the members of its body the tests read, what the proxy did with it, and Dispatch's status for it
-// where the proxy forwarded it (0 for none).
 type proxiedWrite struct {
 	method, path     string
 	status           string
@@ -88,7 +58,6 @@ type proxiedWrite struct {
 	answered         int
 }
 
-// What the proxy did with a status write (proxiedWrite.did).
 const (
 	proxyForwarded = "forwarded"
 	proxyHeld      = "held, then forwarded"
@@ -110,8 +79,6 @@ func (w proxiedWrite) String() string {
 	return text
 }
 
-// newDoneByChecksProxy serves the proxy in front of the Dispatch at dispatchURL until the test
-// ends, watching no issue.
 func newDoneByChecksProxy(t *testing.T, dispatchURL string) *doneByChecksProxy {
 	t.Helper()
 	target, err := url.Parse(dispatchURL)
@@ -131,8 +98,6 @@ func newDoneByChecksProxy(t *testing.T, dispatchURL string) *doneByChecksProxy {
 		t.Fatalf("listen for the rig's proxy to Dispatch: %v", err)
 	}
 	server := httptest.NewUnstartedServer(p)
-	// The unstarted server has bound 127.0.0.1 itself, which a stray client of another test can
-	// reach; that socket is closed unused, and the proxy serves on its own address.
 	_ = server.Listener.Close()
 	server.Listener = listener
 	server.Config.SetKeepAlivesEnabled(false)
@@ -142,21 +107,18 @@ func newDoneByChecksProxy(t *testing.T, dispatchURL string) *doneByChecksProxy {
 	return p
 }
 
-// watch keeps the status writes of issue from now on and answers its marked write as answer says.
 func (p *doneByChecksProxy) watch(issue string, answer markedReply) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.issue, p.answer = issue, answer
 }
 
-// writesOf is every status write of the watched issue the proxy was sent, oldest first.
 func (p *doneByChecksProxy) writesOf() []proxiedWrite {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return slices.Clone(p.writes)
 }
 
-// releaseHeld lets the held answer go, and every answer held after it.
 func (p *doneByChecksProxy) releaseHeld() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -167,10 +129,8 @@ func (p *doneByChecksProxy) releaseHeld() {
 	}
 }
 
-// open is releaseHeld at the test's end, so no answer is held past it.
 func (p *doneByChecksProxy) open() { p.releaseHeld() }
 
-// keep records write, one status write of the watched issue, and logs it.
 func (p *doneByChecksProxy) keep(write proxiedWrite) {
 	p.mu.Lock()
 	p.writes = append(p.writes, write)
@@ -178,7 +138,6 @@ func (p *doneByChecksProxy) keep(write proxiedWrite) {
 	p.t.Logf("dispatch proxy: %s", write)
 }
 
-// lostBefore says whether the proxy has broken a marked write of the watched issue unforwarded.
 func (p *doneByChecksProxy) lostBefore() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -209,7 +168,6 @@ func (p *doneByChecksProxy) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	}
 	_ = json.Unmarshal(body, &members)
 	if patched && members.Status == "" {
-		// A PATCH of the issue that writes no status is no status write.
 		p.proxy.ServeHTTP(w, req)
 		return
 	}
@@ -260,9 +218,6 @@ func (p *doneByChecksProxy) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	_, _ = io.Copy(w, result.Body)
 }
 
-// breakConnection closes the connection of w's request with nothing written on it, as a network
-// that lost the answer leaves the request. A writer that cannot be hijacked is aborted instead,
-// which the server ends the same way.
 func breakConnection(w http.ResponseWriter) {
 	if hijacker, ok := w.(http.Hijacker); ok {
 		if conn, _, err := hijacker.Hijack(); err == nil {
@@ -273,11 +228,6 @@ func breakConnection(w http.ResponseWriter) {
 	panic(http.ErrAbortHandler)
 }
 
-// statusRowGate holds the outbox's status rows a test names before each runs
-// (overrides.beforeOutboxStatusWrite): told of every status row on the row's lane, before the row
-// reads or writes anything of Dispatch, it holds each run of a row of the issue and kind a test
-// armed (hold) until the test lets it through, and lets every other row run at once. Its end
-// (open) lets every held run through.
 type statusRowGate struct {
 	mu     sync.Mutex
 	held   map[statusRowKey]*heldStatusRow
@@ -285,14 +235,11 @@ type statusRowGate struct {
 	once   sync.Once
 }
 
-// statusRowKey names the status rows of one issue and one kind.
 type statusRowKey struct {
 	issue string
 	kind  record.StatusRowKind
 }
 
-// heldStatusRow is the gate's hold of one issue's status rows of one kind: each run of such a row
-// is told on runs and waits at the gate for one pass (letThrough), or for the hold's end (free).
 type heldStatusRow struct {
 	what  string
 	runs  chan record.OutboxRow
@@ -305,7 +252,6 @@ func newStatusRowGate() *statusRowGate {
 	return &statusRowGate{held: map[statusRowKey]*heldStatusRow{}, opened: make(chan struct{})}
 }
 
-// hold arms the gate for issue's status rows of kind, and answers the hold.
 func (g *statusRowGate) hold(issue string, kind record.StatusRowKind) *heldStatusRow {
 	h := &heldStatusRow{what: fmt.Sprintf("%s's %s status row", issue, kind), runs: make(chan record.OutboxRow, 16),
 		pass: make(chan struct{}, 16), freed: make(chan struct{})}
@@ -315,7 +261,6 @@ func (g *statusRowGate) hold(issue string, kind record.StatusRowKind) *heldStatu
 	return h
 }
 
-// before is the outbox's seam (overrides.beforeOutboxStatusWrite).
 func (g *statusRowGate) before(row record.OutboxRow) {
 	write, ok := statusWriteOf(row)
 	if !ok {
@@ -341,11 +286,8 @@ func (g *statusRowGate) before(row record.OutboxRow) {
 	}
 }
 
-// open lets every run the gate holds through, and every run after it.
 func (g *statusRowGate) open() { g.once.Do(func() { close(g.opened) }) }
 
-// reached waits for the next run of a held row to reach the gate, and answers that run's row; a
-// run that does not come within stepRecordsWait fails the test, naming what the test waits for.
 func (h *heldStatusRow) reached(t *testing.T, what string) record.OutboxRow {
 	t.Helper()
 	select {
@@ -358,19 +300,10 @@ func (h *heldStatusRow) reached(t *testing.T, what string) record.OutboxRow {
 	}
 }
 
-// letThrough lets one run held at the gate, or the next to reach it, go on.
 func (h *heldStatusRow) letThrough() { h.pass <- struct{}{} }
 
-// free ends the hold: every run held at the gate goes on, and every later run passes it.
 func (h *heldStatusRow) free() { h.once.Do(func() { close(h.freed) }) }
 
-// consumedEventHold holds an event the daemon's consumers deliver (overrides.dropConsumedEvent),
-// inside the transaction that applies it, until the test lets it through, and drops nothing: the
-// event then applies as every other does. A test names the event by its issue (hold): the next
-// event of that issue that a marked status write made (intake.DispatchIssue.WriteID). That
-// transaction holds the lock every fact applies under (the project barrier), so no other fact
-// applies while the event waits, and the outbox runs its rows beside it. Its end (open) lets the
-// event through.
 type consumedEventHold struct {
 	mu      sync.Mutex
 	issue   string
@@ -384,15 +317,12 @@ func newConsumedEventHold() *consumedEventHold {
 	return &consumedEventHold{opened: make(chan struct{})}
 }
 
-// hold arms the hold for the next event of issue that a marked status write made.
 func (h *consumedEventHold) hold(issue string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.issue, h.reached, h.release = issue, make(chan intake.DispatchIssue, 1), make(chan struct{})
 }
 
-// drops is the consumers' seam (overrides.dropConsumedEvent): it holds the event the hold names,
-// once, and answers false for every fact.
 func (h *consumedEventHold) drops(fact intake.Fact) bool {
 	event, ok := fact.(intake.DispatchIssue)
 	if !ok || event.WriteID == "" {
@@ -416,8 +346,6 @@ func (h *consumedEventHold) drops(fact intake.Fact) bool {
 	return false
 }
 
-// held waits for the event the hold names to reach it, and answers the event; one that does not
-// come within stepRecordsWait fails the test.
 func (h *consumedEventHold) held(t *testing.T) intake.DispatchIssue {
 	t.Helper()
 	h.mu.Lock()
@@ -434,7 +362,6 @@ func (h *consumedEventHold) held(t *testing.T) intake.DispatchIssue {
 	}
 }
 
-// letThrough lets the held event apply.
 func (h *consumedEventHold) letThrough() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -445,26 +372,20 @@ func (h *consumedEventHold) letThrough() {
 	}
 }
 
-// open lets the held event through at the test's end.
 func (h *consumedEventHold) open() { h.once.Do(func() { close(h.opened) }) }
 
-// finishFailure fails the outbox's finish of the one row a test names, once
-// (overrides.failOutboxFinish): the row is left leased and runs again once its lease lapses, as
-// after a finish whose transaction did not commit. Every other finish runs.
 type finishFailure struct {
 	mu     sync.Mutex
 	row    int64
 	failed int
 }
 
-// failOnce names row, whose next finish fails.
 func (f *finishFailure) failOnce(row int64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.row = row
 }
 
-// fails is the outbox's seam (overrides.failOutboxFinish).
 func (f *finishFailure) fails(row record.OutboxRow) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -475,7 +396,6 @@ func (f *finishFailure) fails(row record.OutboxRow) error {
 	return errors.New("the test fails this finish once (overrides.failOutboxFinish)")
 }
 
-// count is how many finishes the failure failed.
 func (f *finishFailure) count() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()

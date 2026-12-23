@@ -29,21 +29,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// onItsWayHolder is the one slot holder of every row: a root of its own tree at work in
-// implementing, whose implementer is the phase's worker.
 const onItsWayHolder = "LEGION-208"
 
-// onItsWayRig is one row's seeded record: the holder recorded, holding its slot since three hours
-// before now, its tree open, and nothing of its roles yet. now is the daemon's clock at the read,
-// the wall clock, which the outbox's and the claim store's own stamps are written by. cfg is the
-// kubernetes file the populated fixture runs on, under which a project can be paused.
 type onItsWayRig struct {
 	*seeding
 	now time.Time
 	cfg config.Config
 }
 
-// newOnItsWayRig seeds the holder over a fresh clone of the package's template.
 func newOnItsWayRig(t *testing.T) *onItsWayRig {
 	t.Helper()
 	r := &onItsWayRig{seeding: newSeeding(t), now: time.Now().UTC().Truncate(time.Second),
@@ -60,21 +53,15 @@ func newOnItsWayRig(t *testing.T) *onItsWayRig {
 	return r
 }
 
-// before is the moment d before the rig's now.
 func (r *onItsWayRig) before(d time.Duration) time.Time {
 	return r.now.Add(-d)
 }
 
-// claim records the holder's claim of role in state, shaped by shape where it is not nil
-// (shapedClaim), stopped, begun to start (or written) at at where that is not zero
-// (seeding.claimAt).
 func (r *onItsWayRig) claim(role claim.Role, state supervise.ClaimState, at time.Time, shape func(*supervise.Claim)) supervise.Claim {
 	r.t.Helper()
 	return r.claimAt(at, r.shapedClaim(role, state, shape))
 }
 
-// shapedClaim is the holder's claim of role in state, shaped by shape where it is not nil, as no
-// store has written it yet. A claim whose process the runtime has started runs in the holder's pod.
 func (r *onItsWayRig) shapedClaim(role claim.Role, state supervise.ClaimState, shape func(*supervise.Claim)) supervise.Claim {
 	r.t.Helper()
 	token := r.token("LEGION", onItsWayHolder, role)
@@ -89,13 +76,10 @@ func (r *onItsWayRig) shapedClaim(role claim.Role, state supervise.ClaimState, s
 	return c
 }
 
-// turnEndedAt shapes a claim whose last turn ended at end.
 func turnEndedAt(end time.Time) func(*supervise.Claim) {
 	return func(c *supervise.Claim) { c.LastTurnStart, c.LastTurnEnd = end.Add(-5*time.Minute), end }
 }
 
-// taskQueuedAt shapes a claim that holds the task of the phase's first entry, queued at queued
-// and taken by no turn.
 func taskQueuedAt(queued time.Time) func(*supervise.Claim) {
 	return func(c *supervise.Claim) {
 		c.GivenEntry = 1
@@ -104,11 +88,6 @@ func taskQueuedAt(queued time.Time) func(*supervise.Claim) {
 	}
 }
 
-// moved records the holder's claim of role in from, shaped by shapeFrom where it is not nil,
-// through the rig's claim with no date of its own, then writes it in to, shaped by shapeTo where it
-// is not nil, over the claim the store holds (seeding.claimMovedTo), as a decision of its machine
-// moves it, and answers the moment the store recorded that move (claims.updated_at, which the
-// claim store's write stamps with Postgres's now(): store's upsertClaim).
 func (r *onItsWayRig) moved(role claim.Role, from supervise.ClaimState, shapeFrom func(*supervise.Claim),
 	to supervise.ClaimState, shapeTo func(*supervise.Claim)) time.Time {
 	r.t.Helper()
@@ -121,9 +100,6 @@ func (r *onItsWayRig) moved(role claim.Role, from supervise.ClaimState, shapeFro
 	return at.UTC()
 }
 
-// start queues a start of role on the holder, shaped by shape where it is not nil, due now
-// (record.Store.EnqueueID, as the workflow's writers queue one), and answers its id and the moment
-// the outbox holds it queued (outbox.created_at): now, the due time seeding.enqueue dates it at.
 func (r *onItsWayRig) start(role claim.Role, shape func(*record.SuperviseRequest)) (int64, time.Time) {
 	r.t.Helper()
 	request := record.SuperviseRequest{Op: "start", Tree: onItsWayHolder, Role: role, Generation: 1}
@@ -141,8 +117,6 @@ func (r *onItsWayRig) start(role claim.Role, shape func(*record.SuperviseRequest
 	return id, queued.UTC()
 }
 
-// released records the release of the holder's pod an hour before now, which suspended role
-// (store.Store.RecordPodRelease), so a wake of role taken after it pairs with it.
 func (r *onItsWayRig) released(role claim.Role) {
 	r.t.Helper()
 	_, _, err := r.st.RecordPodRelease(r.ctx, store.PodRelease{Project: "legion", Issue: onItsWayHolder, Generation: 1,
@@ -150,8 +124,6 @@ func (r *onItsWayRig) released(role claim.Role) {
 	r.must("the release of "+onItsWayHolder+"'s pod", err)
 }
 
-// woken takes a wake of the holder's role at at, as a role message's wake leaves it
-// (store.Store.TakePodWake), and answers its resume's id.
 func (r *onItsWayRig) woken(role claim.Role, at time.Time) int64 {
 	r.t.Helper()
 	taken, err := r.st.TakePodWake(r.ctx, "legion", onItsWayHolder, r.token("LEGION", onItsWayHolder, role), role, pods.WakeRoleMessage, at, 0)
@@ -167,10 +139,6 @@ func (r *onItsWayRig) woken(role claim.Role, at time.Time) int64 {
 	return id
 }
 
-// slot is the holder's slot as GET /legion/v1/state serves it, and the reading's counts, read
-// through seeding.served at the rig's now on its settings, with each claim's machine restored
-// with a clock and a runtime (composition.armed), since a claim restored not yet ready arms its
-// timers on them.
 func (r *onItsWayRig) slot() (*api.SlotView, *record.SlotsReading) {
 	r.t.Helper()
 	var state api.State
@@ -214,8 +182,6 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
-		// seed records the row's case on the rig and answers the state the holder must read and
-		// the time it must read since.
 		seed func(r *onItsWayRig) (string, time.Time)
 	}{
 		{name: "a first start of a role no lane has run, before its claim is written", seed: func(r *onItsWayRig) (string, time.Time) {
@@ -316,11 +282,6 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 			r.must("the stuck mark of the wake", r.st.MarkPodResumeStuck(r.ctx, resume))
 			return "idle", end
 		}},
-		// The workflow's retry of a failed root architect (supervise's retry): its revive admits the
-		// claim as it stands, failed (Store.AdmitClaim), and launchAfter writes it launching with no
-		// process recorded — launchNow's try at its next generation (writeTry), as written here, or
-		// waitOnMachine at its own where the wake pacing parks it. An architect has no phase entry,
-		// so the claim holds no task and no handshake, and the retry is no start row and no wake.
 		{name: "a failed claim a retry moved to launching, holding no task", seed: func(r *onItsWayRig) (string, time.Time) {
 			moved := r.moved(claim.RoleArchitect, supervise.StateFailed, func(c *supervise.Claim) {
 				turnEndedAt(r.before(70 * time.Minute))(c)
@@ -331,10 +292,6 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 			})
 			return "working", moved
 		}},
-		// A resume by rule of a root architect its own exit suspended (supervise's resumeByRule,
-		// SuspendedByExit), whose launch the wake pacing parks: the park writes the claim, which
-		// records no process, launching at its generation (waitOnMachine). Its pod was never
-		// released, so no wake of it is open, and the resume is no start row and gives no task.
 		{name: "a claim its root's exit suspended, a paced wake moved to launching, holding no task", seed: func(r *onItsWayRig) (string, time.Time) {
 			moved := r.moved(claim.RoleArchitect, supervise.StateSuspended, func(c *supervise.Claim) {
 				turnEndedAt(r.before(70 * time.Minute))(c)
@@ -345,10 +302,6 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 			})
 			return "working", moved
 		}},
-		// A relaunch of an idle implementer, such as onto the daemon's plugin contract (supervise's
-		// refreshStalePlugin): writeTry writes the claim launching at its next generation with no
-		// process recorded and no task, keeping the handshake of the entry it was queued two hours
-		// ago and a turn confirmed, which outlasts its task (supervise.Claim.Handshake).
 		{name: "a claim a relaunch moved to launching, holding the handshake of an earlier task", seed: func(r *onItsWayRig) (string, time.Time) {
 			served := func(c *supervise.Claim) {
 				turnEndedAt(r.before(90 * time.Minute))(c)
@@ -362,18 +315,12 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 			})
 			return "working", moved
 		}},
-		// A ready implementer holding the task its phase's entry was given forty minutes ago, which
-		// no turn took, while the workflow queues a first start of the architect now.
 		{name: "a ready claim holding a task no turn took, beside a later start of another role", seed: func(r *onItsWayRig) (string, time.Time) {
 			queued := r.before(40 * time.Minute)
 			r.claim(claim.RoleImplementer, supervise.StateReady, time.Time{}, taskQueuedAt(queued))
 			r.start(claim.RoleArchitect, nil)
 			return "working", queued
 		}},
-		// A compaction of the implementer's session an hour ago (supervise's compactStart) wrote the
-		// claim working and dated the end of its last turn, begun three hours ago, at that moment,
-		// so it is in no turn (supervise.Claim.OpenTurn); a daemon restarted during the compaction
-		// leaves it stored so. A task queued to it twenty minutes ago waits for a turn.
 		{name: "a claim stored working while its session is compacted, holding a task no turn took", seed: func(r *onItsWayRig) (string, time.Time) {
 			queued := r.before(20 * time.Minute)
 			r.claim(claim.RoleImplementer, supervise.StateWorking, time.Time{}, func(c *supervise.Claim) {
@@ -382,8 +329,6 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 			})
 			return "working", queued
 		}},
-		// The same compacted claim owing no task, with no start of any role on its way: it is idle
-		// since its turn's end, which is later than the slot's admission.
 		{name: "a claim stored working while its session is compacted, owing nothing, is idle", seed: func(r *onItsWayRig) (string, time.Time) {
 			end := r.before(time.Hour)
 			r.claim(claim.RoleImplementer, supervise.StateWorking, time.Time{}, func(c *supervise.Claim) {
@@ -406,8 +351,6 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 		{name: "a claim whose process died while idle, holding no task, keeps its restart raise through launching and unready", seed: func(r *onItsWayRig) (string, time.Time) {
 			h := r.machine(claim.RoleImplementer, supervise.StateIdle, nil)
 			raised := h.clock.Now()
-			// This idle process reports no background work. Its ready therefore owes no
-			// separate relaunch-notification task, whose actual queue time would date new work.
 			initial := h.m.Claim()
 			if known, err := r.st.PutClaimActivity(r.ctx, initial.Token, initial.Generation, claim.SessionActivity{At: raised}); err != nil || !known {
 				r.t.Fatalf("record the idle process's empty activity report: known %v, %v", known, err)
@@ -495,9 +438,6 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 		{name: "a stall replacement forgotten after the turn ends does not date a later death", seed: forgottenStallReplacementDoesNotDateLaterWork(runtime.Gone)},
 		{name: "a stall replacement forgotten after the turn ends does not date a later launch", seed: forgottenStallReplacementDoesNotDateLaterWork(runtime.StaleAddress)},
 		{name: "a store outage at a dead process's parked relaunch keeps its original raise", seed: parkedDeathRelaunchSurvivesStoreOutage},
-		// A turn of the implementer that confirmed the task its phase's entry was given and ended an
-		// hour ago before that prompt's result came: the claim is idle holding the task that turn
-		// confirmed and took, whose row stays until that turn's result (pending_task_deliveries).
 		{name: "an idle claim holding a task a turn confirmed, whose result is pending, is idle since that turn's end", seed: func(r *onItsWayRig) (string, time.Time) {
 			end := r.before(time.Hour)
 			r.claim(claim.RoleImplementer, supervise.StateIdle, time.Time{}, func(c *supervise.Claim) {
@@ -530,9 +470,6 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 	}
 }
 
-// startingWithTask is the row of a claim in state, a start under way that has not reached its
-// agent's ready, holding the task its start delivered twenty minutes before now, with no start
-// row of its role left in the outbox: it is working since that task was queued.
 func startingWithTask(state supervise.ClaimState) func(r *onItsWayRig) (string, time.Time) {
 	return func(r *onItsWayRig) (string, time.Time) {
 		queued := r.before(20 * time.Minute)

@@ -76,37 +76,27 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// rhrBulk is the fleet that readies at once in mode "", each its own issue in planning.
 const rhrBulk = 50
 
-// rhrLiveStates are the states in which the daemon's listing counts a claim's session as holding
-// its role, as the fake-runtime driver counted it.
 var rhrLiveStates = []string{"registered", "ready", "working", "idle"}
 
-// rhrRun is one run of the proof.
 type rhrRun struct {
 	liveAgentProof
-	gate     *rhrGatedRuntime
-	dispatch *handoffDispatch
-	root     string
-	mode     string
-	github   string
-	o        overrides
-	logger   *slog.Logger
-	// panes is each claim's own model endpoint, by token.
-	panes map[claim.Token]*rhrPane
-	// tester is the U tester's one armed call: its testing turn calls the legion tool's
-	// handoff_complete with verdict pass once the step lets the turn go.
-	tester *paneCall
-	// t1 and u are in testing on open pull requests; v to z are in planning; bulk is the fleet.
+	gate                 *rhrGatedRuntime
+	dispatch             *handoffDispatch
+	root                 string
+	mode                 string
+	github               string
+	o                    overrides
+	logger               *slog.Logger
+	panes                map[claim.Token]*rhrPane
+	tester               *paneCall
 	t1, u, v, w, x, y, z string
 	bulk                 []string
 	failed               []string
-	// The proxy in front of Dispatch in the fault modes: fault is what it answers each role-holder
-	// PUT with, nil to pass it through; puts is every role-holder PUT it saw.
-	faultMu sync.Mutex
-	fault   *rhrFault
-	puts    []rhrPut
+	faultMu              sync.Mutex
+	fault                *rhrFault
+	puts                 []rhrPut
 }
 
 // TestRoleHoldersRealSessionsLive runs the steps RH_MODE names against one daemon over real panes
@@ -149,7 +139,6 @@ func TestRoleHoldersRealSessionsLive(t *testing.T) {
 	}
 }
 
-// check records a failed check without ending the run, so one run reads every item.
 func (r *rhrRun) check(ok bool, format string, args ...any) {
 	if ok {
 		return
@@ -159,8 +148,6 @@ func (r *rhrRun) check(ok bool, format string, args ...any) {
 	r.note("CHECK FAILED: %s", line)
 }
 
-// ---- the run's setup -------------------------------------------------------------------------------
-
 func newRHRRun(t *testing.T) *rhrRun {
 	t.Helper()
 	omp := os.Getenv(liveOmpPathEnv)
@@ -168,8 +155,6 @@ func newRHRRun(t *testing.T) *rhrRun {
 		t.Skipf("%s is unset, so there is no Oh My Pi for a pane to run; scripts/e2e/role-holders-real-sessions.sh requires it", liveOmpPathEnv)
 	}
 	proof := newLiveProof(t, "scripts/e2e/role-holders-real-sessions.sh")
-	// A Dispatch project key is at most ten characters, and the daemon's project is its Dispatch
-	// project, so the run's project is a short one of its own.
 	proof.cfg.Project = "RR" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
 	proof.cfg.AdmissionCap = 100
@@ -212,7 +197,6 @@ func newRHRRun(t *testing.T) *rhrRun {
 
 	rt := newLocalRuntime(t, r.cfg.StateDir, r.legion, omp, home, profile)
 	rt.daemonURL, rt.envoyURL, rt.natsURLs = r.cfg.DaemonURL, newPaneListener(t), r.cfg.NatsURLs
-	// Each pane is told the real Dispatch, as the tmux runtime tells every pane its daemon's.
 	rt.dispatchURL, rt.dispatchTokenFile = r.dispatch.base, r.cfg.DispatchTokenFile
 	rt.overlays = func(token claim.Token) []string { return overlays[token] }
 	r.rt = rt
@@ -224,13 +208,10 @@ func newRHRRun(t *testing.T) *rhrRun {
 
 	r.seed()
 	if r.mode == "" {
-		// Item 7: a row of a kind main already had, in main's payload format, queued before the boot.
 		r.exec(`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ('dispatch_message', $1::text, jsonb_build_object('body', 'a dispatch_message row in the payload format of main, queued before the boot'), 0, now(), '')`, r.bulk[1])
 	}
 
-	// The API port is held for the whole run and handed to every boot, so the daemon a restart
-	// starts serves where each pane's LEGION_DAEMON_URL already points, as a deployment's does.
 	socket := takeHeldSocket(t, net.JoinHostPort("127.0.0.1", strconv.Itoa(r.cfg.Port)))
 	r.o = rt.daemonOverrides(r.gate)
 	r.o.listen = heldSocketListen(socket, r.cfg.Port)
@@ -250,9 +231,6 @@ func (r *rhrRun) boot() time.Time {
 	return at
 }
 
-// startProxy puts a proxy in front of the real Dispatch for the daemon: every request passes
-// through, except a role-holder PUT (rhrRolePutIssue) while a fault is set, which the proxy answers
-// itself. Each role-holder PUT's body is recorded with its time and the fault it is answered with.
 func (r *rhrRun) startProxy() {
 	target, err := url.Parse(r.dispatch.base)
 	if err != nil {
@@ -283,7 +261,6 @@ func (r *rhrRun) startProxy() {
 	r.cfg.DispatchURL = proxy.URL
 }
 
-// setUpDispatch creates the run's project, default repository and issues on Dispatch.
 func (r *rhrRun) setUpDispatch() {
 	t := r.t
 	r.dispatch.user(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Role holders with real sessions"}, http.StatusCreated, nil)
@@ -303,8 +280,6 @@ func (r *rhrRun) setUpDispatch() {
 	}
 }
 
-// rhrSeeded is one issue the seed records: its phase, the roles whose claims it holds mid-launch,
-// and its open pull request's number, none when 0.
 type rhrSeeded struct {
 	key   string
 	phase phase.Phase
@@ -328,7 +303,6 @@ func (r *rhrRun) seededIssues() []rhrSeeded {
 	return issues
 }
 
-// prNumber is the open pull request of t1 and u: a number of the run's own, one apart.
 func (r *rhrRun) prNumber(issue string) int {
 	n, err := strconv.ParseInt(strings.TrimPrefix(r.cfg.Project, "RR"), 16, 64)
 	if err != nil {
@@ -340,7 +314,6 @@ func (r *rhrRun) prNumber(issue string) int {
 	return int(n) + 1
 }
 
-// seededTokens is every claim the seed records mid-launch.
 func (r *rhrRun) seededTokens() []claim.Token {
 	var tokens []claim.Token
 	for _, s := range r.seededIssues() {
@@ -351,8 +324,6 @@ func (r *rhrRun) seededTokens() []claim.Token {
 	return tokens
 }
 
-// paneTokens is every claim that may run a pane: the seeded ones and the reviewer the daemon
-// starts on u.
 func (r *rhrRun) paneTokens() []claim.Token {
 	return append(r.seededTokens(), r.token(r.u, claim.RoleReviewer))
 }
@@ -366,14 +337,8 @@ func (r *rhrRun) token(issue string, role claim.Role) claim.Token {
 	return token
 }
 
-// seed records each issue as the root of its own tree with its slot, each claim a launch a
-// previous daemon began, which the boot relaunches once the proof opens its start, and the U
-// tester's testing task, which its start left pending.
 func (r *rhrRun) seed() {
 	t := r.t
-	// U's tester passes, and the reviewer that pass starts is launched at the head the record holds,
-	// a full commit ID, over the base tip GitHub answers for that pull request (readReviewBase), so
-	// GitHub answers U's pull request whole. Each seeded head is a full commit ID of its issue.
 	u := handoffRecordsPull{number: r.prNumber(r.u), branch: "legion/" + r.u, head: headCommit(r.u, "test round"), base: headCommit(r.u, "base tip")}
 	r.github = handoffRecordsDaemonGitHub(t, u.branch, u.number, &handoffRecordsHead{sha: u.head}, u)
 	ctx := context.Background()
@@ -424,17 +389,11 @@ func (r *rhrRun) seed() {
 	}); err != nil {
 		t.Fatalf("record the task the U tester's start left pending: %v", err)
 	}
-	// A short operator prompt for every pane: nothing here reads a role prompt, and a short one
-	// keeps 58 Oh My Pi processes light.
 	for _, token := range r.paneTokens() {
 		writePrompt(t, r.cfg, token)
 	}
 }
 
-// writeProfile writes the profile every pane shares: one stand-in provider per claim, one model
-// each, and the settings a pane needs to run unattended; and each claim's overlays: the
-// operator's, which turns Oh My Pi's own retry off so every failed turn reaches the daemon, then
-// the claim's own, naming its one model.
 func (r *rhrRun) writeProfile(work, home, profile string) map[claim.Token][]string {
 	t := r.t
 	agent := filepath.Join(home, ".omp", "profiles", profile, "agent")
@@ -467,14 +426,6 @@ func (r *rhrRun) writeProfile(work, home, profile string) map[claim.Token][]stri
 	return overlays
 }
 
-// ---- the held starts ---------------------------------------------------------------------------------
-
-// rhrGatedRuntime is the local runtime with the start of each claim the proof names held until the
-// step that drives that claim opens it. A held start is a Spawn or Resume that has not returned
-// yet, as a Sandbox launch that waits out its pod is; the daemon's launch decision waits in it.
-// Once a claim's start is opened, its later starts go at once until a step holds that claim again
-// (hold): mode landed's same-session relaunch holds its claim's resume, reads the set the held
-// start leaves, and opens it.
 type rhrGatedRuntime struct {
 	*localRuntime
 	mu    sync.Mutex
@@ -531,12 +482,6 @@ func (g *rhrGatedRuntime) Resume(ctx context.Context, prev *runtime.Locator, spe
 	return g.localRuntime.Resume(ctx, prev, spec)
 }
 
-// ---- each pane's model endpoint -------------------------------------------------------------------
-
-// rhrPane is one claim's model endpoint: the late-completion proof's stand-in, which answers every
-// turn with one line of plain prose unless a call is armed, with the arrival of each Messages
-// request recorded, and a switch that has it refuse every turn with an invalid_request_error,
-// which fails the claim.
 type rhrPane struct {
 	provider string
 	stand    *completionStandin
@@ -576,7 +521,6 @@ func (p *rhrPane) serveHTTP(w http.ResponseWriter, req *http.Request) {
 	writeInvalidRequest(w, anthropicRefusal("messages: unexpected role"))
 }
 
-// firstAskedAfter is the first Messages request at or after at.
 func (p *rhrPane) firstAskedAfter(at time.Time) (time.Time, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -587,8 +531,6 @@ func (p *rhrPane) firstAskedAfter(at time.Time) (time.Time, bool) {
 	}
 	return time.Time{}, false
 }
-
-// ---- reads -------------------------------------------------------------------------------------------
 
 type rhrPair struct{ Role, Session string }
 
@@ -608,7 +550,6 @@ func rhrNames(ps []rhrPair, session string) bool {
 	return slices.ContainsFunc(ps, func(p rhrPair) bool { return p.Session == session })
 }
 
-// live is what the daemon's operator listing says holds a role of issue now.
 func (r *rhrRun) live(issue string) []rhrPair {
 	out := []rhrPair{}
 	for _, c := range r.d.claims() {
@@ -619,7 +560,6 @@ func (r *rhrRun) live(issue string) []rhrPair {
 	return rhrSort(out)
 }
 
-// holders is Dispatch's GET of issue's role holders: the status and, on 200, the set.
 func (r *rhrRun) holders(issue string) (int, []rhrPair, string) {
 	request, err := http.NewRequest(http.MethodGet, r.dispatch.base+"/api/v1/issues/"+issue+"/role-holders", nil)
 	if err != nil {
@@ -656,8 +596,6 @@ func (r *rhrRun) listed(issue string) []rhrPair {
 	return got
 }
 
-// converge waits up to within for Dispatch's set of issue to equal the daemon's live set, and
-// answers how long it took; a set that never equals it is a failed check naming both.
 func (r *rhrRun) converge(issue string, within time.Duration) time.Duration {
 	start := time.Now()
 	var got, want []rhrPair
@@ -676,8 +614,6 @@ func (r *rhrRun) converge(issue string, within time.Duration) time.Duration {
 	return time.Since(start)
 }
 
-// up opens the held start of role's claim on issue and waits for its real pane to start Oh My Pi,
-// register and report ready. It answers the claim as the daemon lists it then.
 func (r *rhrRun) up(role claim.Role, issue string) api.OperatorClaim {
 	r.t.Helper()
 	token := r.token(issue, role)
@@ -690,15 +626,11 @@ func (r *rhrRun) up(role claim.Role, issue string) api.OperatorClaim {
 	return held
 }
 
-// idle waits for token's claim to be idle: the task its ready brought has been answered, and a
-// suspension is not held for a turn.
 func (r *rhrRun) idle(token claim.Token) {
 	r.t.Helper()
 	r.await(string(token)+" idle", 2*time.Minute, func() bool { return r.claim(token).State == string(supervise.StateIdle) })
 }
 
-// settled waits for token's claim to be in no turn: idle, or ready holding no task, as a role
-// that is not its issue's phase worker stays (the t1 implementer in testing is sent none).
 func (r *rhrRun) settled(token claim.Token) {
 	r.t.Helper()
 	r.await(string(token)+" idle, or ready with no task", 2*time.Minute, func() bool {
@@ -707,8 +639,6 @@ func (r *rhrRun) settled(token claim.Token) {
 	})
 }
 
-// idleUp brings the planner of issue up, waits for its first task's turn to end and for Dispatch
-// to list it.
 func (r *rhrRun) idleUp(issue string) api.OperatorClaim {
 	r.t.Helper()
 	held := r.up(claim.RolePlanner, issue)
@@ -736,14 +666,11 @@ func (r *rhrRun) operator(token claim.Token, action string) {
 	r.note("operator %s of %s: %d", action, token, status)
 }
 
-// operatorStatus sends an operator claim request and answers its status and body, failing nothing.
 func (r *rhrRun) operatorStatus(token claim.Token, action string, body any) (int, string) {
 	status, answer := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/"+action, body, true)
 	return status, strings.TrimSpace(string(answer))
 }
 
-// operatorStatusLong is operatorStatus on a client of its own with a long timeout, for a request
-// that waits on a held row.
 func (r *rhrRun) operatorStatusLong(token claim.Token, action string) (int, string) {
 	request, err := http.NewRequest(http.MethodPost, r.d.base+"/legion/v1/operator/claims/"+string(token)+"/"+action, nil)
 	if err != nil {
@@ -790,7 +717,6 @@ func (r *rhrRun) count(statement string, args ...any) int {
 	return n
 }
 
-// refuseRolePublications makes the daemon's own store refuse every role_holders_publish row.
 func (r *rhrRun) refuseRolePublications() {
 	r.exec(`create or replace function acc_refuse_role_holders() returns trigger language plpgsql as $$
 		begin raise exception 'acceptance: the store refuses this role_holders_publish row'; end $$`)
@@ -804,7 +730,6 @@ func (r *rhrRun) allowRolePublications() {
 	r.note("the trigger is dropped: the store takes role_holders_publish rows again")
 }
 
-// accessLine is one line of Dispatch's access log.
 type rhrAccess struct {
 	at                                  time.Time
 	method, route, path, caller, status string
@@ -812,7 +737,6 @@ type rhrAccess struct {
 
 var rhrAccessPattern = regexp.MustCompile(`time=(\S+) level=INFO msg="dispatch: request" method=(\S+) route=(\S+) path=(\S+) caller_kind=\S+ caller=(\S*) .* status=(\d+)`)
 
-// accessLog is every request line Dispatch has logged since at.
 func (r *rhrRun) accessLog(since time.Time) []rhrAccess {
 	var out []rhrAccess
 	for line := range strings.Lines(r.dispatch.output.String()) {
@@ -829,10 +753,6 @@ func (r *rhrRun) accessLog(since time.Time) []rhrAccess {
 	return out
 }
 
-// rhrRolePutIssue is the issue whose role sessions path publishes, and whether path is the route
-// the daemon publishes them to: PUT /api/v2/issues/{key}/role-holder-session-set
-// (dispatch.HTTPClient.PutRoleHolders), matched as servedBootCall matches it. The read this proof
-// compares with is another route (holders).
 func rhrRolePutIssue(path string) (string, bool) {
 	key, ok := strings.CutPrefix(path, "/api/v2/issues/")
 	if !ok {
@@ -860,7 +780,6 @@ func (r *rhrRun) daemonLog() string {
 	return string(body)
 }
 
-// paneLogs is every line of token's panes' own output, every launch's.
 func (r *rhrRun) paneLogs(token claim.Token) string {
 	paths, _ := filepath.Glob(filepath.Join(r.rt.paneLogs, string(token)+".*.log"))
 	var all strings.Builder
@@ -871,8 +790,6 @@ func (r *rhrRun) paneLogs(token claim.Token) string {
 	return all.String()
 }
 
-// launchedFrom says whether the runtime started token's claim at generation or later within the
-// wait, and answers the newest such start's generation.
 func (r *rhrRun) launchedFrom(token claim.Token, generation uint64, within time.Duration) (uint64, bool) {
 	var newest uint64
 	ok := false
@@ -899,23 +816,17 @@ func (r *rhrRun) newestGeneration(token claim.Token) uint64 {
 	return newest
 }
 
-// registeredAfter is the daemon's own line for the next registration of token after mark, waited
-// for up to within.
 func (r *rhrRun) registeredAfter(token claim.Token, mark int, within time.Duration) *loggedRecord {
 	return r.awaitLogFrom("the registration of "+string(token), mark, within, func(l loggedRecord) bool {
 		return l.Message == "api: claim registered" && l.Attrs["claim"] == string(token)
 	})
 }
 
-// ---- the proxy's record of role-holder PUTs ----------------------------------------------------------
-
 type rhrPut struct {
 	at      time.Time
 	issue   string
 	holders []rhrPair
-	// fault is the fault the proxy answered the PUT with itself, nil for a PUT it passed to
-	// Dispatch.
-	fault *rhrFault
+	fault   *rhrFault
 }
 
 type rhrFault struct {
@@ -935,9 +846,6 @@ func (r *rhrRun) setFault(f *rhrFault) {
 	}
 }
 
-// recordPut records the role-holder PUT for issue the proxy took, with the fault set when it took it,
-// and answers that fault, which the proxy then answers the PUT with: the fault is read under the
-// lock the record is made under, so the record names the fault that answered it.
 func (r *rhrRun) recordPut(issue string, body []byte) *rhrFault {
 	var sent struct {
 		Holders []struct {
@@ -984,7 +892,6 @@ func (r *rhrRun) notePuts(issue string, since time.Time, label string) []rhrPut 
 	return puts
 }
 
-// gone waits up to within for Dispatch's set of issue to name session no more, and answers how long.
 func (r *rhrRun) gone(issue, session string, within time.Duration) (time.Duration, bool) {
 	start := time.Now()
 	deadline := start.Add(within)
@@ -997,7 +904,6 @@ func (r *rhrRun) gone(issue, session string, within time.Duration) (time.Duratio
 	return time.Since(start), false
 }
 
-// rowLease says how the issue's role_holders_publish row stands now: none, or its lease and due time.
 func (r *rhrRun) rowLease(issue string) string {
 	var out string
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -1027,9 +933,6 @@ func (r *rhrRun) rowLease(issue string) string {
 	return out
 }
 
-// ---- mode "": the start of a role, the end of a claim, the restart -----------------------------------
-
-// Item 7: the dispatch_message row queued before the boot runs on this head's daemon.
 func (r *rhrRun) oldKindRow() {
 	var posted []rhrAccess
 	ran := false
@@ -1054,7 +957,6 @@ func (r *rhrRun) oldKindRow() {
 	}
 }
 
-// Item 1: on a running issue the set names the session of each running role.
 func (r *rhrRun) try() {
 	r.up(claim.RoleTester, r.t1)
 	r.up(claim.RoleImplementer, r.t1)
@@ -1085,9 +987,6 @@ func (r *rhrRun) endByStop() {
 	r.check(!rhrNames(r.listed(r.t1), session), "the stopped tester's session %s is still listed on %s", session, r.t1)
 }
 
-// A role the daemon starts itself: the real tester's own legion tool completes testing with a
-// pass and its report, the issue moves to reviewing, and the daemon launches the reviewer, whose
-// real pane readies.
 func (r *rhrRun) daemonStartedRole() {
 	r.up(claim.RoleTester, r.u)
 	r.converge(r.u, 90*time.Second)
@@ -1107,11 +1006,6 @@ func (r *rhrRun) daemonStartedRole() {
 	r.converge(r.u, 90*time.Second)
 }
 
-// Item 5c: the store refuses the queue of the planner's first ready: 503, no task goes; the
-// plugin's own retry of the ready is taken and the publication lands. The refusal is one-shot and
-// of the ready alone: the first role_holders_publish insert of the issue made in a transaction
-// that writes no claims row of it, which is the ready route's own (workflow's
-// roleHoldersChanged); the registration's queue rides its claim write and is taken.
 func (r *rhrRun) enqueueFailsAtReady() {
 	token := r.token(r.v, claim.RolePlanner)
 	r.exec(`create sequence if not exists acc_rhr_ready_refusals`)
@@ -1150,8 +1044,6 @@ func (r *rhrRun) enqueueFailsAtReady() {
 	r.converge(r.v, 90*time.Second)
 }
 
-// Item 5a: Dispatch is down while a claim starts; the ready does not wait for it, and the
-// publication lands once Dispatch is back.
 func (r *rhrRun) dispatchDownAtStart() {
 	token := r.token(r.w, claim.RolePlanner)
 	r.dispatch.stop()
@@ -1186,9 +1078,6 @@ func (r *rhrRun) dispatchDownAtStart() {
 	}
 }
 
-// Item 4: a ready, a suspension, a resume and the next ready of one issue; after each the set
-// Dispatch holds is the live set. The suspension ends the real process, and the resume starts Oh
-// My Pi again over the session it kept.
 func (r *rhrRun) burst() {
 	held := r.up(claim.RolePlanner, r.x)
 	r.idle(held.Token)
@@ -1211,8 +1100,6 @@ func (r *rhrRun) burst() {
 	r.converge(r.x, 90*time.Second)
 }
 
-// Item 5e, first half: the fifty planners' starts are opened at once, and each real pane
-// registers and readies by itself, each ready queueing its issue's publication.
 func (r *rhrRun) bulkReady() {
 	start := time.Now()
 	var tokens []claim.Token
@@ -1234,10 +1121,6 @@ func (r *rhrRun) bulkReady() {
 	}
 }
 
-// Items 5d and 5e: Y's end whose queue fails, the fleet's first issue's end whose queue fails (its
-// claim then reads as last changed eight days ago), Z's end whose row is queued while Dispatch is
-// down, then the daemon stops before either lands. The real panes keep running across the
-// restart, and their shims dial the new daemon. The next boot publishes the ends.
 func (r *rhrRun) stopBetweenEndAndPublication() {
 	y := r.up(claim.RolePlanner, r.y)
 	z := r.up(claim.RolePlanner, r.z)
@@ -1289,9 +1172,6 @@ func (r *rhrRun) stopBetweenEndAndPublication() {
 	ys, _ = r.storedState(y.Token)
 	r.note("after the restart the store holds %s for %s and Dispatch lists %v", ys, r.y, gotY)
 
-	// The boot's publications settle: Dispatch logs a role-holder PUT since the boot, and then 10 s
-	// with no other. A wait whose 3 m run out with no PUT, or with PUTs that never went quiet, fails
-	// the step: nothing settled for the reading below to compare.
 	var puts []rhrAccess
 	quiet := false
 	deadline := time.Now().Add(3 * time.Minute)
@@ -1315,9 +1195,6 @@ func (r *rhrRun) stopBetweenEndAndPublication() {
 		r.check(quiet, "the restart: Dispatch logged %d role-holder PUTs since the boot, the last at +%s after it, and never 10 s with no other in the 3 m this step waits",
 			len(puts), puts[len(puts)-1].at.Sub(booted).Round(time.Millisecond))
 	}
-	// Every issue agrees with the daemon within the bound converge gives this step after the boot:
-	// a claim the boot relaunches is live again only once its new pane registers, which can come
-	// after the boot's last PUT. At the bound, each issue that still disagrees is named.
 	all := append([]string{r.t1, r.u, r.v, r.w, r.x, r.y, r.z}, r.bulk[1:]...)
 	within := 150 * time.Second
 	start := time.Now()
@@ -1345,13 +1222,6 @@ func (r *rhrRun) stopBetweenEndAndPublication() {
 	r.note("after the boot's PUTs settled, %s: Dispatch lists %v (%s); the daemon's live set is %v", r.bulk[0], gotOld, body, r.live(r.bulk[0]))
 }
 
-// ---- mode owed ---------------------------------------------------------------------------------------
-
-// refusedEndOwed: another transaction holds the claim's row until the end's request has answered,
-// so its write always runs out its deadline and is owed: the request answers that failure while
-// memory holds the end and the row does not, which is what tells an owed write from a refused one
-// (a refusal puts memory back to the row). The lock is then released and no request is made: the
-// claim's next decision makes the owed write, whichever decision that is, and the end is published.
 func (r *rhrRun) refusedEndOwed(issue, action string) {
 	c := r.idleUp(issue)
 	session := c.Session
@@ -1380,8 +1250,6 @@ func (r *rhrRun) refusedEndOwed(issue, action string) {
 		status, body := r.operatorStatusLong(c.Token, action)
 		answered <- answer{status, body, time.Since(start)}
 	}()
-	// The row stays held until the request has answered, so its write cannot land late: a release
-	// at a fixed time let a write whose deadline had not yet run land after it, and answer 200.
 	var first answer
 	select {
 	case first = <-answered:
@@ -1422,7 +1290,6 @@ func (r *rhrRun) refusedEndOwed(issue, action string) {
 	}
 }
 
-// processOf says whether the runtime still runs a process for token.
 func (r *rhrRun) processOf(token claim.Token) string {
 	r.rt.mu.Lock()
 	pane, ok := r.rt.panes[token]
@@ -1449,13 +1316,6 @@ func (r *rhrRun) holdsWithin(within time.Duration, want func() bool) bool {
 	return want()
 }
 
-// ---- mode r4 -----------------------------------------------------------------------------------------
-
-// Item 4a: the claim write and its row commit, the PUT is in flight at the proxy and never reaches
-// Dispatch, and the daemon stops; the next boot publishes the end. The daemon is stopped only once
-// the stop's PUT has reached the proxy, which holds it: stopped with nothing in flight, the next
-// boot's publication would pass the check below and the step would prove nothing of a PUT lost in
-// flight.
 func (r *rhrRun) stopBeforePut(issue string) {
 	c := r.idleUp(issue)
 	hold := make(chan struct{})
@@ -1480,7 +1340,6 @@ func (r *rhrRun) stopBeforePut(issue string) {
 	r.check(ok, "%s: 90 s after the restart Dispatch still lists the stopped session %s", issue, c.Session)
 }
 
-// Item 4b: the store refuses the outbox insert, so the end's claim write must fail with it.
 func (r *rhrRun) refusedQueue(issue string) {
 	c := r.idleUp(issue)
 	before := r.count(`select count(*) from outbox where kind = 'role_holders_publish' and issue = $1`, issue)
@@ -1503,10 +1362,6 @@ func (r *rhrRun) refusedQueue(issue string) {
 	r.check(ok, "%s: 60 s after the second stop Dispatch still lists %s", issue, c.Session)
 }
 
-// The boot pass: the end's row is queued while Dispatch answers 503, the daemon stops, the row is
-// deleted with the statement the rollback section offers, and the daemon starts again. Only the
-// boot's own pass can publish the end now. Before stopping, this step requires a PUT for this issue
-// that the proxy answered with this step's 503 fault. A normal publication does not count.
 func (r *rhrRun) deletedRowBoot(issue string) {
 	c := r.idleUp(issue)
 	refusal := &rhrFault{name: "503", status: http.StatusServiceUnavailable}
@@ -1534,10 +1389,6 @@ func (r *rhrRun) deletedRowBoot(issue string) {
 	r.check(ok, "%s: 90 s after the restart Dispatch still lists the suspended session %s, whose row was deleted", issue, c.Session)
 }
 
-// ---- mode landed -------------------------------------------------------------------------------------
-
-// An end whose first write the store refused: the repair at the claim's next request lands it,
-// and the daemon publishes the set without the ended session, with no restart.
 func (r *rhrRun) refusedEnd(issue, action string) {
 	c := r.idleUp(issue)
 	ended := map[string]string{"suspend": "suspended", "stop": "retired"}[action]
@@ -1557,12 +1408,6 @@ func (r *rhrRun) refusedEnd(issue, action string) {
 	r.note("the trigger is dropped: the store takes the write again")
 	status, body = r.operatorStatus(c.Token, action, nil)
 	r.note("a second operator %s, the claim's next request: %d %.300s", action, status, body)
-	// The write the store refused was made after the runtime had already stopped the process, so
-	// the claim the daemon rebuilt over the row has no process and the daemon launches it again.
-	// A request that meets that launch is held for it (202) and written when it ends, so the row
-	// reaching the end is measured by the wait below rather than inside ten seconds. Any other
-	// answer must write the end at once: that is what the window after a refused write no longer
-	// holds back.
 	held := status == http.StatusAccepted && r.claim(c.Token).State == "launching"
 	if !held && !r.holdsWithin(10*time.Second, func() bool { s, _ := r.storedState(c.Token); return s == ended }) {
 		s, _ := r.storedState(c.Token)
@@ -1579,9 +1424,6 @@ func (r *rhrRun) refusedEnd(issue, action string) {
 	r.notePuts(issue, start, "PUTs from the refused "+action+" on")
 }
 
-// A registration and ready, then a relaunch in a fresh session: the daemon ends the real process
-// and starts Oh My Pi again with no session to resume, so the pane registers a session Oh My Pi
-// mints anew. Every set sent after the relaunch began must not name the old session.
 func (r *rhrRun) freshRelaunch(issue string) {
 	start := time.Now()
 	c := r.idleUp(issue)
@@ -1605,12 +1447,6 @@ func (r *rhrRun) freshRelaunch(issue string) {
 	}
 }
 
-// A relaunch in the same session: a suspension ends the real process, and a resume starts Oh My Pi
-// again over the session it kept, which registers again. After the suspension Dispatch's set names
-// the session no more. The resumed process's start is then held at the runtime, so no registration
-// can be made: a claim launched again over the session it kept holds its role through the launch
-// (supervise.HoldsRole), so while the start is held the set names the session again, with nothing
-// registered. Once the start is let go, the pane registers and readies, and the set is the live set.
 func (r *rhrRun) sameSessionRelaunch(issue string) {
 	c := r.idleUp(issue)
 	start := time.Now()
@@ -1644,9 +1480,6 @@ func (r *rhrRun) sameSessionRelaunch(issue string) {
 	r.notePuts(issue, start, "the suspend, resume, registration and ready")
 }
 
-// A claim that fails: the operator delivers a task, the real pane's turn is refused by its model
-// with an invalid_request_error, which no retry clears, and the daemon fails the claim. The set
-// must then name the session no more.
 func (r *rhrRun) claimFails(issue string) {
 	c := r.idleUp(issue)
 	pane := r.panes[c.Token]
@@ -1662,13 +1495,6 @@ func (r *rhrRun) claimFails(issue string) {
 	r.check(!rhrNames(r.listed(issue), c.Session), "%s: the failed planner's session %s is still listed", issue, c.Session)
 }
 
-// ---- mode stale --------------------------------------------------------------------------------------
-
-// restartAfterRefusedStop is r4-4b's end carried across a restart: a stop whose outbox insert the
-// store refused (500), the same stop asked again with the insert allowed, and then the daemon stops
-// and boots again. The store must hold the claim retired after the second stop, the restarted
-// daemon must start it nowhere and list it in no live state, and Dispatch must list its session no
-// more.
 func (r *rhrRun) restartAfterRefusedStop(issue string) {
 	c := r.idleUp(issue)
 	r.refuseRolePublications()
@@ -1691,7 +1517,6 @@ func (r *rhrRun) restartAfterRefusedStop(issue string) {
 	booted := r.boot()
 	generation, relaunched := r.launchedFrom(c.Token, before+1, 90*time.Second)
 	if relaunched {
-		// A started pane registers and readies by itself; give it the time a pane takes here.
 		time.Sleep(20 * time.Second)
 	}
 	after := r.claim(c.Token)

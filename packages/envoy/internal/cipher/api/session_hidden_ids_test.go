@@ -350,7 +350,6 @@ func TestASessionsRoutesAnswerAnIDOfAProjectItCannotSeeAsAnIDNothingHas(t *testi
 			requireAnswered(t, route.name+" of the holder's grant by testApprover's other session naming PRIV",
 				ts.as(t, r.sameNaming, route.method, route.path(r.hiddenGrant)), http.StatusForbidden, "NOT_YOURS")
 		}
-		// A request of its own, so the cancel leaves the ids the other rows read as they are.
 		asker := ts.sessionAs(t, "asker", testApprover, "PRIV")
 		pending := ts.askWith(t, asker, privReason, "SHARED_KEY", "pending")
 		status, body = ts.session(t, r.sameNaming.key, r.sameNaming.id, http.MethodPost, "/v1/requests/"+pending.RequestID+"/cancel", nil)

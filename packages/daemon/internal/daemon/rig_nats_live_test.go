@@ -58,43 +58,29 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// rigGrantsEnv names the JSON file scripts/e2e/lib/live-rig-grants.go wrote (rigGrants), and
-// rigNATSBinEnv the nats-server binary lib/live-rig.sh installed, which live-daemon-proof.sh's own run
-// names the same way.
 const (
 	rigGrantsEnv  = "LEGION_E2E_RIG_GRANTS"
 	rigNATSBinEnv = "LEGION_E2E_NATS_BIN"
 )
 
-// rigGrants is live-rig-grants.go's answer: the machine the listener's set is scoped to, and the three
-// sets core renders for production's users.
 type rigGrants struct {
 	Machine  string    `json:"machine"`
 	Listener natsGrant `json:"listener"`
 	Sessions natsGrant `json:"sessions"`
 	Dispatch natsGrant `json:"dispatch"`
-	// Revision is the tree it was read from, which lib/live-rig.sh adds beside the printer's answer.
-	Revision string `json:"revision"`
+	Revision string    `json:"revision"`
 }
 
-// natsGrant is one user's permissions as nats-server's configuration spells them.
 type natsGrant struct {
 	Publish   natsRules `json:"publish"`
 	Subscribe natsRules `json:"subscribe"`
 }
 
-// natsRules is one direction of a grant: the subjects it admits, and those it then refuses.
 type natsRules struct {
 	Allow []string `json:"allow"`
 	Deny  []string `json:"deny,omitempty"`
 }
 
-// readRigGrants reads the grants file the script names, and fails the test, naming the file and
-// rigGrantsEnv, where the file cannot stand for production's grants: one that cannot be read or
-// decoded, one read at another tree than the release production renders its users with, one that
-// names no machine, and one that gives a user no publish or no subscribe entry, since nats-server
-// reads an empty allow list as no restriction at all. An unset variable is no input of this
-// function: its caller skips a run the script did not start.
 func readRigGrants(t *testing.T, path string) rigGrants {
 	t.Helper()
 	body, err := os.ReadFile(path)
@@ -124,7 +110,6 @@ func readRigGrants(t *testing.T, path string) rigGrants {
 	return grants
 }
 
-// daemonGrant is the daemon's own set, at this head, with its deny lists.
 func daemonGrant() natsGrant {
 	grant := natsgrant.Daemon()
 	return natsGrant{
@@ -133,23 +118,16 @@ func daemonGrant() natsGrant {
 	}
 }
 
-// everything is the harness's own set.
 var everything = natsGrant{Publish: natsRules{Allow: []string{">"}}, Subscribe: natsRules{Allow: []string{">"}}}
 
-// rigNATS is the rig's running nats-server: the loopback address it listens at, its client and
-// monitoring ports, its store, the credential files of the users a process under test connects
-// as, and the harness's own connection.
 type rigNATS struct {
 	t      *testing.T
 	binary string
 	dir    string
 	grants rigGrants
 
-	host        string
-	monitorPort int
-	// url is what a session and the daemon dial; dispatchURL is the same server with Dispatch's
-	// user and password in it, since the Dispatch a test runs (scratchDispatch) takes no seed of
-	// its own (its environment drops every NATS_ variable).
+	host             string
+	monitorPort      int
 	url, dispatchURL string
 
 	listenerSeedFile, daemonSeedFile string
@@ -167,8 +145,6 @@ type rigNATS struct {
 	js jetstream.JetStream
 }
 
-// startRigNATS writes the server's configuration and starts it, at a loopback address of its own,
-// with its log in logDir. The test's cleanup ends it.
 func startRigNATS(t *testing.T, binary string, grants rigGrants, logDir string) *rigNATS {
 	t.Helper()
 	n := &rigNATS{t: t, binary: binary, dir: t.TempDir(), grants: grants, log: filepath.Join(logDir, "nats.log"),
@@ -192,8 +168,6 @@ func startRigNATS(t *testing.T, binary string, grants rigGrants, logDir string) 
 	return n
 }
 
-// configuration is the server's file: listen and monitor addresses, JetStream, and the users. Both
-// ports are -1, the kernel's own pick, which start reads back from the server's log.
 func (n *rigNATS) configuration() string {
 	user := func(comment string, entry map[string]any) string {
 		body, err := marshalNoEscape(entry)
@@ -223,7 +197,6 @@ func (n *rigNATS) configuration() string {
 	return b.String()
 }
 
-// marshalNoEscape is JSON that nats-server reads: Go's HTML escaping of '>' as \u003e is not.
 func marshalNoEscape(value any) (string, error) {
 	var b strings.Builder
 	encoder := json.NewEncoder(&b)
@@ -234,19 +207,11 @@ func marshalNoEscape(value any) (string, error) {
 	return strings.TrimSpace(b.String()), nil
 }
 
-// natsClientPort and natsMonitorPort read the two ports the server bound out of the lines it logs
-// once it listens, by the digits after the address's last colon, as live-daemon-proof.sh reads
-// the client port.
 var (
 	natsClientPort  = regexp.MustCompile(`Listening for client connections on \S+:(\d+)`)
 	natsMonitorPort = regexp.MustCompile(`Starting http monitor on \S+:(\d+)`)
 )
 
-// start runs the server and returns once it says it is ready, and once the harness has connected
-// to it as its own user. Its output goes to its log and to a buffer of this start's own, which the
-// ready line and the ports are read from. The server's process inherits the test process's
-// environment, so it carries the run's mark (LEGION_E2E_RUN) when the script set one, and the
-// run's teardown names it among the run's processes.
 func (n *rigNATS) start() {
 	t := n.t
 	t.Helper()
@@ -304,8 +269,6 @@ func (n *rigNATS) start() {
 	}
 }
 
-// end ends the server and waits for it: an interrupt, and a kill after 15 s. A server that has
-// already exited is left as it is. It is the test's cleanup.
 func (n *rigNATS) end() {
 	if n.cmd == nil {
 		return
@@ -324,11 +287,6 @@ func (n *rigNATS) end() {
 	}
 }
 
-// provisionCopiedBuckets gives the server every bucket a listener copies, which a listener built
-// from this checkout creates none of, through Envoy's fixturebuckets command, as the package's
-// other tests that run that listener provision theirs (testbuild.ProvisionFixtureBuckets). The
-// command connects as the fixture's own user, whose password it reads from FIXTUREBUCKETS_URL
-// rather than from its arguments, which every user of the machine reads.
 func (n *rigNATS) provisionCopiedBuckets() {
 	t := n.t
 	t.Helper()
@@ -341,15 +299,11 @@ func (n *rigNATS) provisionCopiedBuckets() {
 	}
 }
 
-// rigConnz is one client connection /connz lists: the name its client carries and the user it
-// authenticated as (the no_auth_user's key for a session).
 type rigConnz struct {
 	Name string `json:"name"`
 	User string `json:"authorized_user"`
 }
 
-// connections is /connz with each connection's user, which a check reads to show which user each
-// process connected as.
 func (n *rigNATS) connections() []rigConnz {
 	n.t.Helper()
 	response, err := http.Get("http://" + net.JoinHostPort(n.host, strconv.Itoa(n.monitorPort)) + "/connz?auth=true&limit=1024")
@@ -369,7 +323,6 @@ func (n *rigNATS) connections() []rigConnz {
 	return connz.Connections
 }
 
-// userOf names the rig's user a /connz row authenticated as, in the words this file gives them.
 func (n *rigNATS) userOf(c rigConnz) string {
 	switch c.User {
 	case n.listenerPublic:
@@ -386,11 +339,6 @@ func (n *rigNATS) userOf(c rigConnz) string {
 	return "unknown(" + c.User + ")"
 }
 
-// storedOn is every message the listener's stream (ENVOY_NOTIFICATIONS) holds on subject, oldest
-// first, with the moment the stream stored each: the harness's own ordered consumer, which reads
-// and leaves nothing behind. Each Fetch of an ordered consumer makes a consumer on the server,
-// which the next Fetch replaces, so the last one is let go 30 s after its read rather than at the
-// library's 5 minutes: a step that polls a role does not pile consumers on the stream.
 func (n *rigNATS) storedOn(subject string) []storedMessage {
 	n.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -403,7 +351,6 @@ func (n *rigNATS) storedOn(subject string) []storedMessage {
 	if err != nil {
 		n.t.Fatalf("read the stream: %v", err)
 	}
-	// A wildcard filter answers each subject it matched, so the stored count is their sum.
 	var want uint64
 	for _, count := range info.State.Subjects {
 		want += count
@@ -440,15 +387,12 @@ func (n *rigNATS) storedOn(subject string) []storedMessage {
 	return stored
 }
 
-// storedMessage is one message the stream holds.
 type storedMessage struct {
 	at   time.Time
 	seq  uint64
 	data []byte
 }
 
-// portIn is the port pattern reads out of the server's log text, failing the test, with the log,
-// where the log names none.
 func portIn(t *testing.T, pattern *regexp.Regexp, text, log string) int {
 	t.Helper()
 	match := pattern.FindStringSubmatch(text)

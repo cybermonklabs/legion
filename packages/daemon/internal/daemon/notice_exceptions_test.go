@@ -27,9 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// laneReport is the listener's report of a failed role-lane forward, as
-// packages/envoy/cmd/listener/delivery.go publishes it: an envoy envelope whose payload names the
-// original topic, summary, payload and dedupe key, the session the forward went to, and the reason.
 type laneReport struct {
 	eventID, reason, topic, summary string
 	payload                         any
@@ -54,7 +51,6 @@ func (r laneReport) envelope(t *testing.T) []byte {
 	return envelope
 }
 
-// architectClaimOn creates issue's architect claim in state, registered as session.
 func architectClaimOn(t *testing.T, sup *supervisor, issue string, state supervise.ClaimState, session string) {
 	t.Helper()
 	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
@@ -64,7 +60,6 @@ func architectClaimOn(t *testing.T, sup *supervisor, issue string, state supervi
 	}
 }
 
-// queuedNotices is every queued notice row, as "<kind> on <issue>" with its payload.
 func queuedNotices(t *testing.T, pool *store.Pool) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), "select issue, payload::text from outbox where kind = 'notice' order by id")
@@ -326,9 +321,6 @@ func TestAReportOfAPublishTheListenerRefusedQueuesNothingAndIsNoError(t *testing
 			if got := queuedNotices(t, pool); len(got) != 0 {
 				t.Fatalf("queued %v after a %s report, want nothing: its row retries on its own", got, tc.reason)
 			}
-			// The handler is at slog's default Info level, so the quiet branch's debug line is the only
-			// thing it may say: any louder line, a WARN included, is one every few hundred
-			// milliseconds at hundreds of unheld roles, about a state the executor already handles.
 			if tc.refused && logged.Len() != 0 {
 				t.Fatalf("a %s report logged at Info or above, want nothing:\n%s", tc.reason, logged.String())
 			}
@@ -400,15 +392,11 @@ func TestANoticeIsQueuedAgainAtMostThreeTimes(t *testing.T) {
 	}
 }
 
-// confirmedAnswer is the error notify.HTTPPublisher returns for the 504 of a listener that
-// confirms a role message before it answers (packages/envoy/cmd/listener/confirmed.go), naming
-// reason and the holder it forwarded to.
 func confirmedAnswer(reason, holder string) error {
 	return fmt.Errorf(`publish notice: listener returned 504 Gateway Timeout: {"reason":%q,"holder":%q}: %w`, reason, holder,
 		notify.ErrNotDelivered{Reason: reason, Holder: holder})
 }
 
-// noticeRowID is the id of the one outbox row queued so far.
 func noticeRowID(t *testing.T, pool *store.Pool) int64 {
 	t.Helper()
 	var id int64
@@ -490,8 +478,6 @@ func TestOneNoticePublishIsQueuedAgainOnceFromAnswersAndExceptions(t *testing.T)
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			notice := record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}
 			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", notice, time.Now()))
-			// The key the answer step's publish goes out under, kept as the outbox keeps it before that
-			// publish, which an exception step reports whichever comes first.
 			key := keptNoticeKey(t, pool, row.ID, row.CreatedAt)
 			report := laneReport{"evt-exception", "receipt_timeout", architectTopic(t, "LEGION-1"), "pull-request-missing on LEGION-2", notice, key, "ses_stopped"}
 
@@ -736,41 +722,49 @@ func TestAStoppedTreesSpecDecisionReportGoesToTheControllerOnce(t *testing.T) {
 	}
 }
 
-// The report arrives over core NATS on the original role topic's exceptions subject; the
-// subscription hears it there and queues the notice again.
+// The report arrives over core NATS on the original role topic's exceptions subject, in either
+// form of the lane's name: the old one names the role alone, and the new one the daemon's Dispatch
+// project first. The subscription hears it there and queues the notice again.
 func TestARoleLaneExceptionOnNATSQueuesTheNoticeAgain(t *testing.T) {
 	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-1", Title: "Root", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	conn := testnats.Connect(t, testnats.URL(t))
-	failed := make(chan error, 1)
-	sub, err := subscribeNoticeExceptions(conn, func(data []byte) {
-		if err := runner.rehold(context.Background(), data); err != nil {
-			failed <- err
-		}
-	})
-	if err != nil {
-		t.Fatalf("subscribe: %v", err)
-	}
-	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	topic := "notifications.role.legion-legion-legion-1-architect"
-	report := laneReport{"evt-exception", "delivery_failed", topic, "design-approved on LEGION-1", record.Notice{Kind: "design-approved", Version: 3}, "legion-outbox:9", "ses_live"}
-	if err := conn.Publish("notifications.envoy.exceptions."+topic, report.envelope(t)); err != nil {
-		t.Fatalf("publish the report: %v", err)
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	for len(queuedNotices(t, pool)) == 0 && time.Now().Before(deadline) {
-		select {
-		case err := <-failed:
-			t.Fatalf("rehold: %v", err)
-		case <-time.After(50 * time.Millisecond):
-		}
-	}
-	if got := queuedNotices(t, pool); len(got) != 1 || got[0] != `LEGION-1 {"kind": "design-approved", "resends": 1, "version": 3, "resend_of": 9}` {
-		t.Fatalf("queued %v, want the design-approved notice of LEGION-1", got)
+	for _, tc := range []struct{ name, topic string }{
+		{"the old form", "notifications.role.legion-legion-legion-1-architect"},
+		{"the new form", "notifications.role.LEGION.legion-legion-legion-1-architect"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-1", Title: "Root", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+			conn := testnats.Connect(t, testnats.URL(t))
+			failed := make(chan error, 1)
+			sub, err := subscribeNoticeExceptions(conn, func(data []byte) {
+				if err := runner.rehold(context.Background(), data); err != nil {
+					failed <- err
+				}
+			})
+			if err != nil {
+				t.Fatalf("subscribe: %v", err)
+			}
+			t.Cleanup(func() { _ = sub.Unsubscribe() })
+			report := laneReport{"evt-exception", "delivery_failed", tc.topic, "design-approved on LEGION-1", record.Notice{Kind: "design-approved", Version: 3}, "legion-outbox:9", "ses_live"}
+			if err := conn.Publish("notifications.envoy.exceptions."+tc.topic, report.envelope(t)); err != nil {
+				t.Fatalf("publish the report: %v", err)
+			}
+			testwait.Eventually(t, "the reported notice to be queued again", func() bool {
+				select {
+				case err := <-failed:
+					t.Fatalf("rehold: %v", err)
+				default:
+				}
+				return len(queuedNotices(t, pool)) > 0
+			})
+			if got := queuedNotices(t, pool); len(got) != 1 || got[0] != `LEGION-1 {"kind": "design-approved", "resends": 1, "version": 3, "resend_of": 9}` {
+				t.Fatalf("queued %v, want the design-approved notice of LEGION-1", got)
+			}
+		})
 	}
 }
 
@@ -811,7 +805,6 @@ func TestANoticeReachesAnArchitectThatTakesMinutesToRelaunch(t *testing.T) {
 				_, delivered := publisher.snapshot()
 				for _, copy := range delivered[taken:] {
 					if clock.Before(relaunched) {
-						// The stopped session's registration takes the copy, and the listener reports it.
 						report := laneReport{fmt.Sprintf("evt-%s", copy.key), "receipt_timeout", copy.topic, copy.message, copy.payload, copy.key, "ses_stopped"}
 						if err := runner.rehold(context.Background(), report.envelope(t)); err != nil {
 							t.Fatalf("rehold at %s: %v", clock.Sub(start), err)
@@ -861,7 +854,6 @@ func TestANoticeWrittenAfterTheRelaunchIsNotHeldBehindAWaitingCopy(t *testing.T)
 			var arrivedB time.Time
 			for clock.Before(start.Add(15*time.Minute)) && arrivedB.IsZero() {
 				if !readyDone && !clock.Before(relaunched) {
-					// The relaunched agent takes the role back and says it is ready.
 					if err := runner.releaseWaiting(context.Background(), architectTopicToken(t, "LEGION-1")); err != nil {
 						t.Fatalf("release at %s: %v", clock.Sub(start), err)
 					}
@@ -899,7 +891,6 @@ func TestANoticeWrittenAfterTheRelaunchIsNotHeldBehindAWaitingCopy(t *testing.T)
 	}
 }
 
-// architectTopicToken is issue's architect claim token.
 func architectTopicToken(t *testing.T, issue string) claim.Token {
 	t.Helper()
 	return mustClaimToken(t, issue, claim.RoleArchitect)
@@ -924,10 +915,10 @@ func TestAReadyArchitectReleasesOnlyItsOwnNotices(t *testing.T) {
 		issue   string
 		resends int
 	}{
-		{"LEGION-1", 1}, // a re-held copy of the root's
-		{"LEGION-1", 0}, // the root's, held on backoff
-		{"LEGION-3", 1}, // the sub-architect's: LEGION-3 is under LEGION-2, whose sub-architect runs
-		{"LEGION-9", 1}, // another tree's root's
+		{"LEGION-1", 1},
+		{"LEGION-1", 0},
+		{"LEGION-3", 1},
+		{"LEGION-9", 1},
 	} {
 		enqueueOutbox(t, pool, records, mustOutboxRow(t, c.issue, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Resends: c.resends}, later))
 	}
@@ -989,11 +980,7 @@ func TestAReadyArchitectsNoticesAreReleasedOffTheReadyRoute(t *testing.T) {
 		cancel()
 		testwait.Receive(t, "the readied release loop to end", stopped)
 	}()
-	for deadline := time.Now().Add(5 * time.Second); !due(); time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("the release loop left the ready architect's notice waiting")
-		}
-	}
+	testwait.Eventually(t, "the release loop to release the ready architect's waiting notice", due)
 }
 
 // A claim can read live while its session hears nothing: a pane's NATS connection is reconnecting,
@@ -1017,12 +1004,6 @@ func TestANoticeToALiveClaimThatHearsNothingKeepsItsSchedule(t *testing.T) {
 		now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, start))
 
-	// The schedule this run must keep, derived from the delays themselves so that it stays right
-	// when one of them moves: the original goes on the first tick, the copy due at once on the
-	// next, and every later copy its own delay after the report of the one before it, rounded up
-	// to a tick because a copy that comes due between ticks waits for the following one. The
-	// report of the last copy is where the cap drops the notice, and the loop runs a minute past
-	// that, so a schedule that grows is still watched to its end.
 	const tick = 5 * time.Second
 	onTick := func(d time.Duration) time.Duration { return (d + tick - 1) / tick * tick }
 	wantSent, at := []string{time.Duration(0).String(), tick.String()}, tick
@@ -1179,8 +1160,6 @@ func TestACatchUpCopyCommittedAfterTheFreshOneIsNotPublished(t *testing.T) {
 		}
 	}
 	_, delivered := publisher.snapshot()
-	// The delivery states the tree again, its reason with it (deliverNotice), so each catch-up is
-	// told apart by the launch it was written for, which the row keeps.
 	var got []string
 	for _, published := range delivered {
 		got = append(got, fmt.Sprintf("launch %d", published.payload.(record.Notice).CatchUp.Launch))
@@ -1341,10 +1320,6 @@ func TestANoticeWaitsForAFailedArchitectWhoseStartIsQueued(t *testing.T) {
 	}
 }
 
-// startBetweenReads is the record store with the run of the owning architect's start landing
-// inside the notice's read of the architect's role run: land runs once, at the first RoleRun,
-// before the store reads the run, and makes the start's claim and finishes its row, in the order
-// the outbox's run of a start does (the claim made, then the row finished).
 type startBetweenReads struct {
 	record.Store
 	land func()

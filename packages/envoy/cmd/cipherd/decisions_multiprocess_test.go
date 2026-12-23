@@ -1,23 +1,5 @@
 //go:build multiprocess
 
-// The decisions of a broker fleet, driven through built cmd/cipherd processes on one Postgres,
-// over HTTP alone: each process's API port, its approval page, its airlock proxy port and its
-// metrics port, and nothing of the broker's in-process. What every row reads is what the processes
-// left behind: the rows of the database they share, the lines of each process's own log and the
-// samples of each one's /metrics. A health answer proves nothing here.
-//
-// Each test has a fleet of its own (fleet): one database (storetest.URL), one memory secrets file,
-// one listed caller and one sign-in provider, every process of it started from the one binary the
-// package's build makes (buildBroker), and each process's clients pinned to its own bound address
-// while every URL they build, sign and send names the one public URL, as the load balancer in
-// front of a Deployment does (multiprocess_test.go's brokerFleet says why). The public URL is a
-// loopback one, fleetPublicURL, because a person signs in to the approval page here, and the
-// sign-in provider returns a person only to a loopback callback (ciphertest.SignInCallbacks).
-// Nothing listens at that address: every connection to it is pinned to a process.
-//
-// The rows add no setting of the broker's for a test to control. A process behind the committed
-// policy is made the way production makes one: another process starts with a newer store or a
-// higher profile generation and commits it, and nothing tells the first.
 package main
 
 import (

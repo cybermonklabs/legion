@@ -21,20 +21,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// liveFinalLaunch is the live launch the planner's machine records a process at (newTotalsWalk).
 var liveFinalLaunch = record.LaunchKey{Claim: totalsPlanner, Generation: 2}
 
 func TestAFactMarksALiveLaunchWhoseFinalTotalsAreOnTheWay(t *testing.T) {
 	t.Parallel()
-	// A read the shim refuses because the harness exited is followed by the launch's final totals.
-	// Here they are already kept, so the read goes on at once and marks the live launch.
 	t.Run("a read refused as the harness exited marks the launch", func(t *testing.T) {
 		refused := func(context.Context) (runtime.LaunchTotals, error) {
 			return runtime.LaunchTotals{}, &stream.RefusedError{Claim: totalsPlanner, Command: shimwire.TypeModelTotals, Reason: shimwire.ModelTotalsExited}
 		}
 		walk := newTotalsWalk(t, refused)
-		// The final totals the refused read follows are kept while the claim still records the
-		// process at generation 2.
 		walk.sup.finals.begin(liveFinalLaunch)()
 		reads, pending := walk.w.readTotals(t.Context(), []claim.Token{totalsPlanner})
 		if _, _, ok := readOf(reads, totalsPlanner); ok {
@@ -44,8 +39,6 @@ func TestAFactMarksALiveLaunchWhoseFinalTotalsAreOnTheWay(t *testing.T) {
 			t.Fatalf("the refused-exited read did not mark the live launch's final totals on the way: %+v", pending)
 		}
 	})
-	// The final write remains held beyond the fact's bound while the machine still records the
-	// launch. The fact must carry that launch to the step end even though the write has not landed.
 	t.Run("a live launch's held final is marked when the bound ends", func(t *testing.T) {
 		refused := func(context.Context) (runtime.LaunchTotals, error) {
 			return runtime.LaunchTotals{}, &stream.RefusedError{Claim: totalsPlanner, Command: shimwire.TypeModelTotals, Reason: shimwire.ModelTotalsExited}
@@ -79,9 +72,6 @@ func TestAFactMarksALiveLaunchWhoseFinalTotalsAreOnTheWay(t *testing.T) {
 			t.Fatalf("the live launch with a held final was not marked pending: %+v", got.pending)
 		}
 	})
-	// The connection is already gone and its final write began before the read. The pass mark
-	// cannot answer before the held write exhausts the bound, but that begun write still proves
-	// that the harness exited.
 	t.Run("a gone launch with a write begun before the read is marked at the bound", func(t *testing.T) {
 		walk := newTotalsWalk(t, nil)
 		walk.sup.streamPassed = func() <-chan struct{} { return make(chan struct{}) }
@@ -102,9 +92,6 @@ func TestAFactMarksALiveLaunchWhoseFinalTotalsAreOnTheWay(t *testing.T) {
 			t.Fatalf("the gone launch with a begun final was not marked pending: %+v", pending)
 		}
 	})
-	// A connected launch answers its live read, but its final write began before the read and is
-	// still under way at the bound. The fact keeps the live totals and marks the launch too, since
-	// the begun write proves a final frame is on the way.
 	t.Run("a connected launch whose final write began before the read is marked too", func(t *testing.T) {
 		walk := newTotalsWalk(t, func(context.Context) (runtime.LaunchTotals, error) {
 			return runtime.LaunchTotals{Generation: 2}, nil
@@ -133,8 +120,6 @@ func TestAFactMarksALiveLaunchWhoseFinalTotalsAreOnTheWay(t *testing.T) {
 			t.Fatalf("the connected launch's begun final was not marked pending: %+v", got.pending)
 		}
 	})
-	// A launch with no connection waits for the final totals the stream read, once the pump has
-	// taken its frames. That launch is marked too.
 	t.Run("a launch with no connection the pump passed is marked", func(t *testing.T) {
 		walk := newTotalsWalk(t, nil)
 		asked, passed := make(chan struct{}), make(chan struct{})
@@ -158,8 +143,6 @@ func TestAFactMarksALiveLaunchWhoseFinalTotalsAreOnTheWay(t *testing.T) {
 			t.Fatalf("a gone connection the pump passed did not mark the live launch's final totals on the way: %+v", got.pending)
 		}
 	})
-	// A read that never answers ends at its bound. A timeout is not a refusal, so no final totals
-	// are marked on the way: the launch may still run.
 	t.Run("a read that times out at its bound marks nothing", func(t *testing.T) {
 		started := make(chan struct{})
 		blocked := func(ctx context.Context) (runtime.LaunchTotals, error) {

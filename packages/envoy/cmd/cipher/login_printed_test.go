@@ -1,7 +1,3 @@
-// packages/envoy/cmd/cipher/login_printed_test.go
-//
-// What `agent-secrets login` prints of the sign-in issuer's device answer: the page a person opens
-// and the code they type there, both the issuer's text.
 package main
 
 import (

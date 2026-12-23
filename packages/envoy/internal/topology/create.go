@@ -24,13 +24,6 @@ func (e *UnansweredCreate) Error() string { return e.err.Error() }
 
 func (e *UnansweredCreate) Unwrap() error { return e.err }
 
-// unanswered is err, the failure of change's create, as an UnansweredCreate unless the create
-// cannot have reached JetStream (a request the bus never sent, bus.RequestUnsent; a publish the
-// grant denied, bus.ErrPublishDenied; or one no responder received, nats.ErrNoResponders), or the
-// server answered it with an error answer other than "temporarily unavailable". nats-server's
-// create handlers give that answer (ErrCodeTemporarilyUnavailable) at once from each member that
-// sees no meta leader, and only the leader carries a create out, so a member whose view of the
-// leader is stale answers first while a leader it cannot see makes the store.
 func unanswered(change Change, err error) error {
 	var answer *APIError
 	if errors.As(err, &answer) && answer.ErrCode != ErrCodeTemporarilyUnavailable ||
@@ -123,8 +116,6 @@ func heldAfterCreate(ctx context.Context, conn Requester, subject string, missin
 		return nil, false, fmt.Errorf("read %s again after its create: %w", what, err)
 	}
 	if !found {
-		// Not the server's refusal, so not wrapped as one: the hub holds the store, and a member
-		// that still lags answers a later read.
 		return nil, false, fmt.Errorf("%s exists (its create answered %q) and a second read still found none", what, refused.Error())
 	}
 	return held, true, nil

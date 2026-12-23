@@ -53,13 +53,6 @@ func TestOnlyANextChangesTodoGoesOnTheMarkedRoute(t *testing.T) {
 	}
 }
 
-// runStatusRowOfKind runs, through execute, one row of kind as its constructor builds it, set up so
-// that its run writes: an ordinary move; a person's handover whose label stands; a re-assert of a
-// session's write that no event followed; a hand-over of a child whose tree's linger ended at the
-// fence's generation, with no re-admission since; a close of no generation; and a next change's
-// todo of an issue recorded on its next change. A kind it does not name runs as a row of that kind
-// and a status pair. It answers the stand-in Dispatch the run wrote to, which answers one marked
-// write as landed and refuses any other, and the run's store.
 func runStatusRowOfKind(t *testing.T, kind record.StatusRowKind) (*outboxDispatch, *store.Pool) {
 	t.Helper()
 	const root, key = "LEGION-207", "LEGION-208"
@@ -80,13 +73,11 @@ func runStatusRowOfKind(t *testing.T, kind record.StatusRowKind) (*outboxDispatc
 		payload = record.ReassertStatusWrite("in_progress", "done", shown.LastSeq)
 		shown.Status = "done"
 	case record.HandOverStatusRow:
-		// The hand-over row stands only once the root's linger has ended (workflow's lingerExpired).
 		until := time.Now().Add(-time.Hour)
 		parent := root
 		member.Tree, member.Parent = root, &parent
 		putOutboxIssue(t, pool, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Project: "LEGION", Tree: root, Title: root, Phase: phase.Done, Generation: 3, Status: "done", LingerUntil: &until})
-		// The fence names the child, so it is kept once the child's record is (below).
 		fence = &record.Handover{Issue: key, Tree: root, Generation: 3}
 		payload = record.HandOverStatusWrite("todo", "in_progress", root, 3)
 		shown.Labels = []string{"repo:x"}
@@ -169,8 +160,6 @@ func TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite(t *testing.T) {
 		t.Parallel()
 		r := newNextChangeRig(t, markedAnswer{err: lost, landed: true})
 		r.wantRetried(r.run())
-		// A person sets the issue back to the status the row observed after its todo landed, so
-		// only the row's identity says that its write is done.
 		r.personWrites("testing")
 		r.retry()
 		r.wantFinished(r.run())
@@ -227,8 +216,6 @@ func TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite(t *testing.T) {
 			r := newNextChangeRig(t, markedAnswer{err: lost}, markedAnswer{err: issueChanged})
 			r.wantRetried(r.run())
 			r.retry()
-			// The first request, which got no answer, commits while the second goes, which
-			// Dispatch then refuses at the sequence the first moved.
 			r.atMarked = func(n int) {
 				if n == 2 {
 					r.rowsWriteLands()
@@ -290,7 +277,6 @@ func TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite(t *testing.T) {
 		t.Parallel()
 		r := newNextChangeRig(t, markedAnswer{err: refused(http.StatusConflict, dispatch.IdempotencyKeyInFlight)})
 		r.wantRetried(r.run())
-		// The request in flight commits, and a person sets the issue back to testing after it.
 		r.rowsWriteLands()
 		r.personWrites("testing")
 		r.retry()
@@ -354,8 +340,6 @@ func TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite(t *testing.T) {
 			r := newNextChangeRig(t, markedAnswer{err: lost}, markedAnswer{err: notServed})
 			r.wantRetried(r.run())
 			r.retry()
-			// The first request commits on a build that serves the route while the second meets
-			// one that does not, as two builds serve one database during a rolling deploy.
 			r.atMarked = func(n int) {
 				if n == 2 {
 					r.rowsWriteLands()
@@ -376,9 +360,6 @@ func TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite(t *testing.T) {
 			r.wantAfters(7)
 			r.wantPatches(8)
 			r.wantLogged(outboxRouterNotFoundLine, 1)
-			// Each request holds the reading it went at: the router's 404 settles that the marked
-			// request at 7 never lands, so its row goes, and the PATCH at 8 records its own, naming no
-			// asker, so no route's asker below 8 is taken by its event.
 			if got, want := ownWriteRowsIn(t, r.pool, nextChangeKey), []string{`(8,todo,"","")`}; !slices.Equal(got, want) {
 				t.Fatalf("the rows of the daemon's fenced writes after the run = %q, want the PATCH's own at its read, %q", got, want)
 			}
@@ -424,8 +405,6 @@ func TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				r := newNextChangeRig(t)
-				// The change comes after the row read its lease under the issue's lock and before
-				// its write: the issue read between them.
 				r.client.issueRead = func() {
 					if _, err := r.pool.Exec(context.Background(), tc.change, r.row.ID); err != nil {
 						t.Errorf("change outbox row %d: %v", r.row.ID, err)
@@ -491,8 +470,6 @@ func TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite(t *testing.T) {
 		t.Parallel()
 		r := newNextChangeRig(t, markedAnswer{err: lost, landed: true})
 		r.wantRetried(r.run())
-		// The consumer meets the write's event and matches it; a person sets the issue back to
-		// testing after it, and the event log cannot be read, so only the match can settle it.
 		if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 			return r.records.MatchStatusWrite(ctx, tx, r.writeID(), nextChangeSeq+1)
 		}); err != nil {
@@ -512,13 +489,8 @@ func TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite(t *testing.T) {
 
 	t.Run("O17 an attempt settled after an earlier run's PATCH, as the log says, the identity kept", func(t *testing.T) {
 		t.Parallel()
-		// Each case's first run sends a request that gets no answer; its second meets the
-		// router's 404, finds no event after the sequence, and writes on PATCH, whose answer is
-		// lost too. Both requests are fenced at that sequence, so at most one of them lands, and
-		// the third run's read of the events says which.
 		for _, tc := range []struct {
-			name string
-			// landed is the event the write that landed left at Dispatch's next sequence.
+			name   string
 			landed func(*nextChangeRig)
 			marked []requestAt
 			seq    int64
@@ -575,10 +547,6 @@ func TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite(t *testing.T) {
 		t.Run("the event that carries the UUID at or below the request's sequence, the row finishes with no second write", func(t *testing.T) {
 			t.Parallel()
 			r := newNextChangeRig(t, markedAnswer{err: writeIDTaken})
-			// Dispatch took the row's write at the sequence before the one the row read, and a
-			// person's move set the issue back at the read's own. Dispatch judges a request's fence
-			// before it finds the UUID taken, so the event that carries the UUID stands at or below
-			// the request's sequence, where the events after that sequence do not reach.
 			r.atMarked = func(int) {
 				r.client.eventLog = append(r.client.eventLog,
 					markedStatusEvent(nextChangeKey, nextChangeSeq-1, "todo", r.writeID()),
@@ -598,7 +566,6 @@ func TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite(t *testing.T) {
 		t.Run("no event of the issue carries the UUID, finished refused with the architect told", func(t *testing.T) {
 			t.Parallel()
 			r := newNextChangeRig(t, markedAnswer{err: writeIDTaken})
-			// Another row's marked write of the issue, under a UUID of its own.
 			r.client.eventLog = append(r.client.eventLog, markedStatusEvent(nextChangeKey, nextChangeSeq-1, "todo", uuid.NewString()))
 			err := r.run()
 			var refusal *dispatch.Error
@@ -622,10 +589,6 @@ func TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite(t *testing.T) {
 	t.Run("O20 another write's unsettled row at the reading, fenced, the request at the read after the fence", func(t *testing.T) {
 		t.Parallel()
 		r := newNextChangeRig(t, markedAnswer{landed: true})
-		// A controller's set_status todo whose answer was lost holds the reading the row reads (api's
-		// sendOwnWrite records its row before it sends). The row's request does not go there, since
-		// its event would then take the controller's asker: it posts that write's fence, reads the
-		// issue again past it, and goes at the new reading under a row of its own.
 		controller := record.OwnWriteAsker{Issue: nextChangeKey, ReadingSeq: nextChangeSeq, Status: "todo", Requester: claim.RoleController,
 			Operation: "legion:set_status:" + nextChangeKey + ":unsettled"}
 		recordOwnWriteIn(t, r.pool, controller)
@@ -645,20 +608,13 @@ func TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite(t *testing.T) {
 	})
 }
 
-// The line the outbox logs that the subtests above count beside outboxAlreadyAtLine and
-// outboxRouterNotFoundLine.
 const nextChangeLandedLine = "outbox next change's todo found its marked write landed and writes nothing more"
 
-// The issue whose next change's todo the subtests above write, and the sequence Dispatch shows it at
-// when the row first reads it.
 const (
 	nextChangeKey = "LEGION-208"
 	nextChangeSeq = int64(7)
 )
 
-// routerNotFoundBody is the router's 404 that a Dispatch which does not serve the marked status
-// write answers it with, as production Dispatch answered it
-// (internal/dispatch/testdata/issue-row/no-route-status-writes-v2.json).
 func routerNotFoundBody(t *testing.T) []byte {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join("..", "dispatch", "testdata", "issue-row", "no-route-status-writes-v2.json"))
@@ -668,9 +624,6 @@ func routerNotFoundBody(t *testing.T) []byte {
 	return body
 }
 
-// routerNotFound is a Dispatch that does not serve the marked status write answering it, as the
-// daemon's client reads production Dispatch's captured answer (routerNotFoundBody): a stand-in
-// serves the captured body with its 404 to the client's own marked write.
 func routerNotFound(t *testing.T) error {
 	t.Helper()
 	body := routerNotFoundBody(t)
@@ -689,27 +642,19 @@ func routerNotFound(t *testing.T) error {
 	return err
 }
 
-// requestAt is one marked write's sequence and its key's round.
 type requestAt struct {
 	seq   int64
 	round int
 }
 
-// nextChangeRig is a next change's todo row of nextChangeKey, enqueued and leased as a lane leases
-// it, the outbox that runs it over a real store, and its stand-in Dispatch, which shows the issue at
-// testing (a verifying issue's status, which the row observed) at nextChangeSeq, keeps the issue's
-// event log by sequence, and answers each marked write as the rig's answers script it, and one past
-// them with an error.
 type nextChangeRig struct {
-	t       *testing.T
-	pool    *store.Pool
-	records record.Store
-	client  *outboxDispatch
-	runner  *outbox
-	logs    *bytes.Buffer
-	row     record.OutboxRow
-	// sent is the identity the store had committed as each marked write went, read on a connection
-	// of its own; atMarked runs at each marked write after that read, handed the write's number.
+	t        *testing.T
+	pool     *store.Pool
+	records  record.Store
+	client   *outboxDispatch
+	runner   *outbox
+	logs     *bytes.Buffer
+	row      record.OutboxRow
 	sent     []*record.StatusWriteID
 	atMarked func(n int)
 }
@@ -718,7 +663,6 @@ func newNextChangeRig(t *testing.T, answers ...markedAnswer) *nextChangeRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	// The record as StartNextChange leaves it: its next generation, at admitted with the status todo.
 	putOutboxIssue(t, pool, records, record.Issue{Key: nextChangeKey, Repo: "acme/widgets", DefaultBranch: "main",
 		GitHubRepo: "acme/widgets", Project: "LEGION", Tree: nextChangeKey, Title: nextChangeKey, Phase: phase.Admitted,
 		Generation: 2, NextChange: 2, Status: "todo"})
@@ -737,9 +681,6 @@ func newNextChangeRig(t *testing.T, answers ...markedAnswer) *nextChangeRig {
 	return r
 }
 
-// run runs the row once as a lane does: its run (execute), then its settle, which finishes the row,
-// finishes it refused, or puts it back on its backoff, as the run's error says. It answers that
-// error.
 func (r *nextChangeRig) run() error {
 	r.t.Helper()
 	err := r.runner.execute(context.Background(), r.row)
@@ -747,8 +688,6 @@ func (r *nextChangeRig) run() error {
 	return err
 }
 
-// retry leases the row again, as the lane that claims it once its backoff ends does, so that the
-// next run is its retry.
 func (r *nextChangeRig) retry() {
 	r.t.Helper()
 	if !r.rowLeft() {
@@ -757,37 +696,29 @@ func (r *nextChangeRig) retry() {
 	r.row.LeaseToken = leaseOutboxRow(r.t, r.pool, r.row.ID)
 }
 
-// writes is a write of status Dispatch takes at its next sequence, the daemon's, marked with writeID
-// where it is not empty.
 func (r *nextChangeRig) writes(status, writeID string) {
 	r.client.issue.Status, r.client.issue.LastSeq = status, r.client.issue.LastSeq+1
 	r.client.eventLog = append(r.client.eventLog, markedStatusEvent(nextChangeKey, r.client.issue.LastSeq, status, writeID))
 }
 
-// rowsWriteLands is the row's own marked request committing at Dispatch's next sequence, its event
-// carrying the row's UUID.
 func (r *nextChangeRig) rowsWriteLands() {
 	r.writes("todo", r.writeID())
 }
 
-// personWrites is a person's write of status, which Dispatch takes at its next sequence.
 func (r *nextChangeRig) personWrites(status string) {
 	r.client.issue.Status, r.client.issue.LastSeq = status, r.client.issue.LastSeq+1
 	r.client.eventLog = append(r.client.eventLog, issueEvent(nextChangeKey, r.client.issue.LastSeq, "issue.updated", nextChangePerson,
 		map[string]any{"key": nextChangeKey, "status": status, "changed": []string{"status"}, "last_seq": r.client.issue.LastSeq}))
 }
 
-// personComments is a person's comment, which moves the issue's sequence and changes no status.
 func (r *nextChangeRig) personComments() {
 	r.client.issue.LastSeq++
 	r.client.eventLog = append(r.client.eventLog, issueEvent(nextChangeKey, r.client.issue.LastSeq, "comment.created", nextChangePerson,
 		map[string]any{"id": uuid.NewString(), "issue_key": nextChangeKey}))
 }
 
-// nextChangePerson is the person whose writes the subtests interleave with the row's.
 var nextChangePerson = dispatch.Actor{Kind: "user", ID: "a-person"}
 
-// identity is the identity the store has committed for the row, nil for none.
 func (r *nextChangeRig) identity() *record.StatusWriteID {
 	r.t.Helper()
 	var id *record.StatusWriteID
@@ -801,7 +732,6 @@ func (r *nextChangeRig) identity() *record.StatusWriteID {
 	return id
 }
 
-// writeID is the UUID the row's first marked write carried.
 func (r *nextChangeRig) writeID() string {
 	r.t.Helper()
 	if len(r.client.markedWrites) == 0 {
@@ -810,7 +740,6 @@ func (r *nextChangeRig) writeID() string {
 	return r.client.markedWrites[0].writeID
 }
 
-// rowLeft is whether the row is still in the outbox.
 func (r *nextChangeRig) rowLeft() bool {
 	r.t.Helper()
 	var left bool
@@ -820,7 +749,6 @@ func (r *nextChangeRig) rowLeft() bool {
 	return left
 }
 
-// notices is every notice the outbox holds for the issue.
 func (r *nextChangeRig) notices() []record.Notice {
 	r.t.Helper()
 	rows, err := r.pool.Query(context.Background(), "select payload from outbox where kind = $1 and issue = $2 order by id",
@@ -843,7 +771,6 @@ func (r *nextChangeRig) notices() []record.Notice {
 	return told
 }
 
-// wantFinished holds the run to having finished the row: no error, and the row gone.
 func (r *nextChangeRig) wantFinished(err error) {
 	r.t.Helper()
 	if err != nil {
@@ -854,8 +781,6 @@ func (r *nextChangeRig) wantFinished(err error) {
 	}
 }
 
-// wantRetried holds the run to an error that carries no Dispatch code, so the permanent-refusal
-// rule reads it as an outage and the row stands on its backoff.
 func (r *nextChangeRig) wantRetried(err error) {
 	r.t.Helper()
 	var refusal *dispatch.Error
@@ -871,8 +796,6 @@ func (r *nextChangeRig) wantRetried(err error) {
 	}
 }
 
-// wantMarked holds the row's marked writes to want, each a todo under the row's one UUID, made
-// once the store had committed that write's identity, its sequence and its round.
 func (r *nextChangeRig) wantMarked(want ...requestAt) {
 	r.t.Helper()
 	var got []requestAt
@@ -892,8 +815,6 @@ func (r *nextChangeRig) wantMarked(want ...requestAt) {
 	}
 }
 
-// wantIdentity holds the identity the row keeps to the UUID its marked writes carried, at seq and
-// round.
 func (r *nextChangeRig) wantIdentity(seq int64, round int) {
 	r.t.Helper()
 	id := r.identity()
@@ -902,7 +823,6 @@ func (r *nextChangeRig) wantIdentity(seq int64, round int) {
 	}
 }
 
-// wantPatches holds the row's PATCH writes, each a todo, to the sequences seqs.
 func (r *nextChangeRig) wantPatches(seqs ...int64) {
 	r.t.Helper()
 	if !slices.Equal(r.client.statusSeqs, seqs) || slices.ContainsFunc(r.client.statuses, func(status string) bool { return status != "todo" }) {
@@ -910,7 +830,6 @@ func (r *nextChangeRig) wantPatches(seqs ...int64) {
 	}
 }
 
-// wantAfters holds the row's reads of the event log to the sequences seqs they read after.
 func (r *nextChangeRig) wantAfters(seqs ...int64) {
 	r.t.Helper()
 	if !slices.Equal(r.client.afters, seqs) {
@@ -918,7 +837,6 @@ func (r *nextChangeRig) wantAfters(seqs ...int64) {
 	}
 }
 
-// wantLogged holds the outbox's log to times lines whose message starts with message.
 func (r *nextChangeRig) wantLogged(message string, times int) {
 	r.t.Helper()
 	if lines := loggedMessages(r.t, r.logs.String(), message); len(lines) != times {

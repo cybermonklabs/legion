@@ -1,8 +1,5 @@
 //go:build !(darwin || linux || windows)
 
-// Where the 1Password SDK does not build with CGO_ENABLED=0 (sdk.go says why), this file stands
-// in for it: it imports no SDK package, and agent-secrets runs op there.
-
 package onepassword
 
 import (

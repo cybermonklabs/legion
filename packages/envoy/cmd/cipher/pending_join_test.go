@@ -1,10 +1,3 @@
-// packages/envoy/cmd/cipher/pending_join_test.go
-//
-// The use form beside a request already pending that holds one of its names. The command rows run
-// the built binary against heldBroker, which refuses the first ask REQUEST_PENDING as the broker
-// does (requests.Machine.Create), with a box's key dir as the signer, so the command finds the
-// request in the refusal. Against the real broker, with two sessions of one sign-in,
-// pending_join_linux_test.go.
 package main
 
 import (

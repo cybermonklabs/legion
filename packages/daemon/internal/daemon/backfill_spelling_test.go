@@ -92,15 +92,10 @@ func TestTheBackfillKeepsTheSpellingOfAnExistingClone(t *testing.T) {
 	}
 }
 
-// leftAs is the log line the backfill writes for key's record when it leaves it as it is
-// (leaveUnfilled): the issue, the repository the backfill read for it, and the cause, which names
-// the step that settles it, as the text handler quotes them.
 func leftAs(key, repo, cause string) string {
 	return "issue=" + key + " repo=" + repo + " cause=" + strconv.Quote(cause)
 }
 
-// backfillLogged runs the backfill of project LEGION with a logger it answers the lines of, and
-// whether a record is left.
 func backfillLogged(t *testing.T, pool *store.Pool, records record.Store, client dispatch.Client, state string, named *defaultBranches, renames ghrepo.Renames) (bool, string) {
 	t.Helper()
 	var logs bytes.Buffer
@@ -251,8 +246,6 @@ func TestTheBackfillLeavesARecordWhoseWorkspaceIsInAnotherRepository(t *testing.
 						if err := os.MkdirAll(location.Dir, 0o700); err != nil {
 							t.Fatal(err)
 						}
-						// Another issue's workspace, in a repository other than the resolved one, whose
-						// name starts with this issue's: it is not this issue's workspace.
 						another, err := workspace.Location(state, ghrepo.MustParse("zeta/tools"), "LEGION-10")
 						if err != nil {
 							t.Fatal(err)
@@ -354,12 +347,6 @@ func TestTheBackfillOfARepositoryGitHubRenamedNamesTheFix(t *testing.T) {
 	})
 }
 
-// servedOwnerTokens is roleTokens that mints for one owner alone, the owner whose installation
-// holds the repository now, and refuses every other: that is what a transfer costs, since a
-// GitHub App is installed on an owner and the installation covering a repository after a
-// transfer is the new owner's. GitHub answers the old address itself — a REST read of it
-// redirects — so the token is the half no redirect makes up for, and a token source that
-// answered whatever owner it was asked for would hide the mint the backfill makes.
 type servedOwnerTokens struct {
 	roleTokens
 	owner string
@@ -398,8 +385,6 @@ func TestTheBackfillOfAConfiguredRenameFillsTheRecordsOwnName(t *testing.T) {
 			values ('LEGION-1', 'LEGION-1', 'LEGION', 'root', 'admitted', 1, 'in_progress', 'A', 1, $1, $2)`, repo, branch); err != nil {
 			t.Fatal(err)
 		}
-		// Both role Apps answered installed on the name the repository moved to, which is what
-		// the rename rule serves and what makes cybermonklabs the owner whose installation holds it.
 		repos := newRepositories("LEGION", transferredLegion)
 		repos.fill(ghrepo.MustParse("cybermonklabs/legion"))
 		return &workflowRuntime{pool: pool, records: projectRecords{Store: record.NewStore(), project: "LEGION"}, log: quietLogger(),

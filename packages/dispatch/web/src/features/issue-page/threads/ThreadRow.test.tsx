@@ -14,15 +14,8 @@ import { fixtureRecord as record } from "./thread-fixtures";
 import type { ThreadRecord } from "./thread-records";
 import { threadRow } from "./thread-row";
 
-/**
- * A row's first line (R7): the page's one line of its record's root, through the projection the
- * page draws a node's first line with (`node-line.tsx`), over the server's answers captured at
- * the stack base (`fixtures/README.md`).
- */
-
 const KEY = "PDFD720CB-1";
 
-/** Renders one row of `shown` under the page's providers. */
 function drawRow(shown: ThreadRecord, published?: PublishedReferences) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
@@ -45,7 +38,6 @@ function drawRow(shown: ThreadRecord, published?: PublishedReferences) {
   );
 }
 
-/** The first line the row of `shown` draws, once the projection has answered. */
 async function firstLineOf(shown: ThreadRecord, published?: PublishedReferences): Promise<string> {
   const view = drawRow(shown, published);
   try {

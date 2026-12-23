@@ -1,7 +1,3 @@
-// packages/envoy/cmd/cipher/secret_test.go
-//
-// The secret forms run in-process here, against a awstest.Local standing in for Secrets Manager,
-// a awstest.STS answering one sign-in, and a fake broker answering GET /v1/settings and the reread.
 package main
 
 import (

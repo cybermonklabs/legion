@@ -1,21 +1,5 @@
 package daemon
 
-// The early end's wait for background work (dispatch://INFRA-4203 R1, R4, R5): before its bound,
-// a round whose asked claims have all answered, and in which no turn runs, still keeps its pod
-// while a claim that records a process in that pod reports background work that runs, has sent no
-// activity report, or has sent none since its last turn started (supervise.Claim.LastTurnStart).
-// A failed, retired or suspended claim holds nothing, nor does a claim whose process is in another
-// pod. At the bound the round ends as it did before, whatever runs, and the bound's line names
-// each claim that R1's hold still named.
-//
-// Each report here is written through the store's own call (store.PutClaimActivity, by
-// silence_test.go's reportsBackgroundWork and reportsNothingRunning), as the activity route writes
-// it, and no activity field is set on a claim's machine. Every role answers through
-// answersWithoutReport, which sends no report, so each test writes the report of every role that it
-// does not mean to hold the round with, and each test holds the round for the reason its case
-// names and no other. These cases drive the pod-update rig of podupdate_test.go, with the bound of
-// podupdate_bound_test.go.
-
 import (
 	"fmt"
 	"maps"
@@ -31,28 +15,11 @@ import (
 )
 
 const (
-	// backgroundWaitLine is the line the walk logs for a round that R1's hold keeps open before its
-	// bound (completePodUpdate). It names the issue and the round, a background object from each
-	// holding role to the kinds its report names, and an unreported list of the roles with no
-	// report since their last turn. Each of those two fields is written only when it names a role,
-	// and the line carries no working and no unanswered list: it is written only once every asked
-	// claim has answered and no turn runs, so either list would name nobody.
-	backgroundWaitLine = "supervise: every worker of this update round has answered and no turn runs; the replacement waits for the background work its roles report, or for the round's bound"
-	// backgroundTwoPodsLine is the walk's line for a live group whose claims record two pods, a
-	// replacement in flight (completePodUpdate's waitsForPodInFlight).
+	backgroundWaitLine    = "supervise: every worker of this update round has answered and no turn runs; the replacement waits for the background work its roles report, or for the round's bound"
 	backgroundTwoPodsLine = "supervise: the claims of this issue run in two pods now; this round's replacement waits for the one in flight"
-	// backgroundNotDueLine is the line of a replacement that the daemon's last word refused under
-	// the pod's launch turn (replacementDue). Its reason field is that refusal, which names what
-	// held the replacement.
-	backgroundNotDueLine = "supervise: this update round's replacement was no longer due when its pod's launch turn came; nothing was replaced and the round stays open"
+	backgroundNotDueLine  = "supervise: this update round's replacement was no longer due when its pod's launch turn came; nothing was replaced and the round stays open"
 )
 
-// answersWithoutReport is the worker answering ready_for_update, as api's
-// claims/ready-for-update posts it, with no activity report sent. The rig's own answer
-// (podUpdateRig.signal) is this answer plus the report that an answering turn's end sends. Each
-// test here writes every report itself, so a claim with no report at all is a case it can hold.
-// The answer waits for the machine to have handled each acknowledgement it is owed
-// (supervise.PromptAcked) before it is sent.
 func (r *podUpdateRig) answersWithoutReport(role claim.Role, head string) {
 	r.t.Helper()
 	m, ok := r.sup.Machine(r.tokens[role])
@@ -68,8 +35,6 @@ func (r *podUpdateRig) answersWithoutReport(role claim.Role, head string) {
 	}
 }
 
-// openRoundAnsweredBy scripts the drift of the issue's pod, sweeps the round open over it, and
-// has each of roles answer the round through answersWithoutReport, so no report is sent.
 func (r *podUpdateRig) openRoundAnsweredBy(roles ...claim.Role) {
 	r.t.Helper()
 	r.drifts(podUpdateDrift)
@@ -82,18 +47,12 @@ func (r *podUpdateRig) openRoundAnsweredBy(roles ...claim.Role) {
 	}
 }
 
-// sweepSettled is one sweep over machines that decide nothing: a claim whose machine is deciding
-// reads as one that has not answered (masked), so a sweep over a settled rig decides
-// by the rule under test and by nothing else, and its outcome can be read once.
 func (r *podUpdateRig) sweepSettled() {
 	r.t.Helper()
 	r.settleAll()
 	r.tick()
 }
 
-// heldLines is every line the walk logged for a round that R1's hold keeps open
-// (backgroundWaitLine), each checked to be of this rig's issue and round and to carry neither a
-// working nor an unanswered list.
 func heldLines(t *testing.T, rig *podUpdateRig) []map[string]any {
 	t.Helper()
 	lines := loggedMessages(t, rig.logs.String(), backgroundWaitLine)
@@ -110,8 +69,6 @@ func heldLines(t *testing.T, rig *podUpdateRig) []map[string]any {
 	return lines
 }
 
-// backgroundOf is the background field of a decoded log line: each role it names, with the kinds
-// the role's report names, in the line's order. A line with no such field names no role.
 func backgroundOf(line map[string]any) map[string][]string {
 	field, _ := line["background"].(map[string]any)
 	named := make(map[string][]string, len(field))
@@ -125,8 +82,6 @@ func backgroundOf(line map[string]any) map[string][]string {
 	return named
 }
 
-// unreportedOf is the unreported field of a decoded log line: the roles it names, in the line's
-// order. A line with no such field names no role.
 func unreportedOf(line map[string]any) []string {
 	listed, _ := line["unreported"].([]any)
 	names := make([]string, len(listed))
@@ -136,9 +91,6 @@ func unreportedOf(line map[string]any) []string {
 	return names
 }
 
-// wantHold holds one line that names R1's hold to exactly the roles of background, each with its
-// kinds in that order, and exactly the roles of unreported, in that order. Each of the two fields
-// is written only when it names a role, so a field that names none must be absent from the line.
 func wantHold(t *testing.T, line map[string]any, background map[claim.Role][]string, unreported ...claim.Role) {
 	t.Helper()
 	if _, present := line["background"]; present != (len(background) > 0) {
@@ -163,9 +115,6 @@ func wantHold(t *testing.T, line map[string]any, background map[claim.Role][]str
 	}
 }
 
-// holdLinesNaming is every line of the sweep's log whose background or unreported field names
-// role, whatever words the line is in: the walk's line, the replacement's line and the bound's
-// line all name a role that R1's hold names in those two fields.
 func holdLinesNaming(t *testing.T, rig *podUpdateRig, role claim.Role) []map[string]any {
 	t.Helper()
 	var naming []map[string]any
@@ -414,9 +363,6 @@ func TestPodUpdateBackgroundReportedInTheLaunchTurnRefusesTheReplacement(t *test
 	rig.reportsNothingRunning(claim.RoleTester)
 	rig.clock.advance(time.Minute)
 
-	// The runtime holds where it waits for the pod's launch turn, and the implementer's session
-	// reports an async job inside that wait. One hold only: the next call finds the pod as the
-	// sweep left it.
 	rig.rt.HoldReplacePod(func() {
 		rig.rt.HoldReplacePod(nil)
 		rig.reportsBackgroundWork(claim.RoleImplementer, "async-job")
@@ -527,9 +473,6 @@ func TestPodUpdateBackgroundViewOfALaterLaunchReadsAsNoReport(t *testing.T) {
 	rig.reportsNothingRunning(claim.RoleTester)
 	rig.settleAll()
 
-	// The group this tick carries, read while the implementer's row holds its report. Minutes
-	// later in that same tick the daemon suspends the implementer, and it is resumed in the
-	// round's own pod, so the live read finds a later launch than that row.
 	group := rig.snapshot()
 	read := rig.claimOf(claim.RoleImplementer).Generation
 	rig.suspendBy(claim.RoleImplementer, supervise.SuspendedByDaemon)

@@ -23,9 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// firstMessageRow is the first-message start of the rig issue's reviewer as the workflow queues it
-// (workflow's firstMessageWake): taskless, of the role message's wake, marked FirstMessage, for the
-// reviewer's step of the rig's two-step plan (putTwoStepPlan).
 func firstMessageRow(t *testing.T, rig *agentStartRig, token claim.Token, at time.Time) record.OutboxRow {
 	t.Helper()
 	return mustOutboxRow(t, rig.issue.Key, record.SuperviseRequest{
@@ -81,9 +78,7 @@ func TestAFirstMessageStartWaitsUntilItsMessageStartsATurn(t *testing.T) {
 func TestAFirstMessageStartStopsWaitingOnceItsMessageCanNoLongerArrive(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// pullRequestWait wires the reviewer's launch to wait for the issue's first recorded pull
-		// request (reviewerWaitRig); firstRun is how long after its making the row first runs.
+		name            string
 		pullRequestWait bool
 		firstRun        time.Duration
 	}{
@@ -184,7 +179,6 @@ func TestAFirstMessageStartStopsWaitingOnceItsMessageCanNoLongerArrive(t *testin
 			if released != 1 {
 				t.Fatalf("logged %d INFO releases of %s's first-message start naming its state, want one: %s", released, token, logs.String())
 			}
-			// The outbox deletes a row whose run finished; the phase start behind it is then due.
 			if _, err := rig.runner.pool.Exec(ctx, `delete from outbox where id = $1`, first.ID); err != nil {
 				t.Fatalf("finish the first-message start: %v", err)
 			}
