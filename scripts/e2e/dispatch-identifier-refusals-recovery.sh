@@ -7,9 +7,11 @@ usage() {
 usage: scripts/e2e/dispatch-identifier-refusals-recovery.sh
   --recovery-image <repository>@sha256:<platform manifest digest>
   --recovery-commit <40-hex>
-  --image-evidence <signature and provenance record, JSON>
-  --selection-record <the record that selected the image, JSON>
-  [--recovery-index-digest sha256:<64 hex> --index-manifest <signed index bytes>]
+  --image-evidence <the image's record, JSON: with a signed image's signature and provenance>
+  --selection-record <the record that selected the image, JSON: its selected.kind is signed,
+   the default, or unsigned-candidate>
+  [--recovery-index-digest sha256:<64 hex> --index-manifest <index bytes>]   (required with
+   an unsigned candidate)
   --head-commit <40-hex> [--role recovery|rehearsal] [--fill-pass natural|forced|forced-retention|negative-control]
   [--base-commit <40-hex> --enforcement-commit <40-hex> --target-commit <40-hex> --p-commit <40-hex>
    [--rehearsal-parts all|inventory]]   (with --role rehearsal, and only with it;
@@ -400,7 +402,7 @@ drive_evidence() {
 }
 
 recovery_image='' recovery_commit='' recovery_index_digest='' image_evidence='' index_manifest=''
-selection_record='' selection_record_sha256=''
+selection_record='' selection_record_sha256='' recovery_kind=''
 head_commit='' role=recovery fill_pass=natural namespace='' kubeconfig='' worker_kubeconfig='' node_selector='' out=''
 base_commit='' enforcement_commit='' target_commit='' p_commit='' rehearsal_parts=''
 prestage_commit=02efb736c39624d5fc8333c724dfe20a36082655
@@ -556,44 +558,13 @@ cleanup() {
     rm -rf "$work" "$work.tar.gz"
   fi
   run_verdict "$rc" \
-    "${notice:+$notice: }dispatch-identifier-refusals-recovery: PASS: every recovery assertion, the running image binding and both evidence uploads; fill_pass=$fill_pass; selection_record_sha256=$selection_record_sha256; evidence=$out_uri" \
-    "${notice:+$notice: }dispatch-identifier-refusals-recovery: FAIL: the recovery exercise, its image binding or its evidence did not pass; fill_pass=$fill_pass${selection_record_sha256:+; selection_record_sha256=$selection_record_sha256}; evidence=$out_uri"
+    "${notice:+$notice: }dispatch-identifier-refusals-recovery: PASS: every recovery assertion, the running image binding and both evidence uploads; fill_pass=$fill_pass; recovery_kind=$recovery_kind; selection_record_sha256=$selection_record_sha256; evidence=$out_uri" \
+    "${notice:+$notice: }dispatch-identifier-refusals-recovery: FAIL: the recovery exercise, its image binding or its evidence did not pass; fill_pass=$fill_pass${recovery_kind:+; recovery_kind=$recovery_kind}${selection_record_sha256:+; selection_record_sha256=$selection_record_sha256}; evidence=$out_uri"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-cp "$image_evidence" "$work/image-evidence.json"
-[ -z "$index_manifest" ] || cp "$index_manifest" "$work/signed-index.json"
-python3 - "$work" "$recovery_image" "$recovery_commit" "$recovery_index_digest" "$role" <<'PY'
-import hashlib, json, pathlib, sys
-
-work, image, commit, index_digest, role = sys.argv[1:]
-p = pathlib.Path(work)
-raw_evidence = (p / 'image-evidence.json').read_bytes()
-evidence = json.loads(raw_evidence)
-platform = image.rsplit('@', 1)[1]
-def need(ok, why):
-    if not ok:
-        sys.exit(f'dispatch-identifier-refusals-recovery: --image-evidence {why}')
-for key, want in (('image', image), ('platform_digest', platform), ('index_digest', index_digest),
-                  ('source_commit', commit), ('role', role)):
-    need(evidence.get(key) == want, f'names {key}={evidence.get(key)!r}, the run names {want!r}')
-for key in (('signature', 'provenance') if role == 'recovery' else ('rehearsal_source',)):
-    need(bool(evidence.get(key)), f'holds no {key} record')
-result = {'image': image, 'platform_digest': platform, 'index_digest': index_digest, 'source_commit': commit,
-          'role': role, 'image_evidence_sha256': hashlib.sha256(raw_evidence).hexdigest(), 'member_of_index': False}
-if index_digest:
-    raw = (p / 'signed-index.json').read_bytes()
-    actual = 'sha256:' + hashlib.sha256(raw).hexdigest()
-    if actual != index_digest:
-        sys.exit(f'dispatch-identifier-refusals-recovery: --index-manifest bytes are {actual}, not {index_digest}')
-    members = [m for m in json.loads(raw).get('manifests', []) if m.get('digest') == platform]
-    if len(members) != 1 or members[0].get('platform', {}).get('os') != 'linux' or members[0].get('platform', {}).get('architecture') != 'amd64':
-        sys.exit(f'dispatch-identifier-refusals-recovery: {platform} is not the one linux/amd64 member of index {index_digest}')
-    result.update(member_of_index=True, member=members[0])
-(p / 'index-membership.json').write_text(json.dumps(result, indent=2) + '\n')
-PY
 # A --depth fetch into a complete clone would make it shallow, so only a shallow clone fetches with one.
 have_commit() {
   local flag=$1 commit=$2 depth=()
@@ -611,7 +582,7 @@ if [ "$fill_pass" = forced-retention ]; then
     refuse "--base-commit $base_commit is not an ancestor of --head-commit $head_commit"
 fi
 cp "$selection_record" "$work/selection-record.json"
-selection_record_sha256=$(python3 - "$work" "$recovery_image" "$recovery_commit" "$recovery_index_digest" "$repo_root" "$head_commit" <<'PY'
+selection=$(python3 - "$work" "$recovery_image" "$recovery_commit" "$recovery_index_digest" "$repo_root" "$head_commit" <<'PY'
 import hashlib, json, pathlib, re, subprocess, sys
 
 work, image, commit, index_digest, repo, head = sys.argv[1:]
@@ -626,9 +597,27 @@ except ValueError as err:
 need(isinstance(record, dict), 'is not a JSON object')
 selected = record.get('selected')
 need(isinstance(selected, dict), 'holds no selected object')
+kind = selected.get('kind', 'signed')
+need(kind in ('signed', 'unsigned-candidate'), f'names selected.kind={kind!r}, neither signed nor unsigned-candidate')
 need(isinstance(selected.get('tag'), str) and selected['tag'] != '', 'names no selected.tag')
 for key, want in (('tag_commit', commit), ('amd64_platform_digest', image.rsplit('@', 1)[1]), ('index_digest', index_digest)):
     need(selected.get(key) == want, f'names selected.{key}={selected.get(key)!r}, the run names {want!r}')
+# No signature ties an unsigned candidate to its source, so its record names the build that made it:
+# the release workflow's run of the source commit, building the unmodified release Dockerfile with
+# its one build argument, and the image-candidate run that pushed the index.
+if kind == 'unsigned-candidate':
+    dockerfile, workflow = 'packages/envoy/docker/Dockerfile', '.github/workflows/release-envoy-listener.yaml'
+    source = selected.get('source_commit')
+    need(index_digest, 'is of kind unsigned-candidate, whose image is an index (image-candidate.yaml pushes one): the run needs --recovery-index-digest and --index-manifest')
+    need(source == commit, f'names selected.source_commit={source!r}, the run names {commit!r}')
+    need(selected.get('dockerfile') == dockerfile, f"names selected.dockerfile={selected.get('dockerfile')!r}, not {dockerfile!r}")
+    blob = subprocess.run(['git', '-C', repo, 'rev-parse', '--verify', '--quiet', f'{commit}:{dockerfile}'], capture_output=True, text=True).stdout.strip()
+    need(blob and selected.get('dockerfile_blob') == blob, f"names selected.dockerfile_blob={selected.get('dockerfile_blob')!r}, but the blob of {dockerfile} at the source commit {commit} is {blob or 'none'}")
+    need(selected.get('build_args') == [f'LEGION_COMMIT={source}'], f"names selected.build_args={selected.get('build_args')!r}, not exactly ['LEGION_COMMIT={source}']")
+    need(selected.get('release_run_head_sha') == source, f"names selected.release_run_head_sha={selected.get('release_run_head_sha')!r}, not the source commit {source!r}")
+    need(selected.get('release_run_workflow_path') == workflow, f"names selected.release_run_workflow_path={selected.get('release_run_workflow_path')!r}, not {workflow!r}")
+    for key in ('release_run_id', 'candidate_run_id'):
+        need(type(selected.get(key)) is int and selected[key] > 0, f'names selected.{key}={selected.get(key)!r}, which is not a GitHub Actions run id')
 expectation = record.get('startup_expectation')
 need(isinstance(expectation, dict), 'holds no startup_expectation object')
 for key, form in (('migrations', r'[0-9]+_[a-z0-9_]+\.up\.sql'), ('recovery_only', r'[a-z_][a-z0-9_]*')):
@@ -652,9 +641,39 @@ for table in expectation['recovery_only']:
     need(any(creates.search(source) for source in sources),
          f'startup_expectation.recovery_only names {table}, which no migration of {derived} creates')
 (pathlib.Path(work) / 'derived-migrations.json').write_text(json.dumps(derived) + '\n')
-print(hashlib.sha256(raw).hexdigest())
+print(kind, hashlib.sha256(raw).hexdigest())
 PY
 )
+recovery_kind=${selection% *} selection_record_sha256=${selection#* }
+cp "$image_evidence" "$work/image-evidence.json"
+[ -z "$index_manifest" ] || cp "$index_manifest" "$work/$recovery_kind-index.json"
+python3 - "$work" "$recovery_image" "$recovery_commit" "$recovery_index_digest" "$role" "$recovery_kind" <<'PY'
+import hashlib, json, pathlib, sys
+
+work, image, commit, index_digest, role, kind = sys.argv[1:]
+p = pathlib.Path(work)
+raw_evidence = (p / 'image-evidence.json').read_bytes()
+evidence = json.loads(raw_evidence)
+platform = image.rsplit('@', 1)[1]
+def need(ok, why):
+    if not ok:
+        sys.exit(f'dispatch-identifier-refusals-recovery: {why}')
+for key, want in (('image', image), ('platform_digest', platform), ('index_digest', index_digest),
+                  ('source_commit', commit), ('role', role)):
+    need(evidence.get(key) == want, f'--image-evidence names {key}={evidence.get(key)!r}, the run names {want!r}')
+for key in {'recovery': ('signature', 'provenance') if kind == 'signed' else (), 'rehearsal': ('rehearsal_source',)}[role]:
+    need(bool(evidence.get(key)), f'--image-evidence holds no {key} record')
+result = {'image': image, 'platform_digest': platform, 'index_digest': index_digest, 'source_commit': commit, 'role': role,
+          'kind': kind, 'image_evidence_sha256': hashlib.sha256(raw_evidence).hexdigest(), 'member_of_index': False}
+if index_digest:
+    raw = (p / f'{kind}-index.json').read_bytes()
+    actual = 'sha256:' + hashlib.sha256(raw).hexdigest()
+    need(actual == index_digest, f'--index-manifest bytes are {actual}, not {index_digest}')
+    amd64 = [m for m in json.loads(raw).get('manifests', []) if m.get('platform', {}).get('os') == 'linux' and m.get('platform', {}).get('architecture') == 'amd64']
+    need([m.get('digest') for m in amd64] == [platform], f'{platform} is not the one linux/amd64 member of index {index_digest}, whose linux/amd64 members are {[m.get("digest") for m in amd64]}')
+    result.update(member_of_index=True, member=amd64[0])
+(p / 'index-membership.json').write_text(json.dumps(result, indent=2) + '\n')
+PY
 
 # The history the rehearsal judges each row and later write by: every first-parent commit after B
 # up to the target main T but the enforcement commit, and the commits from T to the image's source
@@ -697,7 +716,7 @@ PY
   rehearsal_history_sha256=$(sha256sum "$work/rehearsal-history.json" | cut -d ' ' -f 1)
 fi
 
-export RECOVERY_IMAGE=$recovery_image RECOVERY_COMMIT=$recovery_commit RECOVERY_INDEX_DIGEST=$recovery_index_digest
+export RECOVERY_IMAGE=$recovery_image RECOVERY_COMMIT=$recovery_commit RECOVERY_INDEX_DIGEST=$recovery_index_digest RECOVERY_KIND=$recovery_kind
 export RECOVERY_ROLE=$role FILL_PASS=$fill_pass HEAD_COMMIT=$head_commit WARNING_COMMIT=$warning_commit NOTICE=$notice BANNER=$banner SELECTION_RECORD_SHA256=$selection_record_sha256
 export RUN_ID=$run_id OUT_URI=$out_uri JOB_NAMESPACE=$namespace NODE_SELECTOR=$node_selector DEADLINE=$deadline
 export HARNESS_IMAGE=$harness_image GO_IMAGE=$go_image POSTGRES_IMAGE=$postgres_image POSTGRES_COMMAND=$postgres_command
@@ -796,7 +815,7 @@ while [ ! -f /coord/done ]; do sleep 1; done
 stop_server
 idle
 '''
-inputs = {k.lower(): e[k] for k in ('RECOVERY_ROLE', 'FILL_PASS', 'RECOVERY_IMAGE', 'RECOVERY_COMMIT', 'RECOVERY_INDEX_DIGEST',
+inputs = {k.lower(): e[k] for k in ('RECOVERY_ROLE', 'FILL_PASS', 'RECOVERY_KIND', 'RECOVERY_IMAGE', 'RECOVERY_COMMIT', 'RECOVERY_INDEX_DIGEST',
                                     'SELECTION_RECORD_SHA256', 'HEAD_COMMIT', 'WARNING_COMMIT', 'RUN_ID', 'OUT_URI', 'NOTICE',
                                     'HARNESS_IMAGE', 'GO_IMAGE', 'POSTGRES_IMAGE', 'POSTGRES_COMMAND')}
 inputs['derived_migrations'] = json.loads((p / 'derived-migrations.json').read_text())
@@ -988,9 +1007,9 @@ running_digest=${image_id##*@}
 if [ "$running_digest" = "${recovery_image##*@}" ]; then
   say "verified running imageID=$image_id is the pinned platform image"
 elif [ -n "$recovery_index_digest" ] && [ "$running_digest" = "$recovery_index_digest" ]; then
-  say "verified running imageID=$image_id is the signed index whose linux/amd64 member is the pinned platform image"
+  say "verified running imageID=$image_id is the $recovery_kind index whose linux/amd64 member is the pinned platform image"
 else
-  refuse "running imageID $image_id is neither $recovery_image nor its verified signed index"
+  refuse "running imageID $image_id is neither $recovery_image nor its verified $recovery_kind index"
 fi
 printf '%s\n' "$image_id" > "$work/running-image-id.txt"
 follow_since=''
@@ -1026,7 +1045,7 @@ if [ "$role" = rehearsal ]; then
   if [ -z "$rehearsal_image_id" ]; then
     refuse "the rehearsal container reports no imageID, so its drive stays unbound to the image"
   elif [ "$rehearsal_digest" != "${recovery_image##*@}" ] && { [ -z "$recovery_index_digest" ] || [ "$rehearsal_digest" != "$recovery_index_digest" ]; }; then
-    refuse "the rehearsal container ran imageID $rehearsal_image_id, neither $recovery_image nor its verified signed index"
+    refuse "the rehearsal container ran imageID $rehearsal_image_id, neither $recovery_image nor its verified $recovery_kind index"
   fi
   printf 'container=rehearsal pod_uid=%s image_id=%s\n' "$rehearsal_pod_uid" "$rehearsal_image_id" > "$work/rehearsal-image-id.txt"
   say "verified the rehearsal drive ran in imageID=$rehearsal_image_id (pod $rehearsal_pod_uid)"

@@ -28,7 +28,7 @@
 
 - `dispatch-identifier-refusals-recovery.sh`
 
-  Submits one reviewed `builds-linux` Job that runs `TestIdentifierRefusalsRecoveryLive` (`packages/envoy/cmd/dispatch/identifier_refusals_recovery_e2e_test.go`, build tag `e2e`) from the head checkout against the exact signed recovery image `R`, or an explicitly labelled recovery-route rehearsal image, which runs unmodified as a co-located container executing `/usr/local/bin/envoy-dispatch`.
+  Submits one reviewed `builds-linux` Job that runs `TestIdentifierRefusalsRecoveryLive` (`packages/envoy/cmd/dispatch/identifier_refusals_recovery_e2e_test.go`, build tag `e2e`) from the head checkout against the exact recovery image `R`, signed or an unsigned candidate ([Image identity](#image-identity)), or an explicitly labelled recovery-route rehearsal image, which runs unmodified as a co-located container executing `/usr/local/bin/envoy-dispatch`.
   [Recovery exercise](#recovery-exercise) says what it seeds, drives, asserts and uploads.
   With `--role rehearsal` the same Job also runs `TestIdentifierRefusalsRehearsalLive` inside a second container of the rehearsal image ([The rehearsal drive](#the-rehearsal-drive)).
 
@@ -477,7 +477,7 @@ The union check fails unless:
 - in complete mode every record's tested main is its manifest's `expected_tested_main`;
 
 - the recovery exercise's record is a recovery run's, `recovery_role` `recovery`, since a rehearsal labels its target `rehearsal` and never `R`, and of a fill pass a proof runs, `fill_pass` `natural`, `forced` or `forced-retention`, since the negative control never passes;
-  it names the head the union runs at as its `head_commit`, and the recovery image `R` that the selection record selects: the digest after the `@` of its `recovery_image` is the selection record's `selected.amd64_platform_digest`, which is `sha256:<64 hex>`, and its `recovery_index_digest` is `selected.index_digest`;
+  it names the head the union runs at as its `head_commit`, and the recovery image `R` that the selection record selects: its `recovery_kind` is the selection record's `selected.kind`, or `signed` where that names none, the digest after the `@` of its `recovery_image` is the selection record's `selected.amd64_platform_digest`, which is `sha256:<64 hex>`, and its `recovery_index_digest` is `selected.index_digest`;
   where either record is not named or cannot be read as JSON, the union fails naming it;
 
 - every manifest field has one value in every shard, once each value has `<work_dir>` and `<checkout_head>` in place of its own Job's work directory and merge commit (the stamps a build path, `H`'s commit, archive source and harness label, and a `go version -m` line carry);
@@ -1957,12 +1957,26 @@ The proof is a `natural` run, a `forced` run and a `forced-retention` run at one
 
 ### Image identity
 
+`R` is of one of two kinds, which the selection record names as `selected.kind` ([The selection record](#the-selection-record)):
+
+- `signed`, the default: an image that main's release workflow built and signed.
+  The production check after the merge runs the exercise on such an image.
+
+- `unsigned-candidate`: an image built before the merge from `B`'s exact commit with the unmodified release Dockerfile.
+  A `workflow_dispatch` of `.github/workflows/release-envoy-listener.yaml` on a branch whose head is that commit builds it and publishes no release: its `docker` job builds `packages/envoy/docker/Dockerfile` for `linux/amd64` and `linux/arm64` with the one build argument `LEGION_COMMIT=<commit>`.
+  Once that run has passed, `.github/workflows/image-candidate.yaml` pushes the image by digest, tagged with the commit, with no attestation.
+  When `H` merges another main, `R` is built again from that main's commit, and the exercise runs again on the new image with a new record.
+
 `--recovery-image` names the platform manifest that the pod pulls by digest.
-`--image-evidence` is the signature and provenance record of the selected image: a JSON object whose `image`, `platform_digest`, `index_digest` (`""` without an index), `source_commit` and `role` equal the run's inputs.
-For `--role recovery` it holds non-empty `signature` and `provenance` records, and for `--role rehearsal` a non-empty `rehearsal_source` record.
+`--image-evidence` is the record of the selected image: a JSON object whose `image`, `platform_digest`, `index_digest` (`""` without an index), `source_commit` and `role` equal the run's inputs.
+For `--role recovery` with a signed image it holds non-empty `signature` and `provenance` records.
+An unsigned candidate has neither, and the launcher requires no attestation record for it.
+For `--role rehearsal` the record holds a non-empty `rehearsal_source` record, whatever the kind.
 The launcher binds that record to the run and uploads it; it does not verify the signature itself.
-With `--recovery-index-digest`, `--index-manifest` names the signed index's bytes: the launcher refuses bytes whose SHA-256 is not that digest, and an index whose one `linux/amd64` member is not the platform digest.
+With `--recovery-index-digest`, which an unsigned candidate needs, `--index-manifest` names the index's bytes: the launcher refuses bytes whose SHA-256 is not that digest, and an index whose `linux/amd64` members are not exactly the platform digest.
 Once the recovery container runs, the launcher reads its `imageID` on the worker and refuses the run unless that digest is the platform digest or the verified index digest.
+The test reads the commit that the image's `envoy-dispatch` reports on `/healthz`, the `LEGION_COMMIT` it was built with, and fails where it is not `--recovery-commit` (`recoveryStartSidecarAndCheckVersions`), the source commit that an unsigned candidate's record names; the harness also fails the run where the report's `healthz_commit` is not that commit.
+With `--role rehearsal`, the drive holds the `/healthz` commit of each of the image's processes to the same commit, as it holds every role's (`verifyDispatchProcessHealth`).
 
 ### The selection record
 
@@ -1970,7 +1984,9 @@ Once the recovery container runs, the launcher reads its `imageID` on the worker
 It carries the image's startup expectation, so a run of another image needs no change to the test.
 The launcher refuses a record that is not a JSON object, and names the first of these fields that is missing or does not fit:
 
-- `selected.tag`: the release's tag, a non-empty string.
+- `selected.kind`: `signed` or `unsigned-candidate` ([Image identity](#image-identity)); a record that names no kind is of kind `signed`.
+
+- `selected.tag`: the release's or the candidate's tag, a non-empty string.
 
 - `selected.tag_commit`: `--recovery-commit`.
 
@@ -1978,12 +1994,22 @@ The launcher refuses a record that is not a JSON object, and names the first of 
 
 - `selected.index_digest`: `--recovery-index-digest`, or `""` without one.
 
+- With `selected.kind` `unsigned-candidate`, the fields that name the build that made the image.
+  The run then needs `--recovery-index-digest`.
+  `selected.source_commit` is `--recovery-commit`.
+  `selected.dockerfile` is `packages/envoy/docker/Dockerfile`.
+  `selected.dockerfile_blob` is the git blob id of that file at the source commit, as `git rev-parse <commit>:packages/envoy/docker/Dockerfile` reads it in the launcher's checkout.
+  `selected.build_args` is exactly `["LEGION_COMMIT=<source commit>"]`.
+  `selected.release_run_id`, `selected.release_run_head_sha` and `selected.release_run_workflow_path` name the run that built the image: its id, its head, which is the source commit, and its workflow, `.github/workflows/release-envoy-listener.yaml`.
+  `selected.candidate_run_id` is the id of the `image-candidate.yaml` run that pushed the image.
+  Each run id is a positive whole number.
+
 - `startup_expectation.migrations`: the file name, `<version>_<name>.up.sql`, of each migration that the image's boot applies to the database `H` migrated; `[]` where it applies none.
 
 - `startup_expectation.recovery_only`: each table those migrations create; `[]` where they create none.
 
 Each list names each entry once, and the two lists are the fields of the test's `recoveryStartupExpectation`.
-The launcher and the test read no other field of the record.
+The launcher, the test and the union read no other field of the record.
 A selection writes `startup_expectation` into its record; the launcher refuses a record without it.
 
 Before the Job starts, the launcher derives the migrations list from git: each `.up.sql` file under `packages/envoy/internal/dispatch/store/migrations/` at `--recovery-commit` that is not there at `--head-commit`.
@@ -1992,7 +2018,7 @@ It refuses a record whose `startup_expectation.migrations` is not that list, in 
 It refuses a `recovery_only` that is not empty where that list is, and a `recovery_only` table that no file of that list creates: no file, read at `--recovery-commit`, holds `create table [if not exists] [public.]<name>` in any case.
 It records the list as `derived_migrations` in `inputs.json`.
 
-The launcher copies the record into the run byte for byte, and records its SHA-256 as `selection_record_sha256` in `inputs.json` and in its last line.
+The launcher copies the record into the run byte for byte, and records its SHA-256 as `selection_record_sha256` and its kind as `recovery_kind` in `inputs.json` and in its last line.
 The test reads the record from `IDENTIFIER_REFUSALS_RECOVERY_SELECTION_RECORD`, and fails naming that variable where the record is missing or unreadable, selects another commit than `--recovery-commit`, or holds no `startup_expectation` with both lists.
 It holds the image's startup to that expectation (`recoveryJudgeStartup`), and writes the record's SHA-256 as `selection_record_sha256` in `recovery-exercise-report.json` and in `recovery-startup-state.json`; the harness fails the run where either is not the launcher's.
 
@@ -2104,7 +2130,7 @@ LEGION_TEST_PG_DSN=<dsn> bun scripts/e2e/lib/owner-tree-tests.ts \
 
 The harness uploads `<--out>/<run>/evidence.tar.gz`.
 It holds the inputs, image record, selection record and index membership, source archive digests, both builds' `go version -m`, versions output, process logs and `go test -v` output.
-`inputs.json`, in both archives, names the run's `recovery_role`, `fill_pass`, `recovery_image`, `recovery_index_digest`, `recovery_commit`, `head_commit` and `selection_record_sha256`: it is the record of `R` that the union of the census shards reads ([Shards and the union](#shards-and-the-union)).
+`inputs.json`, in both archives, names the run's `recovery_role`, `fill_pass`, `recovery_kind`, `recovery_image`, `recovery_index_digest`, `recovery_commit`, `head_commit` and `selection_record_sha256`: it is the record of `R` that the union of the census shards reads ([Shards and the union](#shards-and-the-union)).
 `recovery-raw-exchanges.json` retains original `W`/`H` requests and responses, dynamic `H` references, recovery answers and final historical GETs, with exact body bytes, transfer encoding and operation windows.
 `recovery-request-keys.json` includes complete key rows, digests, leases and step rows.
 `recovery-state-index.jsonl` binds each full before/after row snapshot to its file digest; `recovery-exercise-report.json` binds the asserted records to the raw exchanges.
@@ -2118,7 +2144,7 @@ The run passes only when both `TestIdentifierRefusalsRecoveryLive` and the no-li
 It also needs `recovery-fill-pass.json` to bind the run and to hold exactly the steps of its `--fill-pass`, each removal of two rows at the period of a logged pass: the removal before `H` starts, and with `forced` the one before the image starts, which `forced-retention` takes once the window has aged.
 With `forced-retention`, `recovery-retention.json` must bind `B`'s commit, list its `unheld_trees` and name no problem, and the image and `B` must each have dropped exactly the predicted partitions of `text_trees`, at least one, and deleted exactly the predicted rows, a tree among them.
 A `negative-control` run never passes.
-The last line names the run's `fill_pass`.
+The last line names the run's `fill_pass` and `recovery_kind`.
 With `--role rehearsal` it also needs `TestIdentifierRefusalsRehearsalLive` and its controls to print `--- PASS` with no `FAIL` or `SKIP`, `rehearsal-report.json` to bind the run's image, history and every inventory refusal row with no problem, each image process to have run the image's executable, and the `rehearsal` container's `imageID` to bind.
 The record's kept-code census must also name the commits it searched (`B`, the enforcement commit and the image's source), the search it ran and a non-zero count of files it read in each tree, so an empty list of kept calls, which `B`'s own image standing in gives, still shows a census that ran; `lib/rehearsal-judge.ts` judges the record, and `lib/rehearsal-judge.test.ts` holds it to refuse an empty list without that proof.
 With every part it also needs the owner tree step to exit 0, with no problem in `owner-tree/owner-tree-result.json`.
@@ -2143,8 +2169,9 @@ bash scripts/e2e/dispatch-identifier-refusals-recovery.sh \
 
 The same command without `--dry-run` submits the run.
 The proof submits it four times at one head: as it stands, with `--fill-pass forced`, with `--fill-pass forced-retention --base-commit <B>`, and with `--fill-pass negative-control`, the one run of the four that must fail.
+An unsigned candidate `R` takes the same command, with its own record as `--selection-record`, and always with `--recovery-index-digest` and `--index-manifest`.
 
-A rehearsal before any `T` exists stands in `B`'s own signed release image for the rehearsal image, `B` for `T` and the image's source, and the pushed head for the enforcement commit and `P`; `--rehearsal-parts inventory` makes it a non-proof run of the inventory drive:
+A rehearsal before any `T` exists stands in `B`'s own image for the rehearsal image, its signed release image or the unsigned candidate built from `B`, with `B` for `T` and the image's source, and the pushed head for the enforcement commit and `P`; `--rehearsal-parts inventory` makes it a non-proof run of the inventory drive:
 
 ```sh
 bash scripts/e2e/dispatch-identifier-refusals-recovery.sh --role rehearsal \

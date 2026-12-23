@@ -984,20 +984,24 @@ func identifierShardUnitKeys(units []identifierShardUnit) []string {
 
 // identifierRecoveryRecord is what the union reads of the recovery exercise's record, the
 // inputs.json that dispatch-identifier-refusals-recovery.sh writes into its evidence: the run's
-// role and fill pass, the recovery image R it ran and the head it ran at.
+// role and fill pass, the kind of recovery image R it ran, signed or unsigned candidate, that R and
+// the head it ran at.
 type identifierRecoveryRecord struct {
 	Role        string `json:"recovery_role"`
 	FillPass    string `json:"fill_pass"`
+	Kind        string `json:"recovery_kind"`
 	Image       string `json:"recovery_image"`
 	IndexDigest string `json:"recovery_index_digest"`
 	HeadCommit  string `json:"head_commit"`
 }
 
-// identifierRecoverySelection is what the union reads of the record that selected R: the digest of
-// R's linux/amd64 platform manifest and of its index ("" for an image with none), the two fields
-// the recovery exercise's launcher holds its --recovery-image and --recovery-index-digest to.
+// identifierRecoverySelection is what the union reads of the record that selected R: R's kind
+// ("" for a signed R, as the launcher reads it), and the digest of R's linux/amd64 platform
+// manifest and of its index ("" for an image with none), the two fields the recovery exercise's
+// launcher holds its --recovery-image and --recovery-index-digest to.
 type identifierRecoverySelection struct {
 	Selected struct {
+		Kind           string `json:"kind"`
 		PlatformDigest string `json:"amd64_platform_digest"`
 		IndexDigest    string `json:"index_digest"`
 	} `json:"selected"`
@@ -1007,9 +1011,9 @@ type identifierRecoverySelection struct {
 // image R that the selection record at selectionPath selects. No shard runs R, so the proof
 // reaches R only through that exercise: its record must be of a recovery run, since a rehearsal
 // labels its target rehearsal and never R, and of a fill pass a proof takes, since the negative
-// control never passes; and it must name R's platform digest as the digest of its recovery_image,
-// R's index digest as its recovery_index_digest, and head, the head of the shards and of the
-// union, as its head_commit.
+// control never passes; and it must name the kind of R as its recovery_kind, R's platform digest as
+// the digest of its recovery_image, R's index digest as its recovery_index_digest, and head, the
+// head of the shards and of the union, as its head_commit.
 func identifierRecoveryRecordCheck(recordPath, selectionPath, head string) (report, problems []string) {
 	read := func(what, env, path string, into any) bool {
 		if path == "" {
@@ -1034,13 +1038,17 @@ func identifierRecoveryRecordCheck(recordPath, selectionPath, head string) (repo
 		return nil, problems
 	}
 	r := selection.Selected
-	report = append(report, fmt.Sprintf("the recovery exercise record %s names recovery_role %q, fill_pass %q, recovery_image %q, recovery_index_digest %q and head_commit %q; the selection record %s selects R's platform digest %q and index digest %q",
-		recordPath, record.Role, record.FillPass, record.Image, record.IndexDigest, record.HeadCommit, selectionPath, r.PlatformDigest, r.IndexDigest))
+	kind := cmp.Or(r.Kind, "signed")
+	report = append(report, fmt.Sprintf("the recovery exercise record %s names recovery_role %q, fill_pass %q, recovery_kind %q, recovery_image %q, recovery_index_digest %q and head_commit %q; the selection record %s selects R of kind %q, with platform digest %q and index digest %q",
+		recordPath, record.Role, record.FillPass, record.Kind, record.Image, record.IndexDigest, record.HeadCommit, selectionPath, kind, r.PlatformDigest, r.IndexDigest))
 	if record.Role != idRefRecoveryRoleRecovery {
 		problems = append(problems, fmt.Sprintf("the recovery exercise record %s names recovery_role %q, not %q: a rehearsal labels its target rehearsal, never R", recordPath, record.Role, idRefRecoveryRoleRecovery))
 	}
 	if proofPasses := []string{idRefRecoveryFillNatural, idRefRecoveryFillForced, idRefRecoveryFillRetention}; !slices.Contains(proofPasses, record.FillPass) {
 		problems = append(problems, fmt.Sprintf("the recovery exercise record %s names fill_pass %q, not one a proof runs (%s): the negative control never passes", recordPath, record.FillPass, strings.Join(proofPasses, ", ")))
+	}
+	if record.Kind != kind {
+		problems = append(problems, fmt.Sprintf("the recovery exercise record %s names recovery_kind %q, and the selection record %s selects R of kind %q", recordPath, record.Kind, selectionPath, kind))
 	}
 	if !identifierRehearsalBareDigestRe.MatchString(r.PlatformDigest) {
 		problems = append(problems, fmt.Sprintf("the selection record %s names no recovery image R: its selected.amd64_platform_digest %q is not sha256:<64 hex>", selectionPath, r.PlatformDigest))
@@ -1618,10 +1626,11 @@ func TestIdentifierRefusalsShardUnionNamesEachFault(t *testing.T) {
 		})
 	}
 
-	// recoveryRecord writes the record of a recovery exercise that ran R (rPlatform, rIndex) at head,
-	// as dispatch-identifier-refusals-recovery.sh writes the inputs.json of its evidence, with edit's
-	// changes, and answers its path; recoverySelection writes a record that selects the image whose
-	// platform digest is platform, with rIndex.
+	// recoveryRecord writes the record of a recovery exercise that ran the signed R (rPlatform,
+	// rIndex) at head, as dispatch-identifier-refusals-recovery.sh writes the inputs.json of its
+	// evidence, with edit's changes, and answers its path; recoverySelection writes a record that
+	// selects the image whose platform digest is platform, with rIndex, and with edit's changes to
+	// its selected object.
 	rPlatform, rIndex := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
 	writeJSON := func(t *testing.T, path string, v any) string {
 		data, err := json.Marshal(v)
@@ -1635,7 +1644,7 @@ func TestIdentifierRefusalsShardUnionNamesEachFault(t *testing.T) {
 	}
 	recoveryRecord := func(t *testing.T, edit func(inputs map[string]any)) string {
 		inputs := map[string]any{
-			"recovery_role": "recovery", "fill_pass": "natural", "recovery_image": "registry.example.test/envoy@" + rPlatform,
+			"recovery_role": "recovery", "fill_pass": "natural", "recovery_kind": "signed", "recovery_image": "registry.example.test/envoy@" + rPlatform,
 			"recovery_commit": testedMain, "recovery_index_digest": rIndex, "selection_record_sha256": strings.Repeat("c", 64),
 			"head_commit": head, "warning_commit": "3333333333333333333333333333333333333333", "derived_migrations": []string{},
 		}
@@ -1644,12 +1653,17 @@ func TestIdentifierRefusalsShardUnionNamesEachFault(t *testing.T) {
 		}
 		return writeJSON(t, filepath.Join(t.TempDir(), "inputs.json"), inputs)
 	}
-	recoverySelection := func(t *testing.T, platform string) string {
+	recoverySelection := func(t *testing.T, platform string, edit func(selected map[string]any)) string {
+		selected := map[string]any{"tag": "none (signed main image)", "tag_commit": testedMain, "amd64_platform_digest": platform, "index_digest": rIndex}
+		if edit != nil {
+			edit(selected)
+		}
 		return writeJSON(t, filepath.Join(t.TempDir(), "selection-record.json"), map[string]any{
-			"selected":            map[string]any{"tag": "none (signed main image)", "tag_commit": testedMain, "amd64_platform_digest": platform, "index_digest": rIndex},
+			"selected":            selected,
 			"startup_expectation": map[string]any{"migrations": []string{}, "recovery_only": []string{}},
 		})
 	}
+	candidate := func(selected map[string]any) { selected["kind"] = "unsigned-candidate" }
 
 	t.Run("recovery record", func(t *testing.T) {
 		root := t.TempDir()
@@ -1661,18 +1675,23 @@ func TestIdentifierRefusalsShardUnionNamesEachFault(t *testing.T) {
 			writeJSON(t, filepath.Join(dir, identifierShardRecordName), f.record)
 			writeJSON(t, filepath.Join(dir, identifierProtectedTokensName), []identifierSideTokenPair{})
 		}
-		ofR, selectingR := recoveryRecord(t, nil), recoverySelection(t, rPlatform)
+		ofR, selectingR := recoveryRecord(t, nil), recoverySelection(t, rPlatform, nil)
 		report, problems, _, verdict := identifierShardUnionCheck([]string{root}, head, ofR, selectingR)
 		if len(problems) != 0 {
 			t.Fatalf("a whole passing set and the record of a recovery exercise that ran R at its head fail the union: %v", problems)
 		}
-		wantReport := "the recovery exercise record " + ofR + ` names recovery_role "recovery", fill_pass "natural", recovery_image "registry.example.test/envoy@` + rPlatform + `"`
+		wantReport := "the recovery exercise record " + ofR + ` names recovery_role "recovery", fill_pass "natural", recovery_kind "signed", recovery_image "registry.example.test/envoy@` + rPlatform + `"`
 		if !slices.ContainsFunc(report, func(line string) bool { return strings.HasPrefix(line, wantReport) }) {
 			t.Errorf("no report line starts %q; report: %v", wantReport, report)
 		}
 		if !strings.HasSuffix(verdict, ", and the recovery exercise record names the recovery image R the selection record selects and that head") {
 			t.Errorf("the union's verdict line does not name the recovery exercise's R: %s", verdict)
 		}
+		ofCandidate := recoveryRecord(t, func(m map[string]any) { m["recovery_kind"] = "unsigned-candidate" })
+		if _, problems, _, _ := identifierShardUnionCheck([]string{root}, head, ofCandidate, recoverySelection(t, rPlatform, candidate)); len(problems) != 0 {
+			t.Errorf("the record of a recovery exercise that ran an unsigned candidate R, held to the record that selected it, fails the union: %v", problems)
+		}
+		selectingCandidate := recoverySelection(t, rPlatform, candidate)
 		otherImage := "registry.example.test/envoy@sha256:" + strings.Repeat("c", 64)
 		otherIndex := "sha256:" + strings.Repeat("d", 64)
 		for _, c := range []struct{ name, record, selection, want string }{
@@ -1684,12 +1703,16 @@ func TestIdentifierRefusalsShardUnionNamesEachFault(t *testing.T) {
 				want: fmt.Sprintf("names head_commit %q, and the shards and the union are at head %q", otherMain, head)},
 			{name: "no record", selection: selectingR, want: "no recovery exercise record: IDENTIFIER_REFUSALS_UNION_RECOVERY_RECORD names none"},
 			{name: "no selection record", record: ofR, want: "no selection record of R: IDENTIFIER_REFUSALS_UNION_SELECTION_RECORD names none"},
-			{name: "a selection record that names no R", record: recoveryRecord(t, func(m map[string]any) { m["recovery_image"] = "registry.example.test/envoy" }), selection: recoverySelection(t, ""),
+			{name: "a selection record that names no R", record: recoveryRecord(t, func(m map[string]any) { m["recovery_image"] = "registry.example.test/envoy" }), selection: recoverySelection(t, "", nil),
 				want: `names no recovery image R: its selected.amd64_platform_digest "" is not sha256:<64 hex>`},
 			{name: "a rehearsal record", record: recoveryRecord(t, func(m map[string]any) { m["recovery_role"] = idRefRecoveryRoleRehearsal }), selection: selectingR,
 				want: `names recovery_role "rehearsal", not "recovery": a rehearsal labels its target rehearsal, never R`},
 			{name: "a negative control record", record: recoveryRecord(t, func(m map[string]any) { m["fill_pass"] = idRefRecoveryFillControl }), selection: selectingR,
 				want: `names fill_pass "negative-control", not one a proof runs (natural, forced, forced-retention): the negative control never passes`},
+			{name: "a record of another kind", record: ofR, selection: selectingCandidate,
+				want: fmt.Sprintf(`names recovery_kind "signed", and the selection record %s selects R of kind "unsigned-candidate"`, selectingCandidate)},
+			{name: "a record that names no kind", record: recoveryRecord(t, func(m map[string]any) { delete(m, "recovery_kind") }), selection: selectingR,
+				want: fmt.Sprintf(`names recovery_kind "", and the selection record %s selects R of kind "signed"`, selectingR)},
 		} {
 			t.Run(c.name, func(t *testing.T) {
 				_, problems, _, _ := identifierShardUnionCheck([]string{root}, head, c.record, c.selection)
