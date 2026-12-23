@@ -56,7 +56,9 @@ theorem recurringJointWakeSelects (r : Runner Original) (n : Nat) (key : Escalat
   obtain ⟨bound, lower, saw⟩ := selected
   obtain ⟨m, later, saw, first⟩ := earliest bound ⟨bound, Nat.le_refl _, lower, saw⟩
   obtain ⟨wait, answered, held, originSlot⟩ := waiting m later first
-  obtain ⟨_, _, _, _, registration, _, _⟩ := wait
+  have registration : (world (r.state m)).daemon.personWaits key.issue = some ask := by
+    obtain ⟨_, _, _, _, registered, _, _⟩ := wait
+    exact registered
   obtain ⟨_, _, cleared, occupied, replies⟩ := selectedWakeFrame r m key.issue ask saw registration
   refine ⟨m, later, saw, wait, answered, registration, cleared, ?_, ?_⟩
   · simpa only [Fleet.State.hasAdmittedSlot, occupied, replies] using held

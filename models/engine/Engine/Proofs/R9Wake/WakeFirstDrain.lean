@@ -10,7 +10,7 @@ open RuleRunner (SenderState SenderAction DurableReply RequestRecorded)
 open FairContinuation (Prefix)
 
 abbrev key := ReplayTrace.key
-abbrev before (merge : OpaqueMerge.State) := (trackedAnsweredBoot merge).state 16
+noncomputable abbrev before (merge : OpaqueMerge.State) := (trackedAnsweredBoot merge).state 16
 
 def row : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
 
@@ -30,18 +30,24 @@ noncomputable def settledAt (merge : OpaqueMerge.State) : Nat → RuleRunner.Sta
   | 0 => fenced merge
   | n + 1 => completeAt (settledAt merge n) 0 (address n)
 
+private theorem settlementQuiet (merge : OpaqueMerge.State) (n : Nat) :
+    (settledAt merge n).native.pendingInput = none := by
+  induction n with
+  | zero => rfl
+  | succ _ ih => exact ih
+
 private theorem atSettlement (merge : OpaqueMerge.State) (n : Nat) (bound : n < 4) :
     RuleRunner.Step Original (settledAt merge n) .dispatch (.drain (.complete 0 (address n)))
       (settledAt merge (n + 1)) := by
   rcases n with _ | _ | _ | _ | excess
   · exact completeAtStep _ _ _ ⟨3, .admissionGrant 0, .a2, 0⟩ 0 rfl
-      ⟨(by intro impossible; cases impossible), .a2, .a1, rfl⟩ ⟨rfl, rfl, rfl, by decide⟩ rfl (by decide)
+      ⟨(by intro impossible; cases impossible), .a2, .a1, rfl⟩ ⟨rfl, rfl, rfl, by decide⟩ rfl (show 0 < 1 by decide)
   · exact completeAtStep _ _ _ ⟨3, .start, .a2, 0⟩ 0 rfl
-      ⟨(by intro impossible; cases impossible), .a2, .a1, rfl⟩ ⟨rfl, rfl, rfl, by decide⟩ rfl (by decide)
+      ⟨(by intro impossible; cases impossible), .a2, .a1, rfl⟩ ⟨rfl, rfl, rfl, by decide⟩ rfl (show 0 < 1 by decide)
   · exact completeAtStep _ _ _ ⟨3, .executionGrant, .a2, 0⟩ 0 rfl
-      ⟨(by intro impossible; cases impossible), .a2, .a1, rfl⟩ ⟨rfl, rfl, rfl, by decide⟩ rfl (by decide)
+      ⟨(by intro impossible; cases impossible), .a2, .a1, rfl⟩ ⟨rfl, rfl, rfl, by decide⟩ rfl (show 0 < 1 by decide)
   · exact completeAtStep _ _ _ ⟨2, .personAsk, .a2, 0⟩ 0 rfl
-      ⟨(by intro impossible; cases impossible), .a2, .a1, rfl⟩ ⟨rfl, rfl, rfl, by decide⟩ rfl (by decide)
+      ⟨(by intro impossible; cases impossible), .a2, .a1, rfl⟩ ⟨rfl, rfl, rfl, by decide⟩ rfl (show 0 < 1 by decide)
   · omega
 
 private theorem grantDurable (merge : OpaqueMerge.State) :
@@ -107,9 +113,12 @@ noncomputable def tape (merge : OpaqueMerge.State) : Prefix Original 24 where
         · simp [firstState, prior]
         · rw [exactBoundary]; rfl
       rw [stateNext]
+      have step := (trackedAnsweredBoot merge).valid n early
+      change ComposedStep Original ((trackedAnsweredBoot merge).state n) {} ((trackedAnsweredBoot merge).owner n)
+        ((trackedAnsweredBoot merge).event n) none ((trackedAnsweredBoot merge).state (n + 1)) {} at step
       simpa [firstState, firstSender, firstOwner, firstEvent, firstTag, early,
         show n < 17 by omega, show n + 1 < 17 by omega, show n ≠ 16 by omega,
-        show n ≠ 17 by omega, show n ≠ 18 by omega] using (trackedAnsweredBoot merge).valid n early
+        show n ≠ 17 by omega, show n ≠ 18 by omega] using step
     · by_cases completed : 20 ≤ n
       · have offset : n + 1 - 20 = (n - 20) + 1 := by omega
         have n19 : n ≠ 19 := by omega
@@ -120,8 +129,9 @@ noncomputable def tape (merge : OpaqueMerge.State) : Prefix Original 24 where
           show ¬ n < 20 by omega, show ¬ n + 1 < 20 by omega, show ¬ n + 1 < 16 by omega,
           show ¬ n < 17 by omega, show ¬ n + 1 < 17 by omega,
           show n + 1 ≠ 17 by omega, show n + 1 ≠ 18 by omega,
-          false_or, if_false, offset]
-        exact ⟨atSettlement merge (n - 20) (by omega), rfl, Or.inr (Or.inl trivial)⟩
+          false_or, ite_false, offset]
+        exact ⟨atSettlement merge (n - 20) (by omega), rfl, Or.inr (Or.inl
+          (by simp [RuleRunner.Rules.allowsNormal, settlementQuiet]))⟩
       · have range : n = 16 ∨ n = 17 ∨ n = 18 ∨ n = 19 := by omega
         rcases range with rfl | rfl | rfl | rfl
         · exact (mail merge).offer
@@ -178,6 +188,7 @@ private theorem onlyFourAddresses (merge : OpaqueMerge.State) (a : NativeDrain.A
 theorem firstDrainOrdinaryCovered (merge : OpaqueMerge.State) :
     let s := (tape merge).state 24
     (s.native.drain.ledger s.fleet 0).covered := by
+  dsimp only
   intro a effect present
   by_cases listed : ∃ n < 4, a = address n
   · obtain ⟨n, bound, rfl⟩ := listed
@@ -189,6 +200,8 @@ theorem firstDrainOrdinaryCovered (merge : OpaqueMerge.State) :
 #print axioms firstDrainOrdinaryCovered
 
 #print axioms row
+#print axioms key
+#print axioms before
 #print axioms fenced
 #print axioms settledAt
 #print axioms initialMail
