@@ -9,14 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// TestTheInFlightIndexHoldsTheStatusesInFlight holds issues_in_flight_projects (migration
-// 20261207080200) to the conditions the priorities read writes for the open issues in flight:
-// Postgres reads a partial index only for a query whose conditions imply its predicate, so the
-// conditions the read writes from priorityInFlightStatuses (store.QuoteLiterals) must imply the
-// index's. With sequential scans off (explaintest.AnalyzedPlan), the plan of a read of those issues
-// under those conditions reads them through issues_in_flight_projects; after a change to
-// model.IssueStatusesInFlight that the index's predicate does not follow, it does not, and the test
-// names the plan.
 // If this test fails because it is brittle, delete it.
 func TestTheInFlightIndexHoldsTheStatusesInFlight(t *testing.T) {
 	t.Parallel()

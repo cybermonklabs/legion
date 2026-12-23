@@ -270,25 +270,6 @@ func applySweep(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID 
 	}
 }
 
-// The admission pass sends every role of an issue at work whose claim is behind the entry its
-// phases row names the work of that entry, and leaves every other role alone. The difference it
-// closes is the record's own — the entry the transition raised against the entry the outbox
-// recorded as given — so the state of the claim is no part of the answer: a live claim, an idle
-// one and a role with no claim row at all are all behind their entry while they hold none of its
-// work, and all three are sent it.
-//
-// What is left alone is each of the shapes a start may not reach: a claim an operator stopped or
-// suspended, a released pod holding its own entry's work, a member of a tree that has left the
-// workflow, an issue no worker of which has work where it stands, a child's own sub-architect,
-// and an issue holding none of the cap's slots. Each of those rows is seeded twice — once as it
-// is, and once with the one field it names changed — so none of them is quiet for a reason the
-// row never claimed. What the rule does reach of a root's own architect is a table of its own
-// (architect_sweep_test.go).
-//
-// The second pass is the pass that must write nothing: the given entry only moves when the outbox
-// queues the delivery, and an admission pass runs again and again (the pass rule,
-// Admission.Apply), so a pass that read the start it had just written as missing would write one
-// for every pass until the lane ran.
 func TestAnAdmissionPassConvergesEveryRoleBehindTheEntryItsRunNames(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -303,15 +284,6 @@ func TestAnAdmissionPassConvergesEveryRoleBehindTheEntryItsRunNames(t *testing.T
 	assertNoSecondStart(t, pool, cases, written)
 }
 
-// The sweep is the same convergence run with no fact of the project arriving (intake.EntrySweep,
-// which admission answers with convergeEntries): it reads the project's issues, its slots and its
-// line facts and sends the same roles the same work, so a quiet project closes the same
-// differences a busy one does. Running it twice reads the term that keeps one entry to one start
-// row: the second sweep finds the first sweep's row carrying that entry and writes nothing.
-//
-// It is the same table as the pass's, under a pool of its own, because the two must not be able
-// to drift: a shape the pass sends work to and the sweep does not would mean a worker waiting on
-// the project's next fact for work the record already names.
 func TestTheEntrySweepConvergesEveryRoleBehindItsEntryWithNoFactArriving(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

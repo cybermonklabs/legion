@@ -9,8 +9,6 @@ import (
 	"unicode/utf8"
 )
 
-// TmuxPlace is a session's pane and the window and tmux session holding it, as a presence carries
-// it, in the names every side of the listener's hop uses (listenerwire.TmuxPlace).
 type TmuxPlace struct {
 	Socket      string `json:"socket"`
 	ServerPID   string `json:"server_pid"`
@@ -24,11 +22,6 @@ type TmuxPlace struct {
 	Zoomed      bool   `json:"zoomed"`
 }
 
-// Presence is one client instance's presence in the envoy_presence bucket: the stable instance, or
-// none for a client that sent no instance id (InstanceMissing), the session's metadata of the
-// listener's session record (session.SessionEntry), the plugin and its version. It holds no time:
-// a reader takes a presence's age from the entry's server-stored time. Its key is PresenceKey, and
-// the twins of its codec are packages/contracts' encodeEnvoyPresence and decodeEnvoyPresence.
 type Presence struct {
 	SessionID        string
 	ClientInstanceID string
@@ -42,7 +35,6 @@ type Presence struct {
 	TmuxPlace        *TmuxPlace
 }
 
-// InstanceMissing reports whether the client sent no instance id.
 func (p Presence) InstanceMissing() bool {
 	return p.ClientInstanceID == ""
 }
@@ -62,9 +54,6 @@ type presenceWire struct {
 	TmuxPlace        *TmuxPlace `json:"tmux_place,omitempty"`
 }
 
-// PresenceKey is the presence key of a session's client instance: <sid>.<instance>, the instance
-// the base64url encoding without padding of the id's bytes, and <sid>._ for a client that sent no
-// id, which no encoding produces.
 func PresenceKey(sid, clientInstanceID string) (string, error) {
 	if err := checkNativeSessionID(sid); err != nil {
 		return "", err
@@ -78,13 +67,10 @@ func PresenceKey(sid, clientInstanceID string) (string, error) {
 	return sid + "." + base64.RawURLEncoding.EncodeToString([]byte(clientInstanceID)), nil
 }
 
-// Key is p's presence key (PresenceKey).
 func (p Presence) Key() (string, error) {
 	return PresenceKey(p.SessionID, p.ClientInstanceID)
 }
 
-// EncodePresence writes p as the bucket stores it. It refuses what DecodePresence refuses, so no
-// writer stores a presence a reader cannot read.
 func EncodePresence(p Presence) ([]byte, error) {
 	capabilities := p.Capabilities
 	if capabilities == nil {
@@ -117,9 +103,6 @@ func EncodePresence(p Presence) ([]byte, error) {
 	return raw, nil
 }
 
-// DecodePresence reads a presence the bucket stores. It refuses an unknown protocol version, a
-// field it does not know (a client timestamp among them), a missing field, a value past its bound,
-// and an instance_missing that does not say whether client_instance_id is empty.
 func DecodePresence(raw []byte) (Presence, error) {
 	r := readRecord("presence", raw, 0)
 	r.keys([]string{"protocol", "session_id", "client_instance_id", "instance_missing", "plugin", "plugin_version", "machine_id", "host", "dir", "title", "capabilities"}, "tmux_place")

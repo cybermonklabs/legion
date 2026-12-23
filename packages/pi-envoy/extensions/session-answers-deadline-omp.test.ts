@@ -67,7 +67,6 @@ test.skipIf(skipped)(
     if (coldFirst === undefined) throw new Error("no turn 1");
     expect(listOf(coldFirst)).toBe(sessionAnswersFailureLine(deadline));
     heldNoLonger(cold, coldFirst, listOf(coldFirst));
-    // Dispose before starting the next session so it can seed its extension parse cache.
     await dispose();
 
     const item = answer("ask_f", "Read before Dispatch hung.", 1);

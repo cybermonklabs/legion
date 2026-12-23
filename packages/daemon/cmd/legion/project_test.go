@@ -68,19 +68,14 @@ func (s pauseState) State(ctx context.Context, tx pgx.Tx) (api.State, []supervis
 	return state, claims, err
 }
 
-// Record is the state's record of one issue, answered as State answers the whole state.
 func (s pauseState) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
 	return s.State(ctx, tx)
 }
 
-// ObservedState answers the empty state for the observed view: the pause commands read the whole
-// state.
 func (pauseState) ObservedState(context.Context, pgx.Tx) (api.State, []supervise.Claim, error) {
 	return api.State{}, nil, nil
 }
 
-// Claim is the project's stored claim of token, read through tx from the store State reads the
-// project's claims from.
 func (s pauseState) Claim(ctx context.Context, tx pgx.Tx, token legionclaim.Token) (supervise.Claim, bool, error) {
 	return s.store.ClaimOfProjectTx(ctx, tx, "legion", token)
 }
@@ -154,13 +149,6 @@ func stateLines(out, prefix string) []string {
 	return lines
 }
 
-// TestPauseCommands is the CLI half of check k5 of dispatch://INFRA-3759: `legion project pause
-// --reason <text>` and `legion project resume` pause and resume the project with the operator's
-// token and record the operator; `legion state` prints one line with the pause's since, by, reason
-// and the roles it waits on while the project is paused, and one line with the last pause and who
-// ended it while it runs; and `legion config check` names each setting under which a daemon cannot
-// hold a pause.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (legionState).
 func TestPauseCommands(t *testing.T) {
 	t.Run("pause, state, resume, state", func(t *testing.T) {
@@ -434,7 +422,6 @@ func TestProjectReleaseRefusesToRunWithoutTheOperatorTokenFile(t *testing.T) {
 }
 
 func TestProjectReleaseFindsTheDaemonAsLegionStateDoes(t *testing.T) {
-	// Not parallel: it sets LEGION_DAEMON_URL (t.Setenv) and the package variable projectReleasePoll (releaseDaemon).
 	for name, reach := range map[string]func(t *testing.T, d *operatorDaemon) []string{
 		"--port": func(_ *testing.T, d *operatorDaemon) []string { return d.reach() },
 		"LEGION_DAEMON_URL": func(t *testing.T, d *operatorDaemon) []string {
@@ -462,7 +449,6 @@ func TestProjectReleaseFindsTheDaemonAsLegionStateDoes(t *testing.T) {
 }
 
 func TestProjectReleasePrintsOneLinePerSandboxAndPerStoppedClaim(t *testing.T) {
-	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
 	d := releaseDaemon(t, finishingRelease([]api.ReleasedSandbox{releasedCleanPod, releasedCache},
 		[]api.ReleasedClaim{releasedArchitect, releasedImplementer}))
 	code, out, errb := d.projectRelease(d.reach()...)
@@ -485,7 +471,6 @@ func TestProjectReleasePrintsOneLinePerSandboxAndPerStoppedClaim(t *testing.T) {
 }
 
 func TestProjectReleasePrintsOneJSONObject(t *testing.T) {
-	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
 	release := finishingRelease([]api.ReleasedSandbox{releasedCleanPod}, []api.ReleasedClaim{releasedArchitect})
 	d := releaseDaemon(t, release)
 	code, out, errb := d.projectRelease(append(d.reach(), "--json")...)
@@ -506,7 +491,6 @@ func TestProjectReleasePrintsOneJSONObject(t *testing.T) {
 }
 
 func TestProjectReleaseExitsOneForALeftPod(t *testing.T) {
-	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
 	left := api.ReleasedSandbox{Name: "legion-legion-legion-209", Kind: "issue", Issue: "LEGION-209", Outcome: api.ReleaseLeft,
 		Reason: "an operator suspended its implementer"}
 	held := api.ReleasedClaim{Token: "legion-legion-legion-209-implementer", Issue: "LEGION-209", Role: legionclaim.RoleImplementer,
@@ -526,7 +510,6 @@ func TestProjectReleaseExitsOneForALeftPod(t *testing.T) {
 }
 
 func TestProjectReleaseExitsZeroWithWorkLostAndNamesTheWorkspace(t *testing.T) {
-	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
 	commits, changed := 2, true
 	answered := time.Date(2026, 11, 15, 9, 4, 0, 0, time.UTC)
 	lost := api.ReleasedSandbox{Name: "legion-legion-legion-209", Kind: "issue", Issue: "LEGION-209", Outcome: api.ReleaseDeletedLost,
@@ -545,7 +528,6 @@ func TestProjectReleaseExitsZeroWithWorkLostAndNamesTheWorkspace(t *testing.T) {
 }
 
 func TestProjectReleaseNamesTheReadAPodsCountIsFrom(t *testing.T) {
-	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
 	commits, unchanged := 3, false
 	kept := api.ReleasedSandbox{Name: "legion-legion-legion-209", Kind: "issue", Issue: "LEGION-209", Outcome: api.ReleaseDeletedReadRefused,
 		Commits: &commits, WorkingCopyChanged: &unchanged, Reason: "no role process other than the reviewer's ran at the last read",
@@ -563,7 +545,6 @@ func TestProjectReleaseNamesTheReadAPodsCountIsFrom(t *testing.T) {
 }
 
 func TestProjectReleaseExitsOneWhenTheWaitEndsFirst(t *testing.T) {
-	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
 	d := releaseDaemon(t, &scriptedRelease{views: []api.ProjectReleaseResponse{waitingRelease()}})
 	began := time.Now()
 	code, out, errb := d.projectRelease(append(d.reach(), "--wait", "300ms")...)
@@ -578,13 +559,7 @@ func TestProjectReleaseExitsOneWhenTheWaitEndsFirst(t *testing.T) {
 	}
 }
 
-// A read of the release that --wait cuts leaves the release the daemon already answered as it
-// stands: the command prints that release and exits 1 saying the release goes on, as it does when
-// the wait ends between two reads. Each read here takes longer than the whole wait, so the wait
-// ends inside the first read on every run; TestProjectReleaseExitsOneWhenTheWaitEndsFirst meets
-// the same cut only when a read happens to start just before its wait ends.
 func TestProjectReleasePrintsTheReleaseItHoldsWhenTheWaitCutsARead(t *testing.T) {
-	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
 	d := releaseDaemon(t, &scriptedRelease{views: []api.ProjectReleaseResponse{waitingRelease()}, readTakes: 3 * time.Second})
 	code, out, errb := d.projectRelease(append(d.reach(), "--wait", "300ms")...)
 	if code != 1 || !strings.Contains(errb, releaseGoesOn) {
@@ -596,7 +571,6 @@ func TestProjectReleasePrintsTheReleaseItHoldsWhenTheWaitCutsARead(t *testing.T)
 }
 
 func TestProjectReleaseDryRunTheWaitEndsSaysNothingStarted(t *testing.T) {
-	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
 	d := releaseDaemon(t, &scriptedRelease{startTakes: 3 * time.Second})
 	code, _, errb := d.projectRelease(append(d.reach(), "--dry-run", "--wait", "300ms")...)
 	if code != 1 || !strings.Contains(errb, releaseDryRunStartsNothing) || strings.Contains(errb, releaseMayNotHaveStarted) {
@@ -605,7 +579,6 @@ func TestProjectReleaseDryRunTheWaitEndsSaysNothingStarted(t *testing.T) {
 }
 
 func TestProjectReleaseTheWaitEndsBeforeTheStartIsAnsweredSaysItMayNotHaveStarted(t *testing.T) {
-	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
 	d := releaseDaemon(t, &scriptedRelease{views: []api.ProjectReleaseResponse{waitingRelease()}, startTakes: 3 * time.Second})
 	code, out, errb := d.projectRelease(append(d.reach(), "--wait", "300ms")...)
 	if code != 1 || !strings.Contains(errb, releaseMayNotHaveStarted) || strings.Contains(errb, "goes on in the daemon") {
@@ -690,7 +663,6 @@ func TestProjectReleaseExitsOneWhenAPauseHoldsTheProject(t *testing.T) {
 }
 
 func TestProjectReleaseDryRunAnsweredWithAReleaseReadsThatRelease(t *testing.T) {
-	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
 	left := api.ReleasedSandbox{Name: "legion-legion-legion-209", Kind: "issue", Issue: "LEGION-209", Outcome: api.ReleaseLeft,
 		Reason: "an operator suspended its implementer"}
 	release := finishingRelease([]api.ReleasedSandbox{left, releasedCleanPod}, []api.ReleasedClaim{releasedArchitect})
@@ -721,7 +693,6 @@ func TestProjectReleaseDryRunAnsweredWithAReleaseReadsThatRelease(t *testing.T) 
 }
 
 func TestProjectReleaseDryRunAnsweredWithAReleaseSaysThatReleaseGoesOn(t *testing.T) {
-	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
 	d := releaseDaemon(t, &scriptedRelease{ran: true, views: []api.ProjectReleaseResponse{waitingRelease()}, readTakes: 3 * time.Second})
 	code, _, errb := d.projectRelease(append(d.reach(), "--dry-run", "--wait", "300ms")...)
 	if code != 1 || !strings.Contains(errb, releaseGoesOn) || strings.Contains(errb, releaseDryRunStartsNothing) {
@@ -752,9 +723,6 @@ func TestProjectReleaseRefusesTheOperatorsStartsThroughTheCommands(t *testing.T)
 	}
 }
 
-// The pause lines of `legion state` and of the pause commands' answers show a pause's reason and
-// the controller's session as terminalText: the controller or the operator wrote them, so an ESC
-// or a BEL in them can neither set the window title nor ring.
 func TestThePauseLinesShowAReasonAsTerminalText(t *testing.T) {
 	t.Parallel()
 	since := time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)

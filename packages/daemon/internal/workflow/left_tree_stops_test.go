@@ -15,13 +15,6 @@ import (
 )
 
 // If this test fails because it is brittle, delete it.
-// An adoption moves a member of a closed tree into a live one. The move queues the old tree's
-// suspend of every stored claim of the member at its old generation, one row for each claim
-// (everyClaim), whatever tree or state it holds, first in the order of their tokens, and one row
-// for each role whose step's claim is none of those, which reaches a claim that comes up after the
-// move. Each stored claim here is its role's own token, so no row names a claim: a row of a role's
-// own claim carries none (record.SuperviseClaimNamed). The outbox decides whether each claim still
-// stands in that tree when its row runs.
 func TestAnAdoptionQueuesTheOldTreesStopOfEachClaimItLeavesThere(t *testing.T) {
 	t.Parallel()
 	const closedRoot, member, liveRoot = "LEGION-207", "LEGION-208", "LEGION-300"

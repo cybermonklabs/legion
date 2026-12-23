@@ -344,7 +344,7 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
     env = attrs.get("env", {})
     env_inherit = attrs.get("env_inherit", [])
     if "env_inherit" in inherited:
-        env_inherit = [key for key in env_inherit if key not in JOB_URLS and (images or key not in DOCKER_ENV)]
+        env_inherit = [key for key in env_inherit if key != "PATH" and key not in JOB_URLS and (images or key not in DOCKER_ENV)]
     if NO_TEST_SERVICES in tags:
         given = no_services_env(_label(name), services, env, env_inherit, inherited)
         if given.error:
@@ -352,6 +352,8 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
         env, env_inherit = given.env, given.env_inherit
     elif not services and "external" in test_tags(tags, cacheable = cacheable):
         env_inherit = external_job_env_inherit(env_inherit, env)
+    if "external" in test_tags(tags, cacheable = cacheable) and "PATH" not in env and "PATH" not in env_inherit:
+        env_inherit = list(env_inherit) + ["PATH"]
     attrs["env"] = env
     attrs["env_inherit"] = env_inherit
     if deadline == None and check == None and tagged == None and not tools and not services and not images and not shards and race_memory_limit_kb == None:
@@ -377,10 +379,11 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
 
     public_tests(name, inner, list(attrs.get("args", [])), data, tags, deadline, check, tagged, shards, tools, images, services, cacheable, public, attrs.get("target_compatible_with"), race_memory_limit_kb)
     if shards:
-        sh_test(
+        # Listing runs TestMain, so it needs the same command-line tools as the shards.
+        checker = "//bazel/go:shard-partition-check.sh"
+        partition = dict(
             name = name + "_shards_test",
             size = "small",
-            srcs = ["//bazel/go:shard-partition-check.sh"],
             args = ["$(rootpath :%s)" % inner, str(shards)],
             data = merge_data([":" + inner], data),
             env = attrs.get("env") or {},
@@ -388,6 +391,10 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
             tags = [tag for tag in tags if tag == "x86_64"],
             target_compatible_with = attrs.get("target_compatible_with"),
         )
+        if tools:
+            with_tools_test(test = checker, tools = tools, **partition)
+        else:
+            sh_test(srcs = [checker], **partition)
 
 def anchored(names):
     """The `-test.run` or `-test.skip` pattern that takes exactly the top-level tests names, as
@@ -551,7 +558,7 @@ def _shared_part(name, of, public, build, args, data, deadline, check, tools, ca
     given_images = _image_inheritance(public) if images == None else images
     env_inherit = attrs.pop("env_inherit", None) or []
     if "env_inherit" in inherited:
-        env_inherit = [key for key in env_inherit if key not in JOB_URLS and (given_images or key not in DOCKER_ENV)]
+        env_inherit = [key for key in env_inherit if key != "PATH" and key not in JOB_URLS and (given_images or key not in DOCKER_ENV)]
     tags = attrs.pop("tags", [])
     if not given_images:
         tags = without_docker(tags)
@@ -560,6 +567,8 @@ def _shared_part(name, of, public, build, args, data, deadline, check, tools, ca
     given_services = part_services(services, tags, of_services)
     if not given_services and "external" in test_tags(tags, cacheable = cacheable):
         env_inherit = external_job_env_inherit(env_inherit, env)
+    if "external" in test_tags(tags, cacheable = cacheable) and "PATH" not in env and "PATH" not in env_inherit:
+        env_inherit = list(env_inherit) + ["PATH"]
     part_data = build["data"] if data == None else merge_data(data, build["data"])
     if given_services:
         part_data = service_data(given_services, part_data)
@@ -626,10 +635,11 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
         tags = without_docker(tags)
     _go_test_or_wrapper(name = name, data = data, tags = tags, deadline = deadline, check = check, tagged = tag, tools = tools, cacheable = cacheable, services = given_services, images = given_images, inherited = inherited, attrs = attrs, shards = shards)
 
-def go_tagged_inner(name, of, tag, data = None, visibility = None, x_defs = {}):
-    """Build the inner executable of a tagged wrapper: `of`'s sources, dependencies, embedded
-    library, data and build options, with the tag selected. The public test holds it in its data
-    and carries every attribute of the run.
+def go_tagged_inner(name, of, tag, data = None, visibility = None, x_defs = {}, standalone = False):
+    """Compile `of`'s test sources and dependencies with the selected build tag.
+
+    A Bazel test wrapper holds the executable in its data and owns the run.
+    A standalone fixture instead runs through its caller, such as the skill-scenario rig.
 
     Args:
       name: the inner go_test's name.
@@ -639,6 +649,7 @@ def go_tagged_inner(name, of, tag, data = None, visibility = None, x_defs = {}):
         Use [] when the wrapper supplies the runtime inputs.
       visibility: the packages allowed to use the inner directly.
       x_defs: linker variable overrides for this driver.
+      standalone: the caller runs this binary directly, not through a Bazel test wrapper.
     """
     _, build = _of(name, of)
     if data == None:
@@ -657,7 +668,7 @@ def go_tagged_inner(name, of, tag, data = None, visibility = None, x_defs = {}):
         gc_goopts = build.get("gc_goopts", []),
         gotags = [tag],
         target_compatible_with = build.get("target_compatible_with", []),
-        tags = ["ci-inner"],
+        tags = [] if standalone else ["ci-inner"],
         testonly = True,
         visibility = visibility,
     )

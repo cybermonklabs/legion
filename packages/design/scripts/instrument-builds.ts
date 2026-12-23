@@ -12,12 +12,6 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { build } from "vite";
 
-// The consumer page's builds that consumer/instruments.test.ts reads, each under `<out>/<name>`:
-// `clean`, the page with the probe font in public/; `contrast`, the page with the theme's light
-// text role changed; `font`, the page with a changed probe font. Bazel builds them in an action
-// (//packages/design:dist), so no build runs inside the test's own time. Outside Bazel, run
-// `bun scripts/instrument-builds.ts dist` in packages/design before the test.
-
 const PACKAGE = join(import.meta.dir, "..");
 const CONSUMER = join(PACKAGE, "consumer");
 const RUNTIME_FILES = ["consumer.css", "index.html", "main.tsx", "pages"];
@@ -65,8 +59,6 @@ export interface ConsumerCopy {
   readonly out: string;
 }
 
-/** A copy of the consumer page under `dir`, as a package of its own: the runtime files, the
- *  package's manifest and sources, and its node_modules linked. */
 export function copyConsumerTo(dir: string): ConsumerCopy {
   const root = join(dir, "consumer");
   mkdirSync(root, { recursive: true });

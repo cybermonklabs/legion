@@ -15,13 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// Database is the database a runner records its versions in, as a store's pool reaches it.
 type Database interface {
 	pgmigrate.Querier
 	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
 }
 
-// Migrate runs a store's runner over fsys's migrations directory.
 type Migrate func(ctx context.Context, fsys fs.FS) error
 
 const (
@@ -58,12 +56,6 @@ func earlierRunner(t *testing.T, db Database, table string) {
 	}
 }
 
-// RunIdentityChecks holds one store's runner to the rule pgmigrate.Reconcile states, against the
-// version table table of each empty database fresh opens, with the runner fresh answers for it.
-// Most rows first migrate the original set, 0001_first and 0002_second, and then boot a set that
-// adds a pending 0003_third, whose table says whether the runner applied anything. The control
-// boots the same files under their own names and texts and is accepted; each other row changes one
-// thing about 0002 or about the rows the table holds.
 func RunIdentityChecks(t *testing.T, table string, fresh func(t *testing.T) (Database, Migrate)) {
 	t.Helper()
 	ctx := context.Background()
@@ -303,15 +295,6 @@ func RunIdentityChecks(t *testing.T, table string, fresh func(t *testing.T) (Dat
 	})
 }
 
-// CheckVersionsOfAnEarlierRunner holds pgmigrate.CheckVersions, through check, to the shape of the
-// table an earlier runner leaves after it applied the whole set: migrate, this branch's own
-// runner, applies the set to db, and the identity columns are then taken off table, so every row
-// records a version and no name, as on a database that main's runner from before identities
-// migrated. This simulates that table's shape; it does not run main's runner. The check finds a
-// file for every version and a fill for every row and refuses nothing; after one more boot of
-// this runner every row records what the runner records of its file. Two controls, each alone,
-// show that the check can fail for each reason it exists for: a row recording another file's name
-// is refused, and, with that row put back, a version with no file in the set is named.
 func CheckVersionsOfAnEarlierRunner(t *testing.T, table string, db Database, migrate func(context.Context) error, check func(context.Context) (*pgmigrate.VersionCheck, error), files int) {
 	t.Helper()
 	ctx := context.Background()

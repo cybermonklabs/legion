@@ -12,17 +12,6 @@ import (
 
 const earlierOpening = "Continue root. Issue: LEGION-208. Phase: reviewing. "
 
-// A worker's task is kept as composed until send, when WorkingCopyAtSend replaces the working
-// copy line with the workspace of the receiving process. For a task composed on acme/widgets and
-// sent to a process launched on zeta/tools, only the daemon's working copy line changes. The
-// owner's fenced text and the Dispatch title are sent as written. The line opens the task, before
-// the continue line and the title in it, so nothing a person wrote stands before it: a title that
-// holds a working copy line of this branch, the words that open the owner's part, the continue
-// line's own ending, or that ending and a whole working copy line naming the composed directory,
-// neither hides the daemon's line nor is rewritten in its place. A task an earlier release
-// composed, which holds the line right after its continue line, is written again too. A task from
-// an earlier release that holds no working copy line is sent as composed, including any similar
-// text inside the owner's fence.
 func TestATaskSentToAProcessOfAnotherRepositoryNamesThatProcessesWorkingCopy(t *testing.T) {
 	t.Parallel()
 	engine := stepEngine(nil)

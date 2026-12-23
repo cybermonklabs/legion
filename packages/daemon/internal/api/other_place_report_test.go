@@ -21,20 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// Task a of LEGION-208 walks the deployment's roles `other next`, both of the type testing, its own
-// pull request open, so its work is not on main; task z runs next at its own step 1, so some task
-// runs next at step. next's claim fails or passes a's step 2 while a stands at step 1, its next run
-// ended and its other run open, or fails it while a stands at step 2 waiting for its agent: the
-// workflow core refuses the completion 409 HANDOFF_NOT_CURRENT_STEP, unspent: a stays where it
-// stands with no pass counted, no defect is recorded, nothing is queued, no event is marked
-// processed, and the owed route tells the claim it owes nothing, before the completion and after.
-//
-// The fault it catches is the core reading the completion current by its phase alone, or by z
-// running next: the fail sends a back with its pass raised, and the pass moves it on; and the owed
-// route reading `next` current by z, so a refused claim is reminded at every turn's end.
-// The controls report while a stands at step 2 with the reporter's run open: the claim owes its
-// step, the fail returns a to step 2 with its pass raised, and the pass moves a on; each is taken
-// and marked processed.
 func TestAnotherPlacesCompletionIsRefusedUnspent(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"

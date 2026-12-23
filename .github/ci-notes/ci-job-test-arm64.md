@@ -39,7 +39,7 @@ A step between them makes the module cache writable, since go-daemon's modules a
 After services start, `service` writes `$RUNNER_TEMP/runtime.bazelrc` once.
 `runtime-inputs services` records no service on an arm64 leg: the job's Postgres is read only by `external` tests, so its identity keys no test, and a test's key is the same on every arm64 leg.
 The step appends existing pre-freeze collectors and, on arm64, `GOCACHE` at the fixed restored path.
-Runner executable and library bytes are declared by `runtime-inputs runner`.
+`LEGION_PLATFORM` declares the system program and library bytes shared by cacheable tests.
 The caller's whole workflow file is not a runtime dependency and is not hashed into test identity.
 Target data, tools, arguments and execution configuration remain Bazel inputs.
 Uncovered host, browser-payload, Docker/kernel and test-owned service dependencies remain `external`; a declared subset is no proof that those dependencies are covered.

@@ -312,11 +312,6 @@ func historicalEveryShape(t *testing.T) (displaymodel.HistoricalIssueTreeRead, [
 	}, absent
 }
 
-// The Go encoding of five example answers of the issue tree at a stored version is written into
-// packages/contracts/fixtures/historical-tree/, and those fixtures hold the client's schema to what
-// the Go types write. The examples' projection-only block identities are refused by the decoder of
-// every node route's address, so no write reaches a node through one, while a store address beside
-// them decodes.
 func TestHistoricalTreeFieldInventory(t *testing.T) {
 	t.Parallel()
 	examples := historicalTreeExamples(t)

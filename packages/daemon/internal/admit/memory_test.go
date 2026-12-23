@@ -101,14 +101,6 @@ func pinnedSource(value uint64) func(uint64) (uint64, error) {
 	return func(uint64) (uint64, error) { return value, nil }
 }
 
-// Admission draws a tree's experiments when it opens that tree for the first time, under the mode
-// each is declared at: `off` draws no arm at all, `on` draws the arm on_variant names, and
-// `random` draws what the source says, both ways. A project whose file declares nothing — no
-// `memory` block and no experiment of its own — declares the memory experiment at mode off, so
-// its tree is drawn at no arm for memory and holds no row for anything else. Each answer is the
-// tree root's own row, written with the mode it was drawn under and the time of the draw. A
-// later pass under a changed mode leaves every row exactly as it stands: the tree runs under the
-// arms it was drawn, for as long as it lives.
 func TestAdmissionDrawsEachTreesMemoryGroupUnderTheProjectsMode(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-1"
@@ -162,11 +154,6 @@ func TestAdmissionDrawsEachTreesMemoryGroupUnderTheProjectsMode(t *testing.T) {
 	}
 }
 
-// A tree is drawn once, and everything that happens to it afterwards keeps every answer byte for
-// byte: a re-admission of its root (a new generation), the clearing of that generation's rows
-// (workflow.Engine.ClearTreeGeneration), and the next epoch its lifecycle opens after a cleanup
-// confirmed. Each of those passes runs under modes the operator has since changed and a source
-// that fails the test when it is read, so a second draw would be loud.
 func TestADrawnTreeKeepsItsMemoryGroupThroughEveryLaterPass(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -240,11 +227,6 @@ func TestADrawnTreeKeepsItsMemoryGroupThroughEveryLaterPass(t *testing.T) {
 	}
 }
 
-// A child handed over as a tree of its own keeps the arms it has been running under: the carry
-// copies every answer of its old tree verbatim, the time of that tree's draw included, and the
-// draw its own promotion would make writes nothing. The hand-over here runs an hour later under a
-// project the operator has moved to `off`, so a child that drew for itself would carry no arm at
-// all, drawn as `off`, at the later hour — three differences from what it must carry.
 func TestAHandedOverChildCarriesItsOldTreesMemoryGroupVerbatim(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -280,11 +262,6 @@ func TestAHandedOverChildCarriesItsOldTreesMemoryGroupVerbatim(t *testing.T) {
 	}
 }
 
-// A child handed over from a tree nothing ever drew for is never drawn either: a root that leaves
-// another tree takes that tree's answers at the hand-over, and the answer of a tree opened before
-// an experiment was declared is no arm at all. The carry has nothing to copy and settles the child
-// at no arm for the other experiments, so promotion cannot draw over the absence of an arm.
-// An issue that never enrolled in the hash experiment must not gain a row at hand-over.
 func TestAChildHandedOverFromAnUndrawnTreeIsNeverDrawn(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -337,15 +314,6 @@ func TestAChildHandedOverFromAnUndrawnTreeIsNeverDrawn(t *testing.T) {
 	}
 }
 
-// A root that left a tree nothing ever opened is drawn at its own first open, like any other new
-// tree: the answers it takes with it are its old tree's, and a tree with no tree_lifecycles row
-// was never opened, so its work never ran under an arm at all. Here the old root waits for a slot
-// this admission never gives it, a child is recorded under it, and the person takes the root out
-// of todo, which brings the child back as a root of its own (record.Issue.HandedOverFrom, whose
-// tree the carry finds no lifecycle row for, so it settles nothing). The project is at `random`
-// with the source pinned to the first arm, so the pass that re-admits that child opens its own
-// tree — the one moment a lifecycle row is created — and draws it `memory` and `deep`, recorded as
-// `random` at the hour of that pass.
 func TestAChildHandedOverFromATreeNeverOpenedIsDrawnAtItsOwnFirstOpen(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -384,14 +352,6 @@ func TestAChildHandedOverFromATreeNeverOpenedIsDrawnAtItsOwnFirstOpen(t *testing
 	}
 }
 
-// The hand-over decides a handed-over child's answers, so the order the two roots are promoted in
-// changes nothing. The tree this child leaves is one nothing ever opened at the moment of the
-// hand-over, which settles the child at no answer, so its own first open draws it like any other
-// new tree. The old root is handed back to Legion too, and one pass with slots for both takes
-// them in rank order, in one transaction: this test runs that pass both ways round — the slots
-// they take say which went first — and reads the same answers off the child in each. A draw that
-// read the old tree's lifecycle rows at the child's own first open would refuse the child its
-// draw in the run where the old root goes first, and draw it in the other.
 func TestAHandedOverChildsMemoryDoesNotTurnOnWhichRootIsPromotedFirst(t *testing.T) {
 	t.Parallel()
 	const root, child = "LEGION-1", "LEGION-2"

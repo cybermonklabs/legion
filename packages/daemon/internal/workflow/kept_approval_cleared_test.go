@@ -12,31 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A kept approval is a person's recorded decision, and the one predicate decides whether it is still
-// that person's word (dispatch://INFRA-3136/spec R2). A later changes request clears the gate's
-// approval (classify.ApplyDesignGateEvent), so the person's word is now that request: the start task
-// and the catch-up, which both render through KeptDecisionsTask, must not tell the architect the
-// document is approved at the kept version. Asked of a gate that holds that approval, the sentence
-// stands; asked of a gate a later approval moved on, or one a changes request cleared, it goes. Each
-// of those gates is in version mode, where the told standing is record.GateOpen, and is told closed
-// (record.ToldStanding), so the predicate, and not the standing, decides.
-//
-// In hash mode a registration records the approval Dispatch shows, also below the latest
-// (intake.ReadApproval), so the gate can hold the kept approval of version 7 while the document is
-// at version 8. Each hash-mode gate below carries the told standing the write rule records for it
-// (record.ToldOpenAfter) from the standing told before the move that left it so, and the kept
-// approval is named only while that told standing is closed. A gate told open on the approval
-// Dispatch reports current for version 8 names nothing. Version 9 then owes its digest, which
-// leaves the step told open while the gate reads closed (record.GateOpen), so that fill window
-// names nothing either. The digest of 9, reporting the approval not current, tells the step
-// closed, and the kept approval is named at version 9. A gate told closed, where Dispatch reports
-// the approval not current for version 8, names it at version 8. A step a basis opened at version
-// 8, which holds the person's approval of 7 apart, is told open and names nothing, and version 9,
-// which owes its digest, ends no basis and leaves that told standing, so it names nothing either.
-// The digest of 9 ends the basis (classify.ApplyGateFact): where it reports the approval of 7 not
-// current the step is told closed and the kept approval is named at version 9, and where it
-// reports it current the step is told open and nothing is named. A named approval names the latest
-// version the gate records where that is above the pair's, and keeps the pair as it was kept.
 func TestAKeptApprovalALaterChangesRequestClearedIsNotNamed(t *testing.T) {
 	t.Parallel()
 	const sentence = "A person approved version 2 of the primary document"
@@ -139,15 +114,6 @@ func TestAKeptApprovalALaterChangesRequestClearedIsNotNamed(t *testing.T) {
 	}
 }
 
-// A kept approval that stood on an open gate is final: nothing is owed for an approval on which the
-// step stood open, so the compose that finds it so (ParkedDecisionTask, through ForgetSuperseded)
-// forgets its row as it names nothing. Through a real store: the pair (7, 8) is kept, and the
-// step's gate in hash mode stands open on the person's approval of 7, which Dispatch reports
-// current for version 8, and is told open. The compose names nothing and leaves no
-// readmitted_approvals row. The digest of version 9 then reports that approval not current, so the
-// gate reads closed, is told closed and still holds the approval of 7: there the row, kept, would
-// be named (KeptDecisionsTask), asking the architect to request approval of version 9. The next
-// compose names nothing, since the row is gone.
 func TestAKeptApprovalThatStoodOnAnOpenGateIsForgotten(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

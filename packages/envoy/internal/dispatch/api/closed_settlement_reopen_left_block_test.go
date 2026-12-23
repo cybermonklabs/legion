@@ -18,17 +18,6 @@ import (
 const leavingDecisionSpec = "Context\n\n" +
 	":::ask{#leaving-decision urgency=\"med\" multiple=\"false\"}\nWill it stay?\n\n- Yes: Now.\n- No: Later.\n:::\n"
 
-// An ask the close withdrew, whose block leaves its document while the issue is closed, ends once
-// the issue reopens as it ended before a closed issue's document settled (R2): retracted by the
-// settlement after the reopen, as settlement retracts an open ask whose block left, and in no
-// open-ask list. alice's browser, connected before the close, deletes the decision's block once
-// the close has withdrawn the ask and swept the document, and the resumption arms the document's
-// settlement, which the test runs by moving the service's clock past it (awaitSettledOn), on the
-// closed issue: the version lacks the block, and the ask stays withdrawn, since a closed issue's
-// settlement retracts nothing. That settlement deletes the document's pending row, and the
-// reopen's ask-state write finds no block of the restored ask to write, so the reopen marks the
-// document owed itself, as the block document of an open ask (docs.MarkReopenOwedAskDocuments).
-// The settlement the resumption after the reopen arms settles it on the open issue.
 func TestAWithdrawnAskWhoseBlockLeftWhileClosedIsRestoredAtTheReopen(t *testing.T) {
 	t.Parallel()
 	handler, database, documentService, settles := newClosedSettlementHandler(t)
@@ -104,20 +93,6 @@ func TestAWithdrawnAskWhoseBlockLeftWhileClosedIsRestoredAtTheReopen(t *testing.
 const rewordedDecisionSpec = "Context\n\n" +
 	":::ask{#rewording-decision urgency=\"med\" multiple=\"false\"}\nShip it on Friday?\n\n- Yes: Now.\n- No: Later.\n:::\n"
 
-// An ask the close withdrew, whose block a person rewords inside the close margin, takes the
-// person's question once the issue reopens, as it did before a closed issue's document settled
-// (R2): a withdrawal is no decision, since the reopen undoes it, so the closed issue's settlement
-// leaves the block as the person wrote it rather than writing the row's question back into it as
-// it does for a decided ask. alice's browser, connected before the close, rewords the decision's
-// question once the close has withdrawn the ask and swept the document, and the resumption arms
-// the document's settlement, which runs on the closed issue: the version holds the person's
-// question, and the ask stays withdrawn with the question it was asked. The reopen restores the
-// ask and leaves the document owed (docs.MarkReopenOwedAskDocuments), and the settlement the
-// resumption after the reopen arms settles it on the open issue, which takes the block's question
-// into the open ask, as settlement takes the rewording of any open ask's block. The newest version
-// holds the person's question and, as every version written on a fleet of one build, none of the
-// ask's state, which the text an agent reads shows open. The test runs each settlement by moving
-// the service's clock past it (awaitSettledOn).
 func TestAWithdrawnAsksBlockRewordedInsideTheCloseMarginRewordsItsAskAtTheReopen(t *testing.T) {
 	t.Parallel()
 	f := rewordWithdrawnDecisionWhileClosed(t)
@@ -140,17 +115,6 @@ func TestAWithdrawnAsksBlockRewordedInsideTheCloseMarginRewordsItsAskAtTheReopen
 	requireLiveText(t, f.handler, f.spec, `#rewording-decision state="open"`, rewordedQuestion)
 }
 
-// The rewording a person gives a withdrawn ask's block inside the close margin reaches the ask
-// after the reopen in that person's name, as it did before a closed issue's document settled,
-// when the document's pending row kept its latest editor through the closed period: the closed
-// issue's settlement that saves the rewording keeps the editor it credited
-// (doc_closed_edit_sources), and the reopen's ask-state write, which credits no one, writes the
-// pending row again naming that editor (settlementPendingStatement). The closed period is
-// TestAWithdrawnAsksBlockRewordedInsideTheCloseMarginRewordsItsAskAtTheReopen's: alice's browser
-// rewords the decision once the close has withdrawn it, and the resumption saves the rewording on
-// the closed issue. bob reopens the issue through PATCH, so an edit credited to the reopener would
-// read bob, and the settlement the resumption arms settles the document on the open issue: its
-// one ask.edited of the decision is alice's, edited_by alice, and it notifies.
 func TestAMarginRewordReachesTheAskInTheEditorsNameAfterTheReopen(t *testing.T) {
 	t.Parallel()
 	f := rewordWithdrawnDecisionWhileClosed(t)

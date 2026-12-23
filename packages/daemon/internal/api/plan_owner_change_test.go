@@ -17,20 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// The plan in force of LEGION-209 is version 1 of childDoc, its task a with the one step
-// implementer, which the sub-architect gave while LEGION-211 stood in the tree LEGION-208, and a
-// release before the check of attestation took. The root's architect gives a version that leaves a
-// as it was: version 2, or version 1 again. In the race rows, a hook that runs after the route's
-// reads and before the fact's transaction (intake.TestHooks.BeforeTransaction) moves LEGION-211 to
-// a tree of its own, so the version in force is only an earlier owner's when the fact applies: the
-// workflow judges the give as the run's first plan and refuses it PLAN_REFUSED with the reason of
-// a task no step attests, with nothing written (every table's rows, read whole right after the move
-// and after the answer). The controls: with no owner change version 2 is taken; with the owner
-// changed before the route's read, version 2 is refused with the same reason. The line each give
-// logs is read by the daemon's TestAStoredPlanNoStepAttestsIsWarnedOfAfterARestart and the
-// workflow's tests, since this harness's workflow logs nowhere.
+//nolint:paralleltest // Sets the process's intake hooks (intake.UseTestHooks), which every test's facts run.
 func TestAGiveWhoseOwnerChangesBeforeTheFactIsJudgedAsAFirstPlan(t *testing.T) {
-	t.Parallel()
 	reason := PlanReason{Task: "a", Reason: "task a has no step that attests its work: add a tester or reviewer step after its last step of the type implementation, " +
 		"implementer at step 1, or a task that needs a with a tester or reviewer step and no step of the type implementation."}
 	for _, tc := range []struct {

@@ -327,9 +327,7 @@
 # check-ci-images.test.sh sets the seam to small scripts of its own, one printing the label its
 # rule 10 cases drive the comparison with and one answering a row's tries from a list, in every
 # case but its proxy case, which leaves the seam unset and reads through urllib behind a proxy
-# on 127.0.0.1 that answers for ghcr.io itself and forwards nothing; mirror-ci-images.test.sh
-# drives rule 9 with the seam over the repository's own rows. So no case of either test reaches
-# the network.
+# on 127.0.0.1 that answers for ghcr.io itself and forwards nothing. No case reaches the network.
 #
 # Run from anywhere: .github/scripts/check-ci-images.sh tree
 #                    .github/scripts/check-ci-images.sh package

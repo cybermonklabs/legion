@@ -144,19 +144,7 @@ func bootNameRows() []bootNameRow {
 
 const credentialShapedPaneVariable = "runtime.tmux.pane_env entry 1 names a credential-shaped variable: a secret reaches a pane as a file (provider_keys), never as a value on tmux's command line\n"
 
-// `legion config check` refuses every name the boot refuses, under either runtime, in the boot's
-// own words: the one rule the tmux runtime and the daemon's boot share (CheckOperatorNames), each
-// class of it a row, and the one name the Kubernetes boot refuses in an operator's pod. A check
-// that passed a name boot refuses would send an operator to a daemon that will not start, which
-// is what the check exists to prevent, and one that refused in other words would not match the
-// troubleshooting page an operator greps. Two rows are of another read boot and the check share:
-// the tmux the daemon runs, which boot resolves from LEGION_TMUX_PATH where the daemon's own
-// environment names one (daemon's resolveTmux), relative and non-executable each a row. The last
-// row is the other half of the name rule: a credential-shaped name in the daemon's own
-// environment reaches no pane (PaneEnvironment drops it), so a provider key of that name is no
-// collision and is not refused.
 func TestConfigCheckRefusesWhatTheBootRefuses(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legionState, and each
 	legionState(t)
 	for _, tc := range bootNameRows() {
 		t.Run(tc.name, func(t *testing.T) {
