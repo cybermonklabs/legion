@@ -160,18 +160,33 @@ function leastMove(top: number, bottom: number, box: VisibleBox): number {
   return 0;
 }
 
+/** Where the selected decision's question stands in its block: a live block draws it as the first
+ *  block of its content, and a retired document's context hides that content and draws the pane's
+ *  question in the block's header slot. A card that draws its own wording hides the content too
+ *  (`data-ask-original`) and holds the question itself, so nothing here matches it. */
+function decisionQuestion(item: string): string {
+  const block = `[data-inbox-decision="${CSS.escape(item)}"]`;
+  return (
+    `${block}:not([data-ask-original]) > [data-proof-block-content]:not([hidden]) > :first-child, ` +
+    `${block} > [data-dispatch-ask-header] [data-ask-question]`
+  );
+}
+
 /**
  * Brings what the column was opened for - a comment's own mark, or a decision's card - into the
- * column's visible box by the least move (`leastMove`). Only the column is moved, so the focus
- * stays where it was, and it is moved through `moveTheBox`, so the document's landing correction,
- * which watches this same column, reads the move as the page's own rather than as the reader
- * taking the column over (`features/doc/readers-place.ts`).
+ * column's visible box by the least move (`leastMove`). A decision's card taller than the box
+ * would come in with its top at the box's top and its question, which its block draws above it,
+ * just out of view, so it comes in with that question (`question`) at the box's top instead. Only
+ * the column is moved, so the focus stays where it was, and it is moved through `moveTheBox`, so
+ * the document's landing correction, which watches this same column, reads the move as the page's
+ * own rather than as the reader taking the column over (`features/doc/readers-place.ts`).
  */
 function bringIntoView(
   content: HTMLElement,
   selector: string,
   column: HTMLElement,
-  hiddenOnly: boolean
+  hiddenOnly: boolean,
+  question: string | null
 ): void {
   const at = boxOf(content, selector);
   if (at === undefined) {
@@ -181,7 +196,13 @@ function bringIntoView(
   // A decision's card the section's placement already shows, whole or cut by the foot, stays
   // where that placement leaves it: only a card wholly out of view is brought in.
   if (hiddenOnly && at.top < box.bottom && at.bottom > box.top) return;
-  moveTheBox(column, leastMove(at.top, at.bottom, box));
+  const asked =
+    question === null || at.bottom - at.top <= box.height ? undefined : boxOf(content, question);
+  // Rounded down, as `leastMove` rounds, so no fraction of the question stays above the box.
+  moveTheBox(
+    column,
+    asked === undefined ? leastMove(at.top, at.bottom, box) : Math.floor(asked.top - box.top)
+  );
 }
 
 /** Whether the column has settled on this document: it follows the selection only once the
@@ -350,6 +371,7 @@ function useDocumentAtBlock({
   early,
   inView,
   inViewHiddenOnly,
+  inViewQuestion,
   roomFree,
   issueKey,
   item,
@@ -363,6 +385,9 @@ function useDocumentAtBlock({
   /** Whether `inView` is brought in only where the section leaves it wholly out of view, as a
    *  decision's card is; a comment's mark is brought in whole. */
   inViewHiddenOnly: boolean;
+  /** A decision's question, which its block draws above its card: a card taller than the
+   *  column's visible box comes in with this at the box's top rather than its own top. */
+  inViewQuestion: string | null;
   /** The document is drawn with no room (a retired one's current text, `RetiredContext`): its
    *  placement follows that drawing at once, with no settle and no read of the live text. */
   roomFree: boolean;
@@ -538,7 +563,7 @@ function useDocumentAtBlock({
           // so the reader sees the range the comment is about, or the question to answer. It is
           // placed after the section on every pass, never instead of it.
           if (inView !== null) {
-            bringIntoView(drawn, inView, column, inViewHiddenOnly);
+            bringIntoView(drawn, inView, column, inViewHiddenOnly, inViewQuestion);
           }
         }
       }
@@ -574,7 +599,7 @@ function useDocumentAtBlock({
       resizing.disconnect();
       if (frame !== undefined) cancelAnimationFrame(frame);
     };
-  }, [artifactId, blockId, inView, inViewHiddenOnly, item, mark, showsDocument]);
+  }, [artifactId, blockId, inView, inViewHiddenOnly, inViewQuestion, item, mark, showsDocument]);
 
   // The editor hands its handle over in the batch that stamps the drawn document
   // (`DOCUMENT_DRAWN_ATTRIBUTE`), while the watch above reads that stamp only at the next frame:
@@ -1029,6 +1054,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
           ? null
           : `[data-ask-card="${CSS.escape(item)}"], [data-ask-record="${CSS.escape(item)}"]`,
     inViewHiddenOnly: thread === undefined,
+    inViewQuestion: decision === undefined ? null : decisionQuestion(item),
     issueKey,
     item,
     roomFree,
