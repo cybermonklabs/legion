@@ -22,4 +22,7 @@ Use `scripts/e2e/engine-cases.sh engine-events --source <checkout>` with Go and 
 
 Run `scripts/e2e/engine-cases.sh v-engine-wait-order` with `LEGION_TEST_PG_DSN` to check that matching engine events wake registered waits before their deadlines and unrelated events do not.
 Use `--person-answer` to have a scratch Dispatch commit a person's answer between declaring and checking the architect's wait.
-Use `--test-first` to check readiness before declaring that wait; the control must print `FAIL` after the answer is delivered.
+Use `--test-first` to commit the answer after checking readiness but before declaring the wait. The control must print `FAIL`.
+
+Run `scripts/e2e/engine-cases.sh v-engine-session-machine` with the same test database to check that a launch without a receipt sends no work.
+Run `scripts/e2e/engine-cases.sh v-engine-durable-action` to check that boot adopts a process of an unreceipted attempt, a lost reply retries with the same receipt ID, and each receipted attempt gets one first turn.

@@ -22,12 +22,12 @@ type SessionAttempt struct {
 	Revision, RunEpoch, ModeEpoch                                                       int64
 	LaunchGeneration                                                                    uint64
 	IntentAt                                                                            time.Time
-	ReceiptAt, EndedAt, CancelDueAt                                                     *time.Time
+	ReceiptAt, EndedAt, CancelDueAt, CompletedAt                                        *time.Time
 }
 
 const sessionAttemptColumns = `attempt_id::text, issue_key, revision, run_epoch, mode_epoch,
 	role, agent_key, coalesce(request_id::text, ''), runtime_handle, claim_token, launch_generation,
-	session_id, state, cause, intent_at, receipt_at, ended_at, cancel_due_at`
+	session_id, state, cause, intent_at, receipt_at, ended_at, cancel_due_at, completed_at`
 
 const liveSessionAttempt = `state in ('wanted', 'starting', 'running', 'waiting')`
 
@@ -35,7 +35,7 @@ func readSessionAttempt(row pgx.Row) (SessionAttempt, bool, error) {
 	var a SessionAttempt
 	err := row.Scan(&a.ID, &a.Issue, &a.Revision, &a.RunEpoch, &a.ModeEpoch, &a.Role, &a.AgentKey,
 		&a.RequestID, &a.RuntimeHandle, &a.Claim, &a.LaunchGeneration, &a.SessionID, &a.State,
-		&a.Cause, &a.IntentAt, &a.ReceiptAt, &a.EndedAt, &a.CancelDueAt)
+		&a.Cause, &a.IntentAt, &a.ReceiptAt, &a.EndedAt, &a.CancelDueAt, &a.CompletedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SessionAttempt{}, false, nil
 	}
@@ -103,6 +103,7 @@ func ReadyEngineFirstTurns(ctx context.Context, tx pgx.Tx, project string) ([]En
 		  and i.run_epoch = a.run_epoch and i.mode_epoch = a.mode_epoch
 		where a.state = 'running' and a.request_id is not null and a.first_turn_sent_at is null
 		  and a.cancel_due_at is null
+		  and a.completed_at is null
 		  and a.receipt_at is not null and a.session_id <> ''
 		  and i.status not in ('backlog', 'icebox', 'done')
 		order by a.receipt_at, a.attempt_id`, project)

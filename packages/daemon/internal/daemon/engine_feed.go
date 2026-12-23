@@ -55,6 +55,10 @@ func (w *workflowRuntime) runEngineFeed(ctx context.Context) error {
 			case *engineevent.WorkObligationOpenedEngine, *engineevent.AskAnsweredEngine,
 				*engineevent.IssueStatusChangedEngine, *engineevent.WorkSessionCancelledEngine, *engineevent.WorkSessionCancelDeliveredEngine:
 				w.signalEngineWait()
+			case *engineevent.WorkReportRecordedEngine:
+				if !fact.Payload.Late && fact.Payload.SessionAttempt != nil {
+					w.signalEngineWait()
+				}
 			case *engineevent.WorkSessionRequestedEngine:
 				err = w.applyA2SessionRequest(work, fact)
 			}
@@ -108,7 +112,8 @@ func applyEngineFeedEvent(ctx context.Context, pool store.TxPool, project string
 		*engineevent.IssueModeChangedEngine, *engineevent.IssueParentChangedEngine,
 		*engineevent.WorkObligationOpenedEngine, *engineevent.WorkObligationDecidedEngine,
 		*engineevent.WorkObligationCancelledEngine, *engineevent.AskAnsweredEngine,
-		*engineevent.WorkSessionCancelledEngine, *engineevent.WorkSessionCancelDeliveredEngine:
+		*engineevent.WorkSessionCancelledEngine, *engineevent.WorkSessionCancelDeliveredEngine,
+		*engineevent.WorkReportRecordedEngine:
 	default:
 		return event, nil
 	}
@@ -138,6 +143,16 @@ func projectEngineEvent(ctx context.Context, tx pgx.Tx, event intake.EngineEvent
 		return scheduleEngineCancellation(ctx, tx, event, fact.Payload.RequestID, fact.CommittedAt, engineCancelGrace)
 	case *engineevent.WorkSessionCancelDeliveredEngine:
 		return scheduleEngineCancellation(ctx, tx, event, fact.Payload.RequestID, fact.CommittedAt, 0)
+	case *engineevent.WorkReportRecordedEngine:
+		if event.Mode != "a2" || fact.Payload.Late || fact.Payload.SessionAttempt == nil {
+			return nil
+		}
+		at, err := time.Parse(time.RFC3339Nano, fact.CommittedAt)
+		if err != nil {
+			return fmt.Errorf("decode report committed_at: %w", err)
+		}
+		return record.MarkEngineReportCompleted(ctx, tx, event.IssueKey, fact.Payload.RequestID,
+			*fact.Payload.SessionAttempt, event.RunEpoch, event.ModeEpoch, at)
 	case *engineevent.IssueLabelsChangedEngine:
 		issue.Legion = fact.Payload.Legion
 		_, err := record.ApplyEngineIssueLabels(ctx, tx, issue)

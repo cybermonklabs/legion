@@ -48,13 +48,14 @@ func (w *workflowRuntime) runEngineWaits(ctx context.Context) {
 
 func (w *workflowRuntime) engineWaitPass(ctx context.Context) (*time.Time, error) {
 	cancelAt, cancelErr := w.settleEngineCancellations(ctx)
+	completionErr := w.settleEngineCompletions(ctx)
 	startErr := w.settleEngineStarts(ctx)
 	firstTurns := w.deliverEngineFirstTurns(ctx)
 	deadline, err := w.settleEngineWaits(ctx)
 	if cancelAt != nil && (deadline == nil || cancelAt.Before(*deadline)) {
 		deadline = cancelAt
 	}
-	return deadline, errors.Join(cancelErr, startErr, firstTurns, err)
+	return deadline, errors.Join(cancelErr, completionErr, startErr, firstTurns, err)
 }
 
 func (w *workflowRuntime) settleEngineWaits(ctx context.Context) (*time.Time, error) {
@@ -112,7 +113,8 @@ func (w *workflowRuntime) deliverEngineWake(ctx context.Context, wait record.Eng
 	}); err != nil {
 		return err
 	}
-	if !found || attempt.State != record.SessionWanted || attempt.SessionID != wait.SessionID || attempt.CancelDueAt != nil {
+	if !found || attempt.State != record.SessionWanted || attempt.SessionID != wait.SessionID ||
+		attempt.CancelDueAt != nil || attempt.CompletedAt != nil {
 		return nil
 	}
 	if err := w.sendEngineTurn(ctx, wait.SessionID, "engine-wait:"+wait.AttemptID+":"+wait.ID,

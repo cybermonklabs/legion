@@ -82,17 +82,21 @@ func testEnginePersonAnswerWait(t *testing.T, testFirst bool) {
 			t.Fatal(err)
 		}
 	}
+	declare := func() {
+		t.Helper()
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			if _, accepted, err := record.DeclareEngineWait(ctx, tx, attempt.Claim, wait); err != nil || !accepted {
+				t.Fatalf("declare the architect's wait: accepted %t, error %v", accepted, err)
+			}
+			return record.MarkEngineWaitFact(ctx, tx, record.EngineWaitKey{AttemptID: attempt.ID, WaitID: wait.ID}, at)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if testFirst {
 		check()
-	}
-	err = store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, accepted, err := record.DeclareEngineWait(ctx, tx, attempt.Claim, wait); err != nil || !accepted {
-			t.Fatalf("declare the architect's wait: accepted %t, error %v", accepted, err)
-		}
-		return record.MarkEngineWaitFact(ctx, tx, record.EngineWaitKey{AttemptID: attempt.ID, WaitID: wait.ID}, at)
-	})
-	if err != nil {
-		t.Fatal(err)
+	} else {
+		declare()
 	}
 	code, body = dispatchAnswerWith(t, d.base, http.MethodPut, "/api/v2/asks/"+ask.ID+"/state",
 		map[string]any{"state": "answered", "selected": []string{"Yes"}, "expected_edited_at": nil}, person)
@@ -112,11 +116,13 @@ func testEnginePersonAnswerWait(t *testing.T, testFirst bool) {
 	if _, err := applyEngineFeedEvent(ctx, pool, project, delivered.Data); err != nil {
 		t.Fatal(err)
 	}
-	if !testFirst {
+	if testFirst {
+		declare()
+	} else {
 		check()
 	}
 	if want := (record.EngineWaitKey{AttemptID: attempt.ID, WaitID: wait.ID}); len(ready) != 1 || ready[0] != want {
-		t.Fatalf("a person's answer was committed after registration but did not wake the architect: got %v, want %v", ready, want)
+		t.Fatalf("a person's answer did not wake the architect: got %v, want %v", ready, want)
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if woken, err := record.ResolveEngineWait(ctx, tx, attempt.ID, wait.ID, at); err != nil || !woken {

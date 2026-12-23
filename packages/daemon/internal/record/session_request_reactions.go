@@ -16,6 +16,7 @@ const currentA2Request = `a.request_id is not null and exists (
 func ReadyEngineStarts(ctx context.Context, tx pgx.Tx, project string) ([]SessionAttempt, error) {
 	rows, err := tx.Query(ctx, `select `+sessionAttemptColumns+` from session_attempts a
 		where `+currentA2Request+` and a.state = 'wanted' and a.receipt_at is null and a.cancel_due_at is null
+		and a.completed_at is null
 		and (a.agent_key = '' or not exists (
 			select 1 from session_attempts earlier where earlier.issue_key = a.issue_key
 			and earlier.agent_key = a.agent_key and earlier.request_id is not null
@@ -27,10 +28,12 @@ func ReadyEngineStarts(ctx context.Context, tx pgx.Tx, project string) ([]Sessio
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (SessionAttempt, error) {
-		a, _, err := readSessionAttempt(row)
-		return a, err
-	})
+	return pgx.CollectRows(rows, collectSessionAttempt)
+}
+
+func collectSessionAttempt(row pgx.CollectableRow) (SessionAttempt, error) {
+	a, _, err := readSessionAttempt(row)
+	return a, err
 }
 
 func PriorKeyedSession(ctx context.Context, tx pgx.Tx, a SessionAttempt) (SessionAttempt, bool, error) {
@@ -53,6 +56,24 @@ func ReplaceLostEngineSession(ctx context.Context, tx pgx.Tx, id string, generat
 		id, generation, session, SessionKeyLost))
 }
 
+func MarkEngineReportCompleted(ctx context.Context, tx pgx.Tx, issue, requestID, attemptID string, runEpoch, modeEpoch int64, at time.Time) error {
+	_, err := tx.Exec(ctx, `update session_attempts set completed_at = $6
+		where issue_key = $1 and request_id = $2 and attempt_id = $3 and run_epoch = $4 and mode_epoch = $5
+		and completed_at is null and `+liveSessionAttempt, issue, requestID, attemptID, runEpoch, modeEpoch, at)
+	return err
+}
+
+func PendingEngineCompletions(ctx context.Context, tx pgx.Tx, project string) ([]SessionAttempt, error) {
+	rows, err := tx.Query(ctx, `select `+sessionAttemptColumns+` from session_attempts a
+		where `+currentA2Request+` and `+liveSessionAttempt+`
+		and a.completed_at is not null and a.receipt_at is not null and a.cancel_due_at is null
+		order by a.completed_at, a.attempt_id`, project)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, collectSessionAttempt)
+}
+
 func ScheduleEngineCancellation(ctx context.Context, tx pgx.Tx, issue, requestID string, runEpoch, modeEpoch int64, due time.Time) error {
 	_, err := tx.Exec(ctx, `update session_attempts set cancel_due_at = least(cancel_due_at, $5)
 		where issue_key = $1 and request_id = $2 and run_epoch = $3 and mode_epoch = $4
@@ -67,10 +88,7 @@ func PendingEngineCancellations(ctx context.Context, tx pgx.Tx, project string, 
 	if err != nil {
 		return nil, nil, err
 	}
-	attempts, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (SessionAttempt, error) {
-		a, _, err := readSessionAttempt(row)
-		return a, err
-	})
+	attempts, err := pgx.CollectRows(rows, collectSessionAttempt)
 	if err != nil {
 		return nil, nil, err
 	}

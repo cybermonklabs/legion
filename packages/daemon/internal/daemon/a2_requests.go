@@ -133,6 +133,53 @@ func (w *workflowRuntime) startEngineRequest(ctx context.Context, project string
 	}
 }
 
+func (w *workflowRuntime) settleEngineCompletions(ctx context.Context) error {
+	// Arm the turn-end signal before reading completions so an end concurrent with
+	// this pass is not lost between the read and the supervisor's busy check.
+	w.engineReportWork.Store(true)
+	var pending []record.SessionAttempt
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		pending, err = record.PendingEngineCompletions(ctx, tx, w.dispatchProject)
+		return err
+	}); err != nil {
+		return err
+	}
+	if len(pending) == 0 {
+		w.engineReportWork.Store(false)
+		return nil
+	}
+	var result error
+	for _, attempt := range pending {
+		result = errors.Join(result, w.completeEngineRequest(ctx, attempt))
+	}
+	return result
+}
+
+func (w *workflowRuntime) completeEngineRequest(ctx context.Context, a record.SessionAttempt) error {
+	token := claim.Token(a.Claim)
+	machine, release, found, err := w.outbox.supervisor.MachineOf(ctx, token)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("cannot complete attempt %s without its supervised claim", a.ID)
+	}
+	defer release()
+	if err := machine.Handle(ctx, supervise.EngineWorkDone{
+		Claim: token, Generation: a.LaunchGeneration, Session: a.SessionID,
+	}); err != nil {
+		return err
+	}
+	if machine.View().State != supervise.StateRetired {
+		return nil
+	}
+	// The supervisor normally writes the fact. Boot can also find a retired claim
+	// whose previous daemon stopped it before the fact committed.
+	return w.recordEngineEnd(ctx, supervise.Claim{Token: token, Issue: a.Issue, Role: claim.Role(a.Role),
+		Generation: a.LaunchGeneration, Session: a.SessionID}, record.SessionEnded, "voluntary")
+}
+
 func scheduleEngineCancellation(ctx context.Context, tx pgx.Tx, event intake.EngineEvent, requestID, committedAt string, grace time.Duration) error {
 	if event.Mode != "a2" {
 		return nil

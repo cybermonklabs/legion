@@ -1601,6 +1601,7 @@ type Deps struct {
 	PrepareEngineLaunch func(context.Context, Claim) (runtime.SessionStart, error)
 	RecordEngineReceipt func(context.Context, Claim) error
 	RecordEngineEnd     func(context.Context, Claim, string, string) error
+	EngineTurnSettled   func()
 	EngineOwnsIssue     func(context.Context, string) (bool, error)
 	// ControllerSessionMaxAge is `controller_session_max_age_hours`: the age, read from its id (a
 	// UUIDv7), past which the project controller's recorded session is forgotten by a relaunch the
@@ -7418,6 +7419,14 @@ func (m *Machine) suspendProcess(ctx context.Context, cause string) error {
 // decision, so the start the gate grants next names a retirement as what ended its wait
 // (endPodPark, podRetirement).
 func (m *Machine) retire(ctx context.Context, cause string, released bool) error {
+	engineCause := "cancelled"
+	if !released {
+		engineCause = "voluntary"
+	}
+	return m.retireWithEngineCause(ctx, cause, released, engineCause)
+}
+
+func (m *Machine) retireWithEngineCause(ctx context.Context, cause string, released bool, engineCause string) error {
 	loc := cloneLocator(m.claim.Locator)
 	after := m.letGo(ctx, cause)
 	if !released {
@@ -7442,10 +7451,6 @@ func (m *Machine) retire(ctx context.Context, cause string, released bool) error
 		return err
 	}
 	if m.deps.RecordEngineEnd != nil {
-		engineCause := "cancelled"
-		if !released {
-			engineCause = "voluntary"
-		}
 		if err := m.deps.RecordEngineEnd(ctx, m.current(), "ended", engineCause); err != nil {
 			return err
 		}
@@ -8943,6 +8948,8 @@ func claimOf(ev Event) claim.Token {
 	case RequestDeliver:
 		return ev.Claim
 	case RequestExit:
+		return ev.Claim
+	case EngineWorkDone:
 		return ev.Claim
 	case RequestTurnOutcome:
 		return ev.Claim

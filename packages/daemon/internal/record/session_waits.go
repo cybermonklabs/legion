@@ -109,7 +109,7 @@ func RegisterEngineWait(ctx context.Context, tx pgx.Tx, w EngineWait) (EngineWai
 func ResolveEngineWait(ctx context.Context, tx pgx.Tx, attemptID, waitID string, at time.Time) (bool, error) {
 	var state string
 	if err := tx.QueryRow(ctx, `select state from session_attempts where attempt_id = $1
-		and cancel_due_at is null for update`, attemptID).Scan(&state); err != nil {
+		and cancel_due_at is null and completed_at is null for update`, attemptID).Scan(&state); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, nil
 		}
@@ -141,7 +141,7 @@ func PendingEngineWaitFact(ctx context.Context, tx pgx.Tx) (EngineWaitKey, bool,
 		join engine_issues i on i.issue_key = w.issue_key and i.run_epoch = w.run_epoch
 		  and i.mode_epoch = w.mode_epoch and i.mode = 'a2'
 		  and i.status not in ('backlog', 'icebox', 'done', 'triage') and s.cancel_due_at is null
-		where w.state = 'open' and w.fact_recorded_at is null
+		where w.state = 'open' and w.fact_recorded_at is null and s.completed_at is null
 		order by w.declared_at, w.attempt_id limit 1`).Scan(&key.AttemptID, &key.WaitID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return EngineWaitKey{}, false, nil
@@ -162,7 +162,7 @@ func ReadyEngineWaits(ctx context.Context, tx pgx.Tx, at time.Time) ([]EngineWai
 		join session_attempts s on s.attempt_id = w.attempt_id and s.state = 'waiting'
 		join engine_issues i on i.issue_key = w.issue_key and i.run_epoch = w.run_epoch
 		  and i.mode_epoch = w.mode_epoch and i.mode = 'a2' and i.status not in ('backlog', 'icebox', 'done', 'triage')
-		where w.state = 'open' and s.cancel_due_at is null
+		where w.state = 'open' and s.cancel_due_at is null and s.completed_at is null
 		and w.fact_recorded_at is not null
 		and (w.deadline <= $1 or `+engineWaitMatches+`)
 		order by w.deadline, w.attempt_id`, at)
@@ -179,7 +179,7 @@ func NextEngineWaitDeadline(ctx context.Context, tx pgx.Tx) (*time.Time, error) 
 		join engine_issues i on i.issue_key = w.issue_key and i.run_epoch = w.run_epoch
 		  and i.mode_epoch = w.mode_epoch and i.mode = 'a2'
 		  and i.status not in ('backlog', 'icebox', 'done', 'triage') and s.cancel_due_at is null
-		where w.state = 'open' and w.fact_recorded_at is not null`).Scan(&deadline)
+		where w.state = 'open' and w.fact_recorded_at is not null and s.completed_at is null`).Scan(&deadline)
 	return deadline, err
 }
 
@@ -189,6 +189,7 @@ func PendingEngineWake(ctx context.Context, tx pgx.Tx) (EngineWait, bool, error)
 		select 1 from session_attempts s join engine_issues i on i.issue_key = s.issue_key
 		where s.attempt_id = w.attempt_id and s.state = 'wanted' and i.run_epoch = w.run_epoch
 		  and i.status not in ('backlog', 'icebox', 'done', 'triage') and s.cancel_due_at is null
+		  and s.completed_at is null
 		  and i.mode_epoch = w.mode_epoch and i.mode = 'a2' and s.session_id = w.session_id)
 		order by w.declared_at, w.attempt_id limit 1`))
 }
@@ -196,7 +197,7 @@ func PendingEngineWake(ctx context.Context, tx pgx.Tx) (EngineWait, bool, error)
 func DeliverEngineWake(ctx context.Context, tx pgx.Tx, w EngineWait, at time.Time) error {
 	var current string
 	err := tx.QueryRow(ctx, `select state from session_attempts where attempt_id = $1 and session_id = $2
-		and cancel_due_at is null for update`,
+		and cancel_due_at is null and completed_at is null for update`,
 		w.AttemptID, w.SessionID).Scan(&current)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil

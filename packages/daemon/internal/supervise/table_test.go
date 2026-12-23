@@ -155,6 +155,7 @@ func samples(t *testing.T) map[string][]Event {
 		"RequestForgetSession":  {RequestForgetSession{}},
 		"RequestDeliver":        {RequestDeliver{}},
 		"RequestExit":           {RequestExit{}},
+		"EngineWorkDone":        {EngineWorkDone{}},
 		"RequestTurnOutcome":    {RequestTurnOutcome{}},
 		"RequestCompact":        {RequestCompact{}},
 		"ResumePause":           {ResumePause{}},
@@ -428,6 +429,8 @@ func fenced(ev Event, c Claim) Event {
 		return RequestDeliver{Claim: c.Token, Task: "another task"}
 	case RequestExit:
 		return RequestExit{Claim: c.Token, Generation: c.Generation, Session: session, Reason: "done"}
+	case EngineWorkDone:
+		return EngineWorkDone{Claim: c.Token, Generation: c.Generation, Session: session}
 	case ResumePause:
 		return ResumePause{Claim: c.Token, Pause: 1}
 	case RequestTurnOutcome:
