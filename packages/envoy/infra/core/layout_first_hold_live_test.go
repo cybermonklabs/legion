@@ -1173,18 +1173,18 @@ func requireStepDownAnswer(t *testing.T, conn *natsgo.Conn, subject string) {
 // consumer, so those take no such row (anyTarget). On each stream an account's imports name, each of
 // beyondOperations the account may not send there (declaredMutation) comes back as the server's
 // no-responders status, its sentinel read first, while the store side's own same request changes
-// it. Each other import of such an account, outside $JS.API. and $JS.ACK. (but the server's own
-// from the system account), carries a send of importSend's sources: a test-only user of one account
-// publishes it and one of the account across the import receives it; an import that carries no
-// such send fails the account's imports-driven row. A JetStream answer aimed at a route-exclusion
-// subject, which a fixture stream captures in the account the family table captures it in, a
-// captured family, another caller's inbox or an imported service subject changes nothing, aimed
-// through CLIENTS' API import and through an answered import of each other account with no
-// JetStream, while each same request is answered on its requester's own inbox and an answer the
-// capture account aims at the route-exclusion subject is stored there. At nats-server v2.15.4 an
-// answer that returns through a service import is stored neither through a service import nor
-// through a stream export of the subject it is aimed at, so the aimed rows guard that server
-// behaviour.
+// it. Each import of every account the step declares, one that holds JetStream included, outside
+// $JS.API. and $JS.ACK. (but the server's own from the system account), carries a send of
+// importSend's sources: a test-only user of one account publishes it and one of the account across
+// the import receives it; an import that carries no such send fails the account's imports-driven
+// row. A JetStream answer aimed at a route-exclusion subject, which a fixture stream captures in
+// the account the family table captures it in, a captured family, another caller's inbox or an
+// imported service subject changes nothing, aimed through CLIENTS' API import and through an
+// answered import of each other account with no JetStream, while each same request is answered on
+// its requester's own inbox and an answer the capture account aims at the route-exclusion subject
+// is stored there. At nats-server v2.15.4 an answer that returns through a service import is stored
+// neither through a service import nor through a stream export of the subject it is aimed at, so
+// the aimed rows guard that server behaviour.
 // clickhouse-api: a test-only CLICKHOUSE principal allowed the whole API has a stream delete in the
 // store account come back as the server's no-responders status and the stream keeps its sentinel,
 // while the store account's own same request deletes a twin. The other caller sits in the
@@ -1280,19 +1280,12 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 				probeConns[account] = c
 				operations := importOperations(string(step), account)
 				var named []string
-				var outside []natsserver.ExtImport
 				for _, imp := range accountz.Account.Imports {
 					subject := string(imp.Subject)
 					if imp.LocalSubject != "" {
 						subject = string(imp.LocalSubject)
 					}
-					// An import from the system account is the server's own (each account's
-					// connection and statistics requests and its user's info), which no layout
-					// declares.
 					if outsideAPI(subject) {
-						if imp.Account != natslayout.SystemAccount {
-							outside = append(outside, imp)
-						}
 						continue
 					}
 					if _, anyConsumer := anyTarget(account, "ACK"); imp.Type == jwt.Service && strings.HasPrefix(subject, "$JS.ACK.") && !anyConsumer {
@@ -1451,35 +1444,6 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 						})
 					}
 				}
-				t.Run(strings.ToLower(account)+"/imports-driven", func(t *testing.T) {
-					var undriven []string
-					conns := map[string]*rigClient{}
-					conn := func(u *rigStatic) *rigClient {
-						if conns[u.name] == nil {
-							conns[u.name] = static(t, r.s.url, u.name, u.seed)
-						}
-						return conns[u.name]
-					}
-					for _, imp := range outside {
-						local := string(imp.Subject)
-						if imp.LocalSubject != "" {
-							local = string(imp.LocalSubject)
-						}
-						send := importSend(t, string(step), account, imp.Type, local)
-						if send == "" {
-							undriven = append(undriven, fmt.Sprintf("%s %s from %s", imp.Type, local, imp.Account))
-							continue
-						}
-						require.Equal(t, string(imp.Subject), local, "%s renames its %s import of %s, which the drive does not map", account, imp.Type, imp.Subject)
-						from, to := drivers[account], drivers[imp.Account]
-						require.True(t, from != nil && to != nil, "the server holds %s's %s import of %s from %s, which the declaration lists for neither account", account, imp.Type, local, imp.Account)
-						if imp.Type == jwt.Stream {
-							from, to = to, from
-						}
-						requireCrosses(t, conn(from), conn(to), send)
-					}
-					require.Empty(t, undriven, "%s's imports outside $JS.API. and $JS.ACK. that carry no send of the test's sources", account)
-				})
 				for _, stream := range named {
 					for _, beyond := range beyondOperations {
 						if declaredMutation(string(step), account, beyond.operation, stream, holderOf(t, l, stream)) {
@@ -1493,6 +1457,45 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 						})
 					}
 				}
+			}
+			for _, a := range l.Accounts {
+				accountz, err := r.s.srv.Accountz(&natsserver.AccountzOptions{Account: a.Name})
+				require.NoError(t, err)
+				t.Run(strings.ToLower(a.Name)+"/imports-driven", func(t *testing.T) {
+					var undriven []string
+					conns := map[string]*rigClient{}
+					conn := func(u *rigStatic) *rigClient {
+						if conns[u.name] == nil {
+							conns[u.name] = static(t, r.s.url, u.name, u.seed)
+						}
+						return conns[u.name]
+					}
+					for _, imp := range accountz.Account.Imports {
+						local := string(imp.Subject)
+						if imp.LocalSubject != "" {
+							local = string(imp.LocalSubject)
+						}
+						// An import from the system account is the server's own (each account's
+						// connection and statistics requests and its user's info), which no layout
+						// declares.
+						if !outsideAPI(local) || imp.Account == natslayout.SystemAccount {
+							continue
+						}
+						send := importSend(t, string(step), a.Name, imp.Type, local)
+						if send == "" {
+							undriven = append(undriven, fmt.Sprintf("%s %s from %s", imp.Type, local, imp.Account))
+							continue
+						}
+						require.Equal(t, string(imp.Subject), local, "%s renames its %s import of %s, which the drive does not map", a.Name, imp.Type, imp.Subject)
+						from, to := drivers[a.Name], drivers[imp.Account]
+						require.True(t, from != nil && to != nil, "the server holds %s's %s import of %s from %s, which the declaration lists for neither account", a.Name, imp.Type, local, imp.Account)
+						if imp.Type == jwt.Stream {
+							from, to = to, from
+						}
+						requireCrosses(t, conn(from), conn(to), send)
+					}
+					require.Empty(t, undriven, "%s's imports outside $JS.API. and $JS.ACK. that carry no send of the test's sources", a.Name)
+				})
 			}
 
 			route := reviewed.RouteExclusions()[1]

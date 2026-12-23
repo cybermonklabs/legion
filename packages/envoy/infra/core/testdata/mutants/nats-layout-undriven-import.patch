@@ -1,4 +1,4 @@
-# nats-layout-undriven-import: at the first hold CLIENTS imports fan-out's state keys from JETSTREAM, a crossing no test sends across, so a client of CLIENTS could write the readiness key that fan-out alone writes.
+# nats-layout-undriven-import: at the first hold CLIENTS imports the key writes of fan-out's state bucket from JETSTREAM, an import outside $JS.API. and $JS.ACK. that no test sends across; the live rig serves it, since it skips the verifier, whose fan-out crossing rule refuses that import.
 # package: ./infra/core/
 # must fail: TestEachImportCarriesOnlyItsDeclaredOperation/first-hold/clients/imports-driven
 --- a/packages/envoy/natslayout/declared.go
