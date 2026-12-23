@@ -369,8 +369,6 @@ func (p *deliveryRankProof) readersBot() {
 	}
 }
 
-// recordBotAcceptance lets rank decide among ready pulls without bypassing the bot's acceptance
-// gate, which requires a daemon's pass at a Legion pull request's head.
 func (p *deliveryRankProof) recordBotAcceptance(client *dispatch.HTTPClient, issue string, number int, head string) {
 	p.t.Helper()
 	ctx := p.t.Context()

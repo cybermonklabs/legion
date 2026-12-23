@@ -171,7 +171,6 @@ func (p *deliveryRankProof) acrossScope() {
 	a1 := a.file("a1: between the two of B", 2, nil)
 	hidden := h.file(hiddenTitle, 2, map[string]any{"blocked_by": []string{b2.Key}})
 	board.order(hidden, b1, a1, b2)
-	// The owner must see H's rank input, and H's daemon must read its own label history.
 	h.makePrivateForDaemon()
 	// Make the private input's sequence distinguishable from each visible sequence on the wire.
 	const hiddenSeq = 800001123

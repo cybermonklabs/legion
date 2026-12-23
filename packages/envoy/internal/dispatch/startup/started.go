@@ -168,8 +168,7 @@ type Deps struct {
 	// what to run once the transaction has committed (nil for nothing), such as handing the events
 	// it appended to the broker. cmd/dispatch sets it to the delivery-rank cutover
 	// (api.DeliveryRankCutover), so this package imports no part of the API server.
-	Agreed func(ctx context.Context, tx pgx.Tx) (committed func(), err error)
-	// TestCutoverHoldDirectory is set only by a test build that pauses a cutover at commit.
+	Agreed                   func(ctx context.Context, tx pgx.Tx) (committed func(), err error)
 	TestCutoverHoldDirectory string
 }
 

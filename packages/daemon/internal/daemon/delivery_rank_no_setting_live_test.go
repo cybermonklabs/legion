@@ -449,7 +449,6 @@ func (b *rankBoardRig) lockedRead() {
 
 // noSettingCommitRead is c-no-setting's "Cutover, read during the commit": a test hook of the
 // branch's build holds the cutover after it recorded A's event and before its transaction commits
-// (`testhooks`). While it holds, the daemon's rank read reaches the earlier process, whose read
 // waits on the cutover's lock of project_rank_orders. The hook lets the cutover commit, and the
 // daemon applies A's event: the answer of the read during the hold carries a sequence of A below
 // the event's, so the daemon discards it, reads again, and `legion state` shows N2 first and says
