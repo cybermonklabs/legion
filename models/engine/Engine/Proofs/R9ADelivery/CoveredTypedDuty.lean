@@ -5,7 +5,7 @@ namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
 open Engine.V6 TimedFleet
 
-private theorem openProposalResolvesCarry (r : Runner Original) {m old : Nat}
+theorem openProposalResolvesCarry (r : Runner Original) {m old : Nat}
     {key : EscalationKey} {duty : DutyId} {proposal : NativeDutyDrain.Debt}
     (keyMatches : proposal.key = key) (openNow : DutyOpen (r.state m) key duty)
     (sameRun : ¬ IssueReplaced r m key)
@@ -108,6 +108,7 @@ theorem coveredOpenDutyHasExactCarry (r : Runner Original) (boot : Boots r) {lim
     same.2.2.1, same.2.2.2, resolution, source, keyEq, since, deadline, nudge⟩
 
 #print axioms coveredOpenDutyHasExactCarry
+#print axioms openProposalResolvesCarry
 
 /-- At an actual covered cutover, an exact frozen duty still open on its
 original run must have a real proposal and the matching installed carry. -/
