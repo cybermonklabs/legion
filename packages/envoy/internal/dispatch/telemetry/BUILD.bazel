@@ -33,7 +33,18 @@ go_library(
 # The stored timeline's case (timeline_stored_test.go) waits out the refresh's 10-second margin at
 # each of its steps, and the volume case (timeline_volume_test.go) fills a store of 7 million rows,
 # on servers of its own sized 2 GiB, and stores every issue's timeline before it reads; each has a
-# named part, the volume case's under the eternal timeout (CONTAINER_PART_TIMEOUTS).
+# named part, the volume case's under the eternal timeout (CONTAINER_PART_TIMEOUTS). The review
+# rounds' read (review_rounds_test.go) and the deliveries' projection read
+# (projection_by_kind_time_test.go) each fill a store of 160,000 rows or more in one insert, which
+# went past the 819 MiB cap of a 1 GiB server in CI on servers of their own too (run 51155846925):
+# each runs on servers of its own sized 2 GiB, in a named part. The review rounds' other cases ran
+# part 9 past its timeout (run 51155846925), and the timeline's figures by issue type part 1: each
+# has a named part too.
+# The GitHub use views' thirty days (github_use_test.go) write 482,146 messages and compare each
+# view with its view of before. In part 1, after the two GitHub use cases before it on the same
+# server, its writes and compares went past the 819 MiB cap of the 1 GiB server in CI (runs
+# 51197649671, 51202484272, 51207000441 and 51221625637): it has a named part, on servers of its
+# own at the same cap.
 # Dispatch's reads (dispatch_reads_test.go), each case of which stores the reads' fixture and reads
 # it as Dispatch's login, have a named part too.
 # keep
@@ -47,6 +58,9 @@ CONTAINER_PARTS = {
     "telemetry_containers_one_record_test": [
         "TestOneRecord",
     ],
+    "telemetry_containers_design_gate_test": [
+        "TestADesignGateChangeOfNoStepEndsEveryStepsGateSpan",
+    ],
     "telemetry_containers_prerequisite_edges_test": [
         "TestAStackedPullRequestIsABlockedByEdgeWithNoLink",
         "TestLegionReaderReadsTheStackEdgesOfAPublicProjectAlone",
@@ -58,8 +72,26 @@ CONTAINER_PARTS = {
     "telemetry_containers_timeline_refresh_test": [
         "TestTheStoredTimelineFollowsEachChange",
     ],
+    "telemetry_containers_handoff_waits_test": [
+        "TestAHandOffThatWaitsKeepsItsVisitOpenWithItsWaits",
+        "TestAStageEndedWithNoExitCodeEndsItsVisit",
+        "TestAStepRunAndItsOverlappingLaunchAreOneVisit",
+    ],
+    "telemetry_containers_check_attempts_test": [
+        "TestACheckResultIsItsRecordingIssuesOwn",
+        "TestAPrivateChecksResultReachesNoPublicVisit",
+        "TestAVisitLinksTheNextComparableCheck",
+        "TestCheckResultsKeepTheRowIssueFactsKeeps",
+        "TestEveryCheckRunHasItsStageRecord",
+    ],
     "telemetry_containers_timeline_volume_test": [
         "TestTheTimelineReadsOneIssueInUnderASecond",
+    ],
+    "telemetry_containers_timeline_unknown_test": [
+        "TestAStageVisitAcrossAnIntervalReadsUnknownForTheTimeItCoversAlone",
+        "TestAnUnknownIntervalChangesOnlyTheTimeItCovers",
+        "TestTheMigrationMarksTheIssuesOfTheUnknownRowsStoredBeforeIt",
+        "TestTheTimelineReadsTheHistoryLoadsUnknownIntervals",
     ],
     "telemetry_containers_dispatch_reads_test": [
         "TestALimitedMembersBoardReadsNoNumberOfAHiddenProject",
@@ -72,13 +104,28 @@ CONTAINER_PARTS = {
     "telemetry_containers_issue_prs_test": [
         "TestAnIssuesPullRequestsKeepEveryCreditedPullRequest",
     ],
+    "telemetry_containers_review_rounds_test": [
+        "TestAMergeKeepsTheEarliestDeliveryOfAReview",
+        "TestLegionReaderReadsTheReviewRoundsOfAPublicProjectAlone",
+        "TestTheReviewRoundsOfAnIssue",
+    ],
+    "telemetry_containers_review_rounds_read_test": [
+        "TestOneIssuesReviewRoundsReadItsOwnPullRequests",
+    ],
+    "telemetry_containers_deliveries_projection_test": [
+        "TestAClosedPullRequestReadReadsTheKindTimeProjection",
+    ],
+    "telemetry_containers_timeline_figures_test": [
+        "TestTheTimelinesFiguresByIssueType",
+    ],
     "telemetry_containers_1_test": [
         "TestGithubUseViewsAnchorWindowOnVisibleHours",
-        "TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits",
         "TestLegionReaderReadsNoGithubUseRowOfAProjectNotMarkedPublic",
         "TestStoreFixtureResetsTheDatabaseAndStreams",
         "TestTheBusWriterReachesEveryTypedTableThroughBusIn",
-        "TestTheTimelinesFiguresByIssueType",
+    ],
+    "telemetry_containers_github_use_volume_test": [
+        "TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits",
     ],
     "telemetry_containers_2_test": [
         "TestAPrivateProjectsRowsReachNoViewLegionReaderReads",
@@ -131,6 +178,32 @@ CONTAINER_PARTS = {
         "TestTheMigrationKeepsTheStoredVisibilityUntilTheNextSnapshot",
         "TestTwoRepositoriesOfOneNameReadAsTwo",
     ],
+    "telemetry_containers_10_test": [
+        "TestIssueCIWaitUnsplitOverlap",
+        "TestIssueCIWaitClassifiesOpenParentAttempt",
+        "TestIssueCIWaitClassifiesNonRunningAndInvalid",
+        "TestIssueCIWaitTracksQueuedStatus",
+    ],
+    "telemetry_containers_11_test": [
+        "TestIssueCIWaitsIncludeEveryHeadAndUnionOverlaps",
+        "TestIssueCIWaitsKeepMissingQueueTimeUnknown",
+        "TestIssueCIWaitPublicTotalHidesPrivateJobs",
+        "TestIssueCIWaitUnknownAttemptDoesNotInventJoblessTime",
+    ],
+    "telemetry_containers_12_test": [
+        "TestIssueCIWaitReconcilesRunAttemptByStart",
+        "TestIssueCIWaitUnknownParentAttemptStaysUnknown",
+        "TestIssueCIWaitUnionsManyJobs",
+        "TestIssueCIWaitTreatsLaterMarkerAsUnknown",
+        "TestStageVisitSegmentsAddUpToTheVisit",
+    ],
+    "telemetry_containers_13_test": [
+        "TestIssueCIWaitMarksStaleOpenUnknown",
+    ],
+    "telemetry_containers_14_test": [
+        "TestStageVisitSegmentsSpecLockFollowsTheDesignGateChanges",
+        "TestStageVisitSegmentsReadManyJobsUnderTheReaderLimits",
+    ],
     "telemetry_containers_49_test": [
         "TestLegionReaderReadsRepositoryCIOfAPublicRepositoryAlone",
         "TestRepositoryCIQueueReworkRunnerMinutesAndMerges",
@@ -142,6 +215,9 @@ CONTAINER_PARTS = {
         "TestRepositoryCIPricesListCountsCeilingsAndCompleteness",
         "TestTheRequestOfARunOutlivesItsCompletedDelivery",
     ],
+    "telemetry_containers_ci_wait_volume_test": [
+        "TestIssueCIWaitReadsWithinReaderLimitsAtVolume",
+    ],
     "telemetry_containers_versions_blockers_test": [
         "TestLegionReaderReadsTheVersionsPromptsAndWaitsOfAPublicProjectAlone",
         "TestTheHoursIssuesWaitedOnABlocker",
@@ -152,10 +228,11 @@ CONTAINER_PARTS = {
 }
 
 # The parts that need more than telemetry_test's timeout: the stored timeline's case, which waits
-# out the refresh's margin at each step (274 to 462 s on a dev box), long (900 s); the volume case,
-# eternal (3,600 s).
+# out the refresh's margin at each step (274 to 462 s on a dev box), long (900 s); the timeline and
+# CI volume cases, eternal (3,600 s).
 # keep
 CONTAINER_PART_TIMEOUTS = {
+    "telemetry_containers_ci_wait_volume_test": "eternal",
     "telemetry_containers_timeline_refresh_test": "long",
     "telemetry_containers_timeline_volume_test": "eternal",
 }
@@ -188,6 +265,8 @@ go_test(
     name = "telemetry_test",
     srcs = [
         "acceptance_edges_test.go",
+        "ci_wait_test.go",
+        "ci_wait_volume_test.go",
         "design_gate_golden_test.go",
         "dispatch_reads_test.go",
         "dispatch_record_golden_test.go",
@@ -202,17 +281,26 @@ go_test(
         "no_loss_test.go",
         "prerequisite_edges_test.go",
         "project_deploys_test.go",
+        "projection_by_kind_time_test.go",
         "repository_ci_test.go",
+        "review_rounds_test.go",
         "store_schema_test.go",
         "store_test.go",
         "telemetry_test.go",
+        "timeline_checks_test.go",
+        "timeline_design_gate_test.go",
         "timeline_fixture_test.go",
         "timeline_pull_requests_test.go",
         "timeline_stored_test.go",
         "timeline_test.go",
+        "timeline_unknown_test.go",
+        "timeline_visit_records_test.go",
         "timeline_volume_test.go",
+        "timeline_waits_test.go",
         "versions_blockers_test.go",
+        "visit_segments_test.go",
         "visit_versions_test.go",
+        "worker_lane_golden_test.go",
     ],
     # The container cases are the telemetry_containers_*_test parts'.
     args = [
@@ -221,10 +309,14 @@ go_test(
     ],  # keep
     # TestTheReferencePageListsEveryColumn reads the page, a top-level document test_files leaves out.
     # TestTheDesignGateCaseIsWhatTheDaemonsStateLanePublishes reads the daemon's state lane golden, and
-    # dispatch_record_golden_test.go holds the dispatch-record case to the outbox's events.
+    # TestTheWorkerEventsCaseIsTheMessageTheDaemonPublishes the daemon's worker-events golden and the
+    # shared outbox key fixture; dispatch_record_golden_test.go holds the dispatch-record case to the
+    # outbox's events.
     data = [
         "REFERENCE.md",
         "//packages/contracts:fixtures/daemon-api/state-events.json",
+        "//packages/contracts:fixtures/daemon-api/worker-events.json",
+        "//packages/contracts:fixtures/dedupe-keys.json",
         "//packages/contracts:fixtures/dispatch-events/plan-recorded.json",
         "//packages/contracts:fixtures/dispatch-events/step-recorded.json",
     ],  # keep
@@ -273,11 +365,14 @@ filegroup(
 # leg's only test; 1,337 MB in run 50592398535's test-arm64 (9) at 07:04:28Z), a lower bound, since
 # the line lists three processes and its NATS and Redpanda Connect containers were not among them;
 # with a tenth more (INFRA-6469). Bazel would otherwise count a medium test's 100 MB.
-# The volume part's ClickHouse runs on 2 GiB, but on CI run 50703801985's test-arm64 (2) (job
+# The timeline volume part's ClickHouse runs on 2 GiB, but on CI run 50703801985's test-arm64 (2) (job
 # 156460792425, https://github.com/cybermonklabs/legion/actions/runs/50703801985), beside other
 # actions, its leg's `ci-leg: machine` lines show its
 # ClickHouse server process at most 1,137 MB (01:16:18Z) and its Redpanda Connect process 200 MB
 # (01:19:05Z): 1,337 MB, with a tenth more 1,471 MB, inside the same reservation.
+# The CI volume part, the review rounds' read part and the deliveries' projection part have the same
+# ClickHouse cap; their peak memory use may differ (the two reads' fills asked for 846 and 791 MiB
+# of their 1 GiB servers in run 51155846925, one server each).
 # .github/scripts/go_name_lists.py checks the reservation on every public part.
 # keep
 [
@@ -294,7 +389,15 @@ filegroup(
         data = [
             "REFERENCE.md",
             "//packages/envoy/internal/eventstoreimage",
-        ],
+        ] + (glob(["schema/*.up.sql"]) if name in [
+            "telemetry_containers_github_use_volume_test",
+            "telemetry_containers_1_test",
+            "telemetry_containers_3_test",
+            "telemetry_containers_4_test",
+            "telemetry_containers_5_test",
+            "telemetry_containers_7_test",
+            "telemetry_containers_9_test",
+        ] else []),
         env = {
             "TELEMETRY_CLICKHOUSE_IMAGE": IMAGE_TAGS["//bazel/images:ci_clickhouse_server"],
             "TELEMETRY_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],

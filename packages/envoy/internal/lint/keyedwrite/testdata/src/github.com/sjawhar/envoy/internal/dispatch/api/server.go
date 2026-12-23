@@ -72,8 +72,8 @@ func (s *server) postComment(w http.ResponseWriter, r *http.Request) {
 	_ = s.other.BeginTx(ctx, pgxpool.TxOptions{AccessMode: pgxpool.ReadOnly}) // allowed: a read-only transaction refuses every write
 	_ = s.other.BeginTx(ctx, pgxpool.TxOptions{})
 	s.resolveBroadcastSessions(ctx)
-	s.deliverResolvedCommentMention(ctx)
-	s.recordCommentDeliveryResolution(ctx)
+	s.commitRetryIntent(ctx)
+	queueLatestEventDeliveryIntent(ctx, s)
 	s.lanes.Go(func() { s.sender.serve(ctx) })
 	defer func() { _ = s.pool.Exec(ctx, "delete from pending where id = $1") }()
 	time.AfterFunc(time.Second, func() { _ = s.pool.Exec(ctx, "update timers set fired = true") })
@@ -83,9 +83,9 @@ func (s *server) postComment(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) writeComment(ctx context.Context) { _ = s.pool.Begin(ctx) }
 
-func (s *server) deliverResolvedCommentMention(ctx context.Context) { _ = s.pool.Begin(ctx) }
+func (s *server) commitRetryIntent(ctx context.Context) { _ = s.pool.Begin(ctx) }
 
-func (s *server) recordCommentDeliveryResolution(ctx context.Context) { _ = s.pool.Begin(ctx) }
+func queueLatestEventDeliveryIntent(ctx context.Context, s *server) { _ = s.pool.Begin(ctx) }
 
 func (s *server) resolveBroadcastSessions(ctx context.Context) {
 	var g group
@@ -132,7 +132,7 @@ func (s *server) postMessage(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	s.createStoredMessage(ctx, "A-1")
 	s.recordPendingMessageDelivery(ctx)
-	_, _ = s.messageDeliveryRoute(ctx)
+	_, _ = s.retryCommentMention(ctx)
 }
 
 // createStoredMessage holds the plant, a bare write on the shared pool, as its first statement.
@@ -143,11 +143,11 @@ func (s *server) createStoredMessage(ctx context.Context, issueKey string) {
 
 func (s *server) recordPendingMessageDelivery(ctx context.Context) { _ = s.pool.Begin(ctx) }
 
-func (s *server) messageDeliveryRoute(ctx context.Context) (string, error) {
+func (s *server) retryCommentMention(ctx context.Context) (string, error) {
 	return "", s.pool.QueryRow(ctx, "select route from messages where id = $1")
 }
 
-// mentionSender sends a comment's mentions on lanes of its own, which a keyed handler starts.
+// mentionSender stands in for work a keyed handler starts on a duty.Work of its own.
 type mentionSender struct{ pool *store.Pool }
 
 func (m *mentionSender) serve(ctx context.Context) {

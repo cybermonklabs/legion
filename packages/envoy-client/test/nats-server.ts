@@ -172,8 +172,6 @@ export function natsServer(directory: string, nkeyUser?: string): NatsServer {
 }
 
 export function natsServerWithConfig(directory: string, configuration: string): NatsServer {
-  const native = process.env["TESTNATS_SERVER_2_10_29"];
-  if (native) return nativeServerWithConfig(native, directory, configuration);
   const name = `legion-nats-test-${crypto.randomUUID()}`;
   const config = path.join(directory, `${name}.conf`);
   const host = loopbackHost();
@@ -320,77 +318,6 @@ export function natsServerWithConfig(directory: string, configuration: string): 
         }
       );
       return `${stdout}\n${stderr}`;
-    },
-  };
-}
-
-function nativeServerWithConfig(
-  binary: string,
-  directory: string,
-  configuration: string
-): NatsServer {
-  const name = `legion-nats-test-${crypto.randomUUID()}`;
-  const config = path.join(directory, `${name}.conf`);
-  const journal = path.join(directory, `${name}.log`);
-  const store = path.join(directory, `${name}-store`);
-  const host = loopbackHost();
-  let server: Bun.Subprocess | undefined;
-  let url: string | undefined;
-  let monitor: string | undefined;
-  return {
-    name,
-    get url() {
-      if (url === undefined) throw new Error(`NATS server ${name} has not started`);
-      return url;
-    },
-    async start(deadline) {
-      writeFileSync(config, configuration, { mode: 0o644 });
-      const fd = openSync(journal, "w");
-      try {
-        server = Bun.spawn(
-          [binary, "-c", config, "-a", host, "-p", "-1", "-m", "-1", "-sd", store],
-          { stdout: fd, stderr: fd }
-        );
-      } finally {
-        closeSync(fd);
-      }
-      let log = readFileSync(journal, "utf8");
-      while (!log.includes("Server is ready")) {
-        if (server.exitCode !== null || performance.now() >= deadline) {
-          throw new Error(`NATS server ${name} did not become ready: ${log}`);
-        }
-        await Bun.sleep(50);
-        log = readFileSync(journal, "utf8");
-      }
-      url = `nats://${boundAddress(name, log, "Listening for client connections on", host)}`;
-      monitor = boundAddress(name, log, "Starting http monitor on", host);
-    },
-    async stop(deadline) {
-      const clients =
-        monitor === undefined
-          ? []
-          : await connectedClients(
-              monitor,
-              AbortSignal.timeout(Math.max(1, Math.ceil(deadline - performance.now())))
-            ).catch(
-              (error: unknown) => new Error(`its clients could not be read: ${reason(error)}`)
-            );
-      monitor = undefined;
-      server?.kill("SIGKILL");
-      await server?.exited;
-      server = undefined;
-      rmSync(config, { force: true });
-      rmSync(store, { recursive: true, force: true });
-      rmSync(journal, { force: true });
-      if (clients instanceof Error) throw new Error(`NATS server ${name}: ${clients.message}`);
-      if (clients.length > 0) {
-        throw new Error(
-          `NATS server ${name} at ${url} still had ${clients.length} client(s) connected when its test stopped it (${clients.join(", ")})`
-        );
-      }
-    },
-    async log() {
-      return readFileSync(journal, "utf8");
     },
   };
 }

@@ -62,6 +62,7 @@ func signedOutAnswer(t *testing.T, r *rig, id string) string {
 // page reads no record before a person signs in, so the sign-in names nobody (no login_hint), and
 // nothing in the answer says whether the record exists or whose it is. Before, a record's sign-in
 // named its approver and an unknown id's named no one.
+// If this test fails because it is brittle, delete it.
 func TestASignedOutSignInIsTheSameForEveryRecordID(t *testing.T) {
 	r := newRig(t)
 	enrollmentID, key := r.benSession(t, "ben-box")
