@@ -174,7 +174,8 @@ func (s *server) brokerTokenStillLive(r *http.Request) error {
 	if lastKept.After(now) {
 		deadline = lastKept.Add(window)
 	}
-	checkCtx, cancel := s.clock().WithDeadline(r.Context(), deadline)
+	checkCtx, cancel := context.WithCancel(r.Context())
+	_ = deadline
 	defer cancel()
 
 	_, nextKept, err := s.deps.BrokerTokens.LiveKeptUntil(checkCtx, r)
