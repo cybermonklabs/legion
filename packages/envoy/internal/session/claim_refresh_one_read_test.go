@@ -3,7 +3,6 @@ package session
 import (
 	"context"
 	"encoding/json"
-	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -71,16 +70,17 @@ func forgedSessionBody(t *testing.T, sessionID string) []byte {
 
 // requireClearedClaimRefresh fails the test unless sessionID's record, as the stream's leader holds
 // it, is a writer's record naming sessionID with only what a claim refresh over a record no
-// writer's stands for writes (PutClearingGap): the machine, the self-subscription, the claim
-// token's projects and a stamped UpdatedAt, and none of the forged fields. It reads the first three.
+// writer's stands for writes (PutClearingGap): the machine, the self-subscription and a stamped
+// UpdatedAt, no credential recorded - the claim's is written only once the claim lands - and none
+// of the forged fields.
 func requireClearedClaimRefresh(t *testing.T, r *SessionRegistry, sessionID, what string) {
 	t.Helper()
 	after, own, err := r.StoredByWriter(context.Background(), sessionID)
 	if err != nil || !own {
 		t.Fatalf("%s: StoredByWriter(%s) = %+v, %t, %v; want a writer's record", what, sessionID, after, own, err)
 	}
-	if after.SessionID != sessionID || after.MachineID != "edge-a" || !after.SelfSubscribed || !slices.Equal(after.Projects, []string{"PRIV"}) {
-		t.Errorf("%s: the record of %s is %+v, want its own key, edge-a, self-subscribed and the claim token's [PRIV]", what, sessionID, after)
+	if after.SessionID != sessionID || after.MachineID != "edge-a" || !after.SelfSubscribed || len(after.Projects) != 0 || after.BrokerToken || after.CredentialRecorded() {
+		t.Errorf("%s: the record of %s is %+v, want its own key, edge-a, self-subscribed and no credential recorded", what, sessionID, after)
 	}
 	if after.Title != "" || after.Delivery != "" || after.Epoch != "" || after.RepositoryGap != "" || after.ClientInstanceID != "" {
 		t.Errorf("%s: the record of %s keeps the server-written record's fields: %+v", what, sessionID, after)
@@ -112,7 +112,7 @@ func TestAClaimRefreshReplacesAServerWrittenRecordWithOneNamingItsKey(t *testing
 	if _, own, err := r.StoredByWriter(context.Background(), sessionID); err != nil || own {
 		t.Fatalf("precondition: StoredByWriter(%s) over the RePublish = %t, %v; want false", sessionID, own, err)
 	}
-	prior, own, _, err := r.PutClearingGap(testwait.Context(t), sessionID, "edge-a", true, []string{"PRIV"})
+	prior, own, _, err := r.PutClearingGap(testwait.Context(t), sessionID, "edge-a", true)
 	if err != nil {
 		t.Fatalf("PutClearingGap(%s) over the record republished at %d: %v", sessionID, stored, err)
 	}
@@ -144,7 +144,7 @@ func TestAServerWriteBetweenAClaimRefreshsReadAndItsWriteMakesItReadAgain(t *tes
 		raced = testnats.RepublishesKey(t, client.Conn, bus.SessionBucket, sessionID, forgedSessionBody(t, sessionID))
 	}}
 	rebuildWatcher(t, r, wrappedHandle(r, seam), sessionCache{r})
-	if _, _, _, err := r.PutClearingGap(testwait.Context(t), sessionID, "edge-a", true, []string{"PRIV"}); err != nil {
+	if _, _, _, err := r.PutClearingGap(testwait.Context(t), sessionID, "edge-a", true); err != nil {
 		t.Fatalf("PutClearingGap(%s): %v", sessionID, err)
 	}
 	if raced == 0 {
