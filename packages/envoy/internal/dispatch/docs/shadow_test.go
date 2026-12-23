@@ -82,10 +82,10 @@ func TestAFlushStoresTheRoomsOwnClassWhenTheShadowIsReleasedUnderIt(t *testing.T
 	}
 	service.addConnection(artifactID, 1, storedOrderBob)
 	defer service.removeConnection(artifactID, 1)
-	service.afterForkRead = onFirst(artifactID, func() {
+	service.SetAfterFirstSpeculationForTest(func() {
 		editAsPeer(t, service, artifactID, retypeBlockID("Second.", "bob-retyped-second"))
 	})
-	defer func() { service.afterForkRead = nil }()
+	defer service.SetAfterFirstSpeculationForTest(nil)
 	var released atomic.Int64
 	service.beforeFlushMeasure = func(room string) {
 		if room != artifactID {

@@ -92,14 +92,17 @@ type shadowRepair struct {
 }
 
 // newShadow is the shadow write leaves its room at its commit, and nil where it leaves none: a
-// write that appended nothing, and a warm write whose read point stands behind no room instance.
-// It keeps the write's prefix, which the measures of its window rebuild the write's state from
-// (roomShadow) and which the last of them lets go of (release). A write whose transaction
+// write that appended nothing, a write that wrote the marks map alone, and a warm write whose
+// read point stands behind no room instance. A write of the marks map alone measures every class
+// of its window the same with the write as without it - a rendering reads the fragment, never
+// the marks map - so the room's own measures stand, and no measure decodes the document's rows
+// for it. It keeps the write's prefix, which the measures of its window rebuild the write's state
+// from (roomShadow) and which the last of them lets go of (release). A write whose transaction
 // replaced the document's stored history keeps the empty prefix that rebuild left behind and the
 // updates from its seed on, as the write's own speculations take them (reseatRebuilt,
 // liveWrite.priors): the rows the seed replaced are gone from the store.
 func (w *liveWrite) newShadow(service *Service) *roomShadow {
-	if w.finished || len(w.updates) == 0 || (!w.cold && w.point.cursor == nil) {
+	if w.finished || len(w.updates) == 0 || !w.writesFragment || (!w.cold && w.point.cursor == nil) {
 		return nil
 	}
 	prefix, updates, replayed := w.versions[0]-1, w.updates, w.replayed
