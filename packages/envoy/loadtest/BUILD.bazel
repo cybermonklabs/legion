@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
+load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 
 # gazelle:exclude accept_test.go
 # gazelle:exclude recovery_test.go
@@ -196,6 +197,7 @@ go_test(
         "opendocs_lines_test.go",
         "opendocs_mix_test.go",
         "opendocs_monitoring_test.go",
+        "pgpoll_test.go",
         "run_test.go",
         "seedfinish_test.go",
         "stubembed_test.go",
@@ -345,7 +347,7 @@ go_test(
 
 # If this test fails because it is brittle, delete it.
 # keep
-harness_test(
+tool_harness_test(
     name = "cluster_test",
     size = "small",
     src = "cluster/cluster.test.sh",
@@ -362,6 +364,7 @@ harness_test(
     parts = "--parts",
     shard_count = 7,
     tags = ["x86_64"],
+    tools = ["helm"],
 )
 
 # gazelle:exclude xactsampler_test.go
