@@ -182,7 +182,11 @@ func readNeighbourSchemas(p neighbourProfile, repo, at string, releases, catalog
 					Version: 1, Name: path.Base(file), Checksum: pgmigrate.Checksum(text), SQL: pgmigrate.WithoutComments(string(text))}}})
 			}
 		} else {
-			commit, key := releases[d.Name], name
+			// A database named as a set (the broker's is "broker") takes that set's release.
+			commit, key := "", name
+			if _, isSet := neighbourSchemaSources[d.Name]; !isSet {
+				commit = releases[d.Name]
+			}
 			if commit != "" {
 				key = name + "@" + commit
 			} else if commit = releases[name]; commit == "" {

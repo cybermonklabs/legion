@@ -222,6 +222,12 @@ func TestTheNeighbourSchemaIsEachServicesMigrationsAtItsRelease(t *testing.T) {
 		!strings.Contains(err.Error(), "-release names") {
 		t.Errorf("a release for a database of the catalog answered %v, want it refused", err)
 	}
+	named := profile
+	named.Databases = append(slices.Clone(profile.Databases), neighbourDatabase{Name: neighbourSchemaBroker, Schema: neighbourSchemaBroker})
+	f, err = neighbourTestSchemaFile(t, named, name, "-repo", repo, "-schema-at", first, "-release", neighbourSchemaBroker+"="+second)
+	if broker, ok := f.set(neighbourSchemaBroker); err != nil || !ok || broker.Commit != second || f.Databases[neighbourSchemaBroker] != neighbourSchemaBroker {
+		t.Errorf("a database named broker with -release broker= took %q (err %v) with sets %+v, want the broker set at the second commit under its own name", f.Databases[neighbourSchemaBroker], err, f.Sets)
+	}
 	profile.Databases = append(profile.Databases, neighbourDatabase{Name: name("auditlog"), Schema: neighbourSchemaCatalog})
 	f, err = neighbourTestSchemaFile(t, profile, name, "-repo", repo, "-schema-at", first)
 	if err != nil {
