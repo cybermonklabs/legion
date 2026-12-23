@@ -738,7 +738,8 @@ plan_y=$(plan_of "$(task_block_keyed d1 implementer:d "$(first_work d1)")" \
   "$(task_block y-check 'Check.' d1 d2 n1 n2)")
 create_issue "single-node plugin ask" "$plan_y"
 issue_y=$opened_key
-pin_noask="{issue:\"$issue_y\",plan_task:\"n1\",pi_legion:\"noask2\",pi_envoy:\"noask2\",contract:$(contract_of noask2),omp_profile:\"noask2\"}"
+# n's claim is an agent of a key, which names no plan task at its launch: the pin names its agent.
+pin_noask="{issue:\"$issue_y\",agent:\"key:n\",pi_legion:\"noask2\",pi_envoy:\"noask2\",contract:$(contract_of noask2),omp_profile:\"noask2\"}"
 write_faults "{drop_first_task:[{issue:\"$issue_x\",plan_task:\"x-silent\"}],lose_task:[{issue:\"$issue_y\",plan_task:\"d2\"},{issue:\"$issue_y\",plan_task:\"n2\"}],plugin_pins:[$pin_noask]}"
 register_plan_and_gate
 until_true 1200 "w's claim to have a session" launched_key "$issue_w" w
@@ -815,10 +816,18 @@ if [ -n "$d_lost" ] && [ "$d_rule" = D3 ] && [ "$d_delivery" = "$d_lost" ] && [[
 else
   verdict case-A FAIL "lost $d_lost ($d_lost_sends lost sends); first answer ${d_answer:-none}; first arrival ${d_arrival:-none}; d2 daemon sends that reached $(user_prompts_of d2); session $d_session -> $d_now"
 fi
+# Control A holds its premise only where n's launch ran the no-ask plugin (the seam's pin line for
+# n's claim) and no ask of n's reached the daemon (no receipt names n's claim).
 n_lost=$(lost_delivery n2)
-[ -n "$n_lost" ] && [ "$(prompts_of n2)" -eq 0 ] &&
-  verdict control-A FAILS "as required: n never asked; its next request $n_lost was lost at every send and n2 had not reached it $(( ($(date -u +%s) - y_launch_at) / 60 )) minutes after launch, past the former silence deadline" ||
+n_pinned=$(jq -cR --arg c "$n_claim" 'fromjson? | select(.msg=="stagefault: the launch installs the pinned plugin pair" and .claim==$c)' "$evidence"/logs/daemon_b2.log | wc -l)
+n_asks=$(jq -cR --arg c "$n_claim" 'fromjson? | select(.msg=="api: answered a claim'"'"'s ask for its task" and .claim==$c)' "$evidence"/logs/daemon_b2.log | wc -l)
+if [ "$n_pinned" -eq 0 ] || [ "$n_asks" -ne 0 ]; then
+  verdict control-A INVALID "n's premise failed: pin lines for its claim $n_pinned (want at least 1), ask receipts $n_asks (want 0)"
+elif [ -n "$n_lost" ] && [ "$(prompts_of n2)" -eq 0 ]; then
+  verdict control-A FAILS "as required: n (noask2, pinned at launch) never asked; its next request $n_lost was lost at every send and n2 had not reached it $(( ($(date -u +%s) - y_launch_at) / 60 )) minutes after launch, past the former silence deadline"
+else
   verdict control-A HOLDS "n2 lost ${n_lost:-never}; n2 entries $(prompts_of n2) though n never asked"
+fi
 b2_silence=$(grep -hiF 'silent' "$evidence"/logs/daemon_b2.log | grep -ciE 'found silent|worker-silent' || true)
 # The daemon's own sends of d2 and n2 after their loss are the outstanding request's retries, each
 # naming the one delivery id; a send because of silence would be a new start or a new delivery.

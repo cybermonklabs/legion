@@ -38,7 +38,7 @@ My Pi profile.
 | control-C | Z, B0 restarted | FAILS: z-old (older plugin, task dropped) still has no task after B0 boots again |
 | case-C | Z, B2 after the swap | B2's boot gives z-old its task on the current plugin; Z holds its slot (a start needs it) |
 | case-A | Y, opened on B2 | d's first work (d1) comes in its start prompt; its next work (d2, same key, same claim) is lost at every send (`lose_task`), so d sits between turns without it while the request is outstanding; d's plugin asks and is answered the stored request (D3, the lost delivery's id); d2 reaches the same session, no relaunch |
-| control-A | Y, opened on B2 | FAILS: n (noask2, never asks), whose next work n2 is lost the same way, has no task past the former silence deadline |
+| control-A | Y, opened on B2 | FAILS: n (noask2, never asks), whose next work n2 is lost the same way, has no task past the former silence deadline. INVALID where n's launch was not pinned to noask2 (a pin names a keyed agent by `agent: key:n`, since its claim names no plan task at launch) or any ask of n's reached the daemon |
 | case-B | W and Y, on B2 | no task because of silence (no silence line, no new start; the lost sends retry one delivery id each); w, which declared a wait in its next work (w2), has one prompt of w2 until a minute before the time its wait named |
 
 Issues W and Y are opened after the swap, so their agents are B2's own launches: a daemon
