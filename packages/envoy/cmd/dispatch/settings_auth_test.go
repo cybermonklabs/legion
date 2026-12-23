@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
@@ -280,7 +281,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		t.Run("router", func(t *testing.T) {
 			issuer := oidctest.New(t)
 			key := issuer.PublishKey(t, "service-token-key")
-			verifier := oidc.NewVerifierSet([]oidc.NamedIssuer{{URL: issuer.URL()}}, "dispatch")
+			verifier := oidc.NewVerifierSet([]oidc.NamedIssuer{{URL: issuer.URL()}}, "dispatch", oidc.WithWaitArm(testwait.BoundArm(t)))
 			token := issuer.Mint(t, key, issuer.Claims(reader, "dispatch"))
 			database := storetest.Open(t)
 			read := func(boot bootConfig) (int, string) {

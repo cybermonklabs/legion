@@ -119,7 +119,8 @@ func (c *Client) buildREST() error {
 	// (restAnswer.QuotaBodySnapshot); then, in shared, the attempt record, the shared hold and the App's mark
 	// (githubrate.WithApp). Requests without a REST call (GraphQL and artifact storage) share the
 	// access line's count, the observer, the receipts and the counter, and read their own answers.
-	var network http.RoundTripper = requestObserverTransport{client: c, base: base, prefix: strings.TrimSuffix(origin.EscapedPath(), "/")}
+	prefix := strings.TrimSuffix(origin.EscapedPath(), "/")
+	var network http.RoundTripper = requestObserverTransport{client: c, base: base, prefix: prefix}
 	if c.rate != nil {
 		network = c.rate.ReceiptTransport(network)
 	}
@@ -144,6 +145,8 @@ func (c *Client) buildREST() error {
 				if req.Body != nil {
 					_ = req.Body.Close()
 				}
+				c.countRefused(call.caller, call.scope, req.Header.Get("Authorization"),
+					restResource(strings.TrimPrefix(req.URL.EscapedPath(), prefix)))
 				return nil, held
 			}
 		}
@@ -375,10 +378,37 @@ func (c *Client) heldLimit(ctx context.Context, scope string, read limitRead) *R
 	return nil
 }
 
+// countRefused counts a call the shared ledger's hold on scope refused before it was sent, which
+// no transport sees, among the calls of the process's github_rate messages under status class
+// refused and resource, the rate resource it would have spent (githubrate.Counter.Refused): under
+// the App where scope is the App's own, the scope of every call its JWT signs, as the REST
+// transport marks such a call it sends (githubrate.WithApp), and else under the installation of
+// the token authorization carries. A client with no Counter counts nothing.
+func (c *Client) countRefused(ctx context.Context, scope, authorization, resource string) {
+	if scope == c.appScope {
+		ctx = githubrate.WithApp(ctx, c.rateApp)
+	}
+	c.rate.Refused(ctx, authorization, resource)
+}
+
+// restResource is the rate resource GitHub spends a REST call to path, the path under the API's
+// origin, on: code_search for its code search, search for its other searches, and core for every
+// other endpoint (GitHub's "Rate limits for the REST API").
+func restResource(path string) string {
+	switch {
+	case strings.HasPrefix(path, "/search/code"):
+		return "code_search"
+	case strings.HasPrefix(path, "/search/"):
+		return "search"
+	}
+	return githubrate.Core
+}
+
 // recordRESTLimit records the limit a REST call met under scope. A primary limit is recorded as
 // one (Limits.RecordRESTPrimary), so it holds the scope's REST calls and not its GraphQL queries:
 // GitHub counts an installation's REST requests and its GraphQL points against separate primary
 // limits. A secondary limit, which GitHub shares between the two, holds both (Limits.Record).
+// Either is recorded with its cause (limitCause) and its hold reported (reportHold).
 func (c *Client) recordRESTLimit(ctx context.Context, scope string, limited *RateLimitError, primary bool) {
 	if c.limits == nil || scope == "" {
 		return
@@ -390,9 +420,12 @@ func (c *Client) recordRESTLimit(ctx context.Context, scope string, limited *Rat
 	if primary {
 		write = c.limits.RecordRESTPrimary
 	}
-	if err := write(record, scope, limited.Wait); err != nil {
+	recorded, err := write(record, scope, limited.Wait, limitCause(!primary))
+	if err != nil {
 		slog.Error("dispatch githubapp: GitHub's rate limit was not recorded; other processes may ask GitHub inside it", "scope", scope, "wait", limited.Wait, "error", err)
+		return
 	}
+	c.reportHold(recorded, 0)
 }
 
 func (c *Client) newRESTRequest(ctx context.Context, method, target, token string, options restOptions, body []byte) (*restCall, error) {
