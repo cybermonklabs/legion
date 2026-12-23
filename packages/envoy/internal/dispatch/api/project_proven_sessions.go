@@ -13,8 +13,8 @@ import (
 // (isIssueDaemon). The stored holder must have that proof before it can grant authority to a
 // session, even if the session proves its own identity. The status rule for a child, the
 // architect exception for a new child under a P0 parent, and result role attribution all
-// read the setting and publication proof together. A session's held reports
-// (refuseUnprovenHeldReport) are refused on a credential that does not prove that session.
+// read the setting and publication proof together. The held reports of a session of such a
+// project (refuseUnprovenHeldReport) are refused on a credential that does not prove that session.
 //
 // The two writes are not alike, on purpose. Turning the setting on makes a check stronger, so any
 // credential that may write the project's issues may turn it on: PUT

@@ -60,10 +60,9 @@ func init() {
 // opens, all through that generation's proxy, and the same Send given again is answered taken with
 // no second hand-over. The proxy logs no refusal in either generation, and the process it pinned is
 // the shim's direct child running the bridge's executable, with Claude Code under it.
+//
+//nolint:paralleltest // it writes the package variables roleHome (useRoleLayout), launcherExecutable (roleExecutable) and ptraceScopeFile (useTraceScope), and environment variables of the whole process (sessionDatabaseAt).
 func TestARealClaudeCodeBridgesJournalIsAdmittedThroughTheWriterProxy(t *testing.T) {
-	// Not parallel: it writes the package variables roleHome (useRoleLayout), launcherExecutable
-	// (roleExecutable) and ptraceScopeFile (useTraceScope), and environment variables of the whole
-	// process (sessionDatabaseAt).
 	claudeCode, legion := os.Getenv(liveClaudeCodeEnv), os.Getenv(liveLegionEnv)
 	if claudeCode == "" || legion == "" {
 		t.Skipf("%s and %s name no Claude Code and no legion to run", liveClaudeCodeEnv, liveLegionEnv)
