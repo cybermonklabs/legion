@@ -137,6 +137,13 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 // leaveSteps is every write of the leave but its drop of the reads nothing will use (leave).
 func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string) error {
 	e.logOnCommit(ctx, "workflow: issue left the workflow", "issue", issue.Key, "tree", issue.Tree, "status", status)
+	if claim.IsTreeRoot(issue.Key, issue.Tree) && status != "done" {
+		if err := e.store.EndTreeFlowRuns(ctx, tx, issue, e.now(), status); err != nil {
+			return err
+		}
+	} else if err := e.store.EndFlowRun(ctx, tx, issue, e.now(), status); err != nil {
+		return err
+	}
 	if err := e.endSlotBinding(ctx, tx, &issue); err != nil {
 		return err
 	}
@@ -1474,6 +1481,9 @@ func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.Linge
 	// that merge can no longer land, and the record keeps no mark of the close for the fact's settle
 	// to read (closeLinger, mergeCanLand).
 	if err := e.closeLinger(ctx, issue.Tree); err != nil {
+		return intake.Result{}, err
+	}
+	if err := e.store.EndTreeFlowRuns(ctx, tx, *issue, e.now(), "linger-closed"); err != nil {
 		return intake.Result{}, err
 	}
 	if err := e.warnKeptDecisionsOfAClosedTree(ctx, tx, *issue, handed); err != nil {

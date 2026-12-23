@@ -448,6 +448,9 @@ func (e *Engine) moveIntoTree(ctx context.Context, tx pgx.Tx, member, root recor
 	// open children goes with the generation it held a task's start in, owner and all
 	// (record.Issue.SetChildrenWait), as a todo member's fresh record holds none (enterChild): no
 	// task of the next run takes it.
+	if err := e.store.EndFlowRun(ctx, tx, member, e.now(), "parked"); err != nil {
+		return err
+	}
 	member.Tree, member.Project, member.Generation, member.OwnState = root.Tree, root.Project, next, record.IssueDone
 	member.LingerUntil, member.Ancestry = nil, nil
 	member.SetChildrenWait(nil)

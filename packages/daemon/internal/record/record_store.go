@@ -15,6 +15,9 @@ import (
 // Store contains only transactional operations. The caller owns each transaction so intake can
 // atomically deduplicate an event, update the record, and enqueue all of its effects.
 type Store interface {
+	OpenFlowRun(ctx context.Context, tx pgx.Tx, issue Issue, at time.Time, by string, holdsSlot bool) error
+	EndFlowRun(ctx context.Context, tx pgx.Tx, issue Issue, at time.Time, by string) error
+	EndTreeFlowRuns(ctx context.Context, tx pgx.Tx, root Issue, at time.Time, by string) error
 	MarkProcessed(ctx context.Context, tx pgx.Tx, source, eventID string) (fresh bool, err error)
 	// Processed reports whether source's event eventID is already marked (MarkProcessed), for a
 	// caller that must read the mark rather than take it: a catch-up that finds itself superseded

@@ -67,8 +67,8 @@ func writeFlowEnvelopeFixture(t *testing.T, path string) {
 		pr := map[string]any{
 			"number": float64(number), "title": name, "user": map[string]any{"login": author},
 			"html_url": fmt.Sprintf("https://github.com/%s/pull/%d", repo, number), "state": "open", "draft": false,
-			"head": map[string]any{"ref": branch, "sha": fmt.Sprintf("%040x", number), "repo": map[string]any{"full_name": headRepo}},
-			"base": map[string]any{"ref": "main", "repo": map[string]any{"full_name": repo}},
+			"head":   map[string]any{"ref": branch, "sha": fmt.Sprintf("%040x", number), "repo": map[string]any{"full_name": headRepo}},
+			"base":   map[string]any{"ref": "main", "repo": map[string]any{"full_name": repo}},
 			"merged": merged, "updated_at": "2026-12-23T06:38:23Z",
 		}
 		if action == "closed" {

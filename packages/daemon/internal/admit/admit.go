@@ -3720,6 +3720,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				}
 			}
 			now := a.now()
+			if err := a.openPromotedFlowRun(ctx, tx, candidate, now); err != nil {
+				return admitted, released, err
+			}
 			if takes {
 				// An entry carries whether its issue held a row when the line was built
 				// (record.LineEntry.Holds), and the line this loop reads holds each issue once,
@@ -4620,6 +4623,9 @@ func (a *Admission) returnMembersOfRunningTrees(ctx context.Context, tx pgx.Tx, 
 				"issue", root.Key, "generation", root.Generation)
 			continue
 		}
+		if err := a.store.OpenFlowRun(ctx, tx, root, a.now(), "admission", false); err != nil {
+			return wrote, err
+		}
 		if err := a.returnOwedMembers(ctx, tx, root, issues, facts.OwedRows, false, a.now()); err != nil {
 			return wrote, err
 		}
@@ -4889,6 +4895,11 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		}
 		if err != nil {
 			return err
+		}
+		if started {
+			if err := a.store.OpenFlowRun(ctx, tx, member, now, "admission", standing.carriedSlot); err != nil {
+				return err
+			}
 		}
 		if held {
 			continue

@@ -1,0 +1,27 @@
+-- The older daemon does not read this record and can run with it in place.
+-- Way back, with all daemons sharing the database stopped, discards the recorded run history:
+--
+-- begin;
+-- drop table if exists flow_runs;
+-- delete from schema_version where version = 20261223063823;
+-- commit;
+
+create table flow_runs (
+    id bigserial primary key,
+    project text not null,
+    issue text not null,
+    began_at timestamptz not null,
+    began_by text not null check (began_by in ('admission', 'resume', 'force', 'seed')),
+    ended_at timestamptz,
+    ended_by text,
+    delivered_at timestamptz,
+    delivery_repo text,
+    delivery_pr_repo text,
+    delivery_pr_number integer,
+    check ((ended_at is null) = (ended_by is null)),
+    check ((delivered_at is null and delivery_repo is null and delivery_pr_repo is null and delivery_pr_number is null)
+        or (delivered_at is not null and delivery_repo is not null and delivery_pr_repo is not null and delivery_pr_number is not null))
+);
+
+create unique index flow_runs_open_issue on flow_runs (project, issue) where ended_at is null;
+create index flow_runs_issue_history on flow_runs (project, issue);

@@ -41,6 +41,7 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	p.publishPull(fixture, "pr-12-opened", true)
 
 	p.d.stop()
+	rebindHeldPorts(t, &p.cfg)
 	p.boot()
 	p.wantInFlight("reboot", r11, r12, r13, r14)
 
