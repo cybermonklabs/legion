@@ -65,14 +65,14 @@ func newWriteReceiptWorld(t *testing.T) *writeReceiptWorld {
 		t.Fatalf("create direct Send: %d %s", created.Code, created.Body.String())
 	}
 	world.message = decodeBody[model.Message](t, created)
-	world.message.Deliveries[0] = relayOnce(t, world.server, world.database, world.message.ID, 1)
+	world.message.Deliveries[0] = relayUntilSettled(t, world.server, world.database, world.message.ID, 1)
 	return world
 }
 
-// relayOnce runs a relay-only outbox beside served until attempt of the message messageID has
+// relayUntilSettled runs a relay-only outbox beside served until attempt of the message messageID has
 // settled, and stops it: a create or a Retry commits its delivery intent and sends nothing
 // itself. The world then runs no outbox, so no event it compares is published behind it.
-func relayOnce(t *testing.T, served *server, database *store.Store, messageID string, attempt int) model.MessageDelivery {
+func relayUntilSettled(t *testing.T, served *server, database *store.Store, messageID string, attempt int) model.MessageDelivery {
 	t.Helper()
 	requireRelay(t, served)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -810,7 +810,7 @@ func TestWriteReceiptLookupsRunConcurrentlyWithinABoundAndReconcileInDueOrder(t 
 					t.Fatalf("create Send: %d %s", response.Code, response.Body.String())
 				}
 				world.message = decodeBody[model.Message](t, response)
-				world.message.Deliveries[0] = relayOnce(t, world.server, world.database, world.message.ID, 1)
+				world.message.Deliveries[0] = relayUntilSettled(t, world.server, world.database, world.message.ID, 1)
 				world.accept(t, "required")
 				row := dueWriteReceipt{message: world.message.ID, attempt: 1, session: session}
 				if err := world.database.Pool.QueryRow(t.Context(), `update message_deliveries
