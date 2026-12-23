@@ -13,6 +13,3 @@ import Engine.Proofs.R9.TerminalOriginFrame
 import Engine.Proofs.R9.TypedTerminalStamp
 import Engine.Proofs.R9.R9C
 import Engine.Proofs.R9.StopWitness
-import Engine.Proofs.R9.NoStrandingLocal
-import Engine.Proofs.R9.DrainServiceControls
-import Engine.Proofs.R9.PersonWaitWitness
