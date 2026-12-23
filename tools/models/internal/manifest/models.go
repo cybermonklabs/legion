@@ -185,12 +185,21 @@ type Depth struct {
 // Leg is one CI leg of a depth: a run of these stages of the model, which reports the checks they
 // decide.
 type Leg struct {
-	Name       string
-	Stages     []string
-	Properties []string
+	Name          string
+	Stages        []string
+	Properties    []string
+	Part          string
+	Members       []string
+	Shard, Shards uint64
 }
 
 func (l Leg) ChecksProperty(p Property) bool {
+	switch l.Part {
+	case "scripted", "faults", "witness":
+		return true
+	case "hold":
+		return p.Kind == "hold" && p.ChecksStage("simulate")
+	}
 	return (l.Properties == nil || slices.Contains(l.Properties, p.Name)) &&
 		slices.ContainsFunc(p.DecidingStages(), func(stage string) bool { return slices.Contains(l.Stages, stage) })
 }
@@ -328,11 +337,31 @@ func runnerDepth(o object) Depth {
 	if o.has("legs") {
 		legs = array(o, "legs", func(l object) Leg {
 			leg := Leg{Name: l.text("name"), Stages: texts(l, "stages")}
+			leg.Part, leg.Members = l.text("part"), texts(l, "members")
+			switch leg.Part {
+			case "scripted":
+				leg.Stages = []string{"typecheck", "test"}
+			case "inductive":
+				leg.Stages = []string{"inductive"}
+			case "hold", "witness", "faults":
+				leg.Stages = []string{"simulate"}
+			}
 			if l.has("properties") {
 				leg.Properties = texts(l, "properties")
 			}
 			return leg
 		})
+		totals, next := map[string]uint64{}, map[string]uint64{}
+		for _, leg := range legs {
+			totals[leg.Part]++
+		}
+		for i := range legs {
+			part := legs[i].Part
+			if part == "hold" || part == "witness" {
+				legs[i].Shard, legs[i].Shards = next[part], totals[part]
+				next[part]++
+			}
+		}
 	}
 	var inductive *Inductive
 	if o.has("inductive") {

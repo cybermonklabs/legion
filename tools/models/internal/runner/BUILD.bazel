@@ -6,6 +6,7 @@ go_library(
     srcs = [
         "apalache.go",
         "build.go",
+        "ci_parts.go",
         "clock.go",
         "cpus.go",
         "family.go",

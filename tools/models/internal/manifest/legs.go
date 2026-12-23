@@ -3,6 +3,7 @@ package manifest
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -52,6 +53,15 @@ func (v validator) legs(m object, facts modelFacts) error {
 		}
 		if len(items) < 2 {
 			return v.error(field, "expected two or more legs; a depth without legs runs in one")
+		}
+		if name == "ci" && slices.ContainsFunc(items, func(item any) bool {
+			leg, _ := item.(object)
+			return leg.has("part")
+		}) {
+			if err := v.ciParts(facts, d, items, field); err != nil {
+				return err
+			}
+			continue
 		}
 		runs := quintStagesAt(m, facts, name, d)
 		scoped := name == "deep" && slices.ContainsFunc(items, func(item any) bool {
@@ -209,6 +219,130 @@ func (v validator) legs(m object, facts modelFacts) error {
 						j, f.name, stage, field, leg, field, in["inductive"], f.violates))
 				}
 			}
+		}
+	}
+	return nil
+}
+
+// SampleShard splits the sample count and separates Quint's starting RNG counters by the
+// reviewed Slice F stride. Quint's random choices advance the counter within each shard.
+func SampleShard(base, total, index, count uint64) (seed, samples uint64, ok bool) {
+	const stride uint64 = 1 << 40
+	if count == 0 || count > total || index >= count || index > (^uint64(0)-base)/stride {
+		return 0, 0, false
+	}
+	samples = total / count
+	if index < total%count {
+		samples++
+	}
+	return base + index*stride, samples, true
+}
+
+// ciParts validates the separately timed checks of a simulate-only Quint CI depth. The
+// independently required baseline and fault parts together check the same controls as an
+// unpartitioned run; no fault part supplies evidence for an unpatched property.
+func (v validator) ciParts(facts modelFacts, d object, items []any, field string) error {
+	if !d.has("simulate") || d.has("exhaustive") || d.has("faults") ||
+		d.has("inductive") && d.obj("inductive").get("faults") != false {
+		return v.error(field, "parts require simulation without exhaustive, a fault module, or inductive fault checks")
+	}
+	want := map[string]set{"witness": {}, "faults": {}}
+	needed := map[string]bool{"scripted": true}
+	for _, p := range facts.props {
+		if !p.routing().ChecksAt("ci") {
+			continue
+		}
+		switch {
+		case p.goTest || p.temporal:
+			return v.error(field, "parts do not support Go or temporal properties")
+		case p.stage == "inductive":
+			needed["inductive"] = true
+		case p.kind == "hold":
+			needed["hold"] = true
+		case p.kind == "witness":
+			needed["witness"] = true
+			want["witness"][p.name] = true
+		default:
+			return v.error(field, "parts do not support property "+p.name)
+		}
+	}
+	for _, f := range facts.faults {
+		if len(f.tests) == 0 && slices.ContainsFunc(facts.props, func(p property) bool {
+			return p.name == f.violates && p.routing().ChecksAt("ci")
+		}) {
+			needed["faults"] = true
+			want["faults"][f.name] = true
+		}
+	}
+	assigned := map[string]set{"witness": {}, "faults": {}}
+	names, count := make(set), make(map[string]int)
+	for i, item := range items {
+		where := fmt.Sprintf("%s[%d]", field, i)
+		leg, err := v.fields(item, where, "name part", "members")
+		if err != nil {
+			return err
+		}
+		if err := v.unique(leg.get("name"), names, where+".name", modelIDPattern); err != nil {
+			return err
+		}
+		part := leg.text("part")
+		if !needed[part] {
+			return v.error(where+".part", "no CI checks for part "+part)
+		}
+		count[part]++
+		if (part == "scripted" || part == "inductive") && count[part] != 1 {
+			return v.error(where+".part", part+" must run exactly once")
+		}
+		if !leg.has("members") && part != "faults" {
+			continue
+		}
+		if want[part] == nil {
+			return v.error(where+".members", "only witness and faults parts name members")
+		}
+		members, err := v.array(leg, "members", where+".members")
+		if err != nil {
+			return err
+		}
+		if len(members) == 0 {
+			return v.error(where+".members", "expected a non-empty array")
+		}
+		for _, value := range members {
+			name, ok := value.(string)
+			if !ok || !want[part][name] {
+				return v.error(where+".members", fmt.Sprintf("%v is not a CI %s check", value, part))
+			}
+			if assigned[part][name] {
+				return v.error(where+".members", name+" is already assigned")
+			}
+			assigned[part][name] = true
+		}
+	}
+	for _, p := range facts.props {
+		if want["witness"][p.name] && !assigned["witness"][p.name] {
+			return v.error(field, "no witness part requires "+p.name)
+		}
+	}
+	for _, f := range facts.faults {
+		if want["faults"][f.name] && !assigned["faults"][f.name] {
+			return v.error(field, "no fault part checks "+f.name)
+		}
+	}
+	sim := d.obj("simulate")
+	base, seedErr := ParseSeed(sim.text("seed"))
+	samples, sampleErr := strconv.ParseUint(number(sim, "samples").String(), 10, 64)
+	for _, part := range []string{"scripted", "inductive", "hold", "witness", "faults"} {
+		n := count[part]
+		if n == 0 && needed[part] {
+			return v.error(field, "no part runs "+part)
+		}
+		if n == 0 || part != "hold" && part != "witness" {
+			continue
+		}
+		if sampleErr != nil || uint64(n) > samples {
+			return v.error(field, "more sample shards than samples")
+		}
+		if _, _, ok := SampleShard(base, samples, uint64(n-1), uint64(n)); seedErr != nil || !ok {
+			return v.error(field, "sample shard seed would overflow uint64")
 		}
 	}
 	return nil

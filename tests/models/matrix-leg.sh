@@ -15,6 +15,9 @@
 #     MODELS_TOOLS_DIR when set and otherwise installs tools in the test's own directory.
 #     LEGION_TEST_PG_DSN and DISPATCH_TEST_DATABASE_URL are empty unless the leg takes Postgres.
 #     The events and summary go to the test's undeclared outputs.
+#   tests/models/matrix-leg.sh part <models> <model>/<leg>
+#     Run a Quint CI part, which cannot use PostgreSQL. The model's runner validates the leg and
+#     installs Java only when its checks need it, so this path does not validate the catalog twice.
 #   tests/models/matrix-leg.sh listed <models> <leg id>...
 #     Fails, naming each, unless the ids `models select --depth ci` gives are the ids given.
 #   <models>  the models command (//tools/models/cmd/models).
@@ -24,34 +27,43 @@
 # (a usage error, or no single leg of the given id).
 set -euo pipefail
 
-usage='usage: matrix-leg.sh run <models> <leg id> | matrix-leg.sh listed <models> <leg id>...'
+usage='usage: matrix-leg.sh {run|part} <models> <leg id> | matrix-leg.sh listed <models> <leg id>...'
 mode=${1:?$usage}
 models=${2:?$usage}
 shift 2
 
 case $mode in
-  run)
+  run|part)
     [[ $# -eq 1 ]] || {
       echo "matrix-leg.sh: $usage" >&2
       exit 2
     }
     id=$1
-    legs=$("$models" select --depth ci "--model=${id%%/*}")
-    leg=$(jq -c --arg id "$id" '[.[] | select(.id == $id)] | if length == 1 then .[0] else empty end' <<<"$legs")
-    if [[ -z $leg ]]; then
-      echo "matrix-leg.sh: models select --depth ci --model=${id%%/*} gives no single leg $id: $legs" >&2
-      exit 2
-    fi
-    variables=(MODELS_JAVA=0 "MODELS_TOOLS_DIR=${MODELS_TOOLS_DIR:-$TEST_TMPDIR/model-tools}")
-    if [[ $(jq -r .java <<<"$leg") == true ]]; then
-      variables[0]=MODELS_JAVA=1
-    fi
-    if [[ $(jq -r .postgres <<<"$leg") != true ]]; then
+    variables=(MODELS_JAVA=1 "MODELS_TOOLS_DIR=${MODELS_TOOLS_DIR:-$TEST_TMPDIR/model-tools}")
+    if [[ $mode == part ]]; then
+      if [[ $id != ?*/?* ]]; then
+        echo "matrix-leg.sh: part needs a model/leg ID" >&2
+        exit 2
+      fi
       variables+=(LEGION_TEST_PG_DSN= DISPATCH_TEST_DATABASE_URL=)
+      command=(run "${id%%/*}" --leg "${id#*/}")
+    else
+      legs=$("$models" select --depth ci "--model=${id%%/*}")
+      leg=$(jq -c --arg id "$id" '[.[] | select(.id == $id)] | if length == 1 then .[0] else empty end' <<<"$legs")
+      if [[ -z $leg ]]; then
+        echo "matrix-leg.sh: models select --depth ci --model=${id%%/*} gives no single leg $id: $legs" >&2
+        exit 2
+      fi
+      if [[ $(jq -r .java <<<"$leg") != true ]]; then
+        variables[0]=MODELS_JAVA=0
+      fi
+      if [[ $(jq -r .postgres <<<"$leg") != true ]]; then
+        variables+=(LEGION_TEST_PG_DSN= DISPATCH_TEST_DATABASE_URL=)
+      fi
+      command=(run "$(jq -r .model <<<"$leg")")
+      name=$(jq -r .leg <<<"$leg")
+      [[ -z $name ]] || command+=(--leg "$name")
     fi
-    command=(run "$(jq -r .model <<<"$leg")")
-    name=$(jq -r .leg <<<"$leg")
-    [[ -z $name ]] || command+=(--leg "$name")
     out=${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel sets TEST_UNDECLARED_OUTPUTS_DIR}
     exec env "${variables[@]}" "$models" "${command[@]}" --depth ci --enforce-limit \
       --report "$out/formal-models.jsonl" --summary "$out/formal-models-summary.md"

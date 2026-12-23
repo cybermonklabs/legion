@@ -30,6 +30,7 @@ type Options struct {
 type Model struct {
 	manifest.Model
 	Stages        []string
+	Part          manifest.Leg
 	usesPinnedBun bool
 }
 
@@ -128,6 +129,9 @@ func filterModels(ctx context.Context, root string, catalog []manifest.Model, o 
 				return nil, &Error{fmt.Sprintf("%s: %s has no leg %s at %s; its legs there: %s", command, m.ID, o.Leg, o.Depth, cmp.Or(strings.Join(names, ", "), "none"))}
 			}
 			leg = l
+			if leg.Part != "" && len(o.Properties) != 0 {
+				return nil, &Error{command + ": a CI part runs its complete check; leave out --property"}
+			}
 		}
 		var stages []string
 		for _, stage := range stagesOf(m.Kind) {
@@ -149,7 +153,10 @@ func filterModels(ctx context.Context, root string, catalog []manifest.Model, o 
 		checksModel := leg.Stages != nil && (leg.Properties == nil || len(o.Properties) == 0) && slices.ContainsFunc(stages, func(s string) bool { return s == "typecheck" || s == "test" })
 		if len(stages) != 0 && (len(props) != 0 || checksModel) {
 			m.Properties = props
-			candidate := Model{Model: m, Stages: stages}
+			if leg.Part == "scripted" {
+				m.Faults = slices.DeleteFunc(slices.Clone(m.Faults), func(f manifest.Fault) bool { return !f.InTest() })
+			}
+			candidate := Model{Model: m, Stages: stages, Part: leg}
 			if checkBun &&
 				slices.ContainsFunc(m.Inputs, func(in manifest.Input) bool {
 					return in.Family != "" && len(in.Generate) != 0 && in.Generate[0] == "bun"

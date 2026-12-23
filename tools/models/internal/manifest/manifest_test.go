@@ -215,3 +215,31 @@ func repositoryRoot(t *testing.T) string {
 	}
 	return root
 }
+
+func TestCIPartsRequireEachWitnessAndFaultOnce(t *testing.T) {
+	f := newFixture(t)
+	ci := f.depth("ci")
+	delete(ci, "exhaustive")
+	ci["simulate"].(fields)["samples"] = 10000
+	legs := []fields{
+		{"name": "scripted", "part": "scripted"},
+		{"name": "hold-one", "part": "hold"},
+		{"name": "hold-two", "part": "hold"},
+		{"name": "witness-one", "part": "witness", "members": []string{"bothEntered"}},
+		{"name": "witness-two", "part": "witness"},
+		{"name": "controls", "part": "faults", "members": []string{"no-guard"}},
+	}
+	ci["legs"] = legs
+	f.valid(1)
+	delete(legs[3], "members")
+	f.refused("depths.ci.legs", "no witness part requires bothEntered")
+	legs[3]["members"] = []string{"bothEntered"}
+	legs[4]["members"] = []string{"bothEntered"}
+	f.refused("depths.ci.legs[4].members", "bothEntered is already assigned")
+	delete(legs[4], "members")
+	ci["legs"] = legs[:5]
+	f.refused("depths.ci.legs", "no fault part checks no-guard")
+	ci["legs"] = legs
+	ci["simulate"].(fields)["seed"] = "18446744073709551615"
+	f.refused("depths.ci.legs", "sample shard seed would overflow uint64")
+}
