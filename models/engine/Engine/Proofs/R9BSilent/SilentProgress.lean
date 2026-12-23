@@ -14,6 +14,8 @@ import Engine.Proofs.Outbox.StartDrainProgress
 import Engine.Proofs.Outbox.DrainProgress
 import Engine.Proofs.R9BSilent.ReplacementDebt
 import Engine.Proofs.R9BSilent.ArchitectSlot
+import Engine.Proofs.R9BSilent.OrdinaryCoverage
+import Engine.Proofs.R9BSilent.TypedWindow
 
 namespace Engine.V7.Contracts.Proofs.R9BSilent
 

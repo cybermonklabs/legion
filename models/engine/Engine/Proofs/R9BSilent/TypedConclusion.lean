@@ -6,7 +6,7 @@ namespace Engine.V7.Contracts.Proofs.R9BSilent
 open Engine.V6 TimedFleet
 open OpaqueModeDrain (Mode)
 
-private theorem nativeDutyWrite {s t : RuleRunner.State} {p event issue}
+theorem nativeDutyWrite {s t : RuleRunner.State} {p event issue}
     (scope : event.cutoverIssue = some issue)
     (actual : RuleRunner.Step Original s p (.drain event) t) :
     t.native.dutyDrain = Original.afterNativeDutyDrain s issue t.fleet event := by
@@ -16,7 +16,7 @@ private theorem nativeDutyWrite {s t : RuleRunner.State} {p event issue}
   subst issue
   rfl
 
-private theorem attachedDutyWrite {s t : RuleRunner.State} {p event issue}
+theorem attachedDutyWrite {s t : RuleRunner.State} {p event issue}
     (scope : s.modeIssue = some issue)
     (actual : RuleRunner.Step Original s p (.mode event) t) :
     t.native.dutyDrain = Original.afterAttachedDutyDrain s issue event := by
