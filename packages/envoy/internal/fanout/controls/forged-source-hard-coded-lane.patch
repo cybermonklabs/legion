@@ -7,26 +7,26 @@ TestTheCoreFollowsAMutantTableThatMovesEachFixedLane:
 
 --- a/packages/envoy/internal/fanout/protocol/route.go
 +++ b/packages/envoy/internal/fanout/protocol/route.go
-@@ -137,7 +137,21 @@ func (p *Partition) forged(src Source) bool {
- 		return false
+@@ -142,12 +142,21 @@ func (p *Partition) sourceWithheld(src Source) WithheldReason {
+ 		return ""
  	}
  	source, _, err := githubevent.ExactField(src.Data, "source")
--	return err != nil || !p.cfg.PublisherSourceAllowed(source, src.Subject)
-+	// Control forged-source-hard-coded-lane: the core names the two fixed lanes in place of
-+	// calling the table it is given.
-+	if err != nil {
-+		return true
-+	}
-+	if source == "" || source == "agent" {
-+		return false
-+	}
++	// Control forged-source-hard-coded-lane: the core names the two fixed lanes in place of calling
++	// the table it is given.
 +	lanes := map[string][]string{"dispatch": {"notifications.dispatch.", "envoy.roles.v1.send.dispatch."}, "github": {"notifications.github.", "notifications.ci."}}
++	allowed := source == "" || source == "agent"
 +	for _, prefix := range lanes[source] {
 +		if len(src.Subject) >= len(prefix) && src.Subject[:len(prefix)] == prefix {
-+			return false
++			allowed = true
 +		}
 +	}
-+	return true
- }
- 
- // forgedWithheld is the one withholding of forged source src, which names no context.
+ 	switch {
+ 	case errors.Is(err, githubevent.ErrPrototypeKey):
+ 		return WithheldPrototypeKey
+ 	case err != nil:
+ 		return WithheldAmbiguousKey
+-	case !p.cfg.PublisherSourceAllowed(source, src.Subject):
++	case !allowed:
+ 		return WithheldForgedSource
+ 	}
+ 	return ""

@@ -5,15 +5,20 @@ It must fail TestEveryPublisherSourceVectorIsCopiedOrWithheldAsTheTableSays:
 
 --- a/packages/envoy/internal/fanout/protocol/route.go
 +++ b/packages/envoy/internal/fanout/protocol/route.go
-@@ -136,8 +136,9 @@ func (p *Partition) forged(src Source) bool {
+@@ -141,14 +141,13 @@ func (p *Partition) sourceWithheld(src Source) WithheldReason {
  	if !p.cfg.SourceCheck {
- 		return false
+ 		return ""
  	}
 -	source, _, err := githubevent.ExactField(src.Data, "source")
--	return err != nil || !p.cfg.PublisherSourceAllowed(source, src.Subject)
-+	// Control forged-source-unchecked: the core skips the table.
 +	_, _, err := githubevent.ExactField(src.Data, "source")
-+	return err != nil
+ 	switch {
+ 	case errors.Is(err, githubevent.ErrPrototypeKey):
+ 		return WithheldPrototypeKey
+ 	case err != nil:
+ 		return WithheldAmbiguousKey
+-	case !p.cfg.PublisherSourceAllowed(source, src.Subject):
+-		return WithheldForgedSource
++		// Control forged-source-unchecked: the core skips the table.
+ 	}
+ 	return ""
  }
- 
- // forgedWithheld is the one withholding of forged source src, which names no context.
