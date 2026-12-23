@@ -358,7 +358,8 @@ func TestAKubernetesDaemonRefusesALegacyPerClaimSandboxBeforeItOpensItsStore(t *
 // of the budget and exited with `context deadline exceeded`.
 func TestAKubernetesDaemonOpensItsStoreAfterAClusterCheckThatUsedMostOfItsBudget(t *testing.T) {
 	t.Parallel()
-	const censusTakes = 22 * time.Second
+	const budget = 3 * time.Second
+	const censusTakes = budget * 22 / 30
 	var census sync.Once
 	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -406,7 +407,9 @@ func TestAKubernetesDaemonOpensItsStoreAfterAClusterCheckThatUsedMostOfItsBudget
 	defer cancel()
 	done := make(chan error, 1)
 	started := time.Now()
-	go func() { done <- run(ctx, cfg, quietLogger(), overrides{clock: stillClock{}, listen: heldListen}) }()
+	go func() {
+		done <- run(ctx, cfg, quietLogger(), overrides{clock: stillClock{}, listen: heldListen, bootTimeout: budget})
+	}()
 	// What follows the migration is not this test's: the runtime this configuration builds may
 	// refuse it (it names no session store), and the test stops the start once it reads the
 	// migration, so run may return before or after the stop, with anything but a refusal of the
@@ -444,8 +447,8 @@ func TestAKubernetesDaemonOpensItsStoreAfterAClusterCheckThatUsedMostOfItsBudget
 	if ended != nil && strings.Contains(ended.Error(), "connect to Postgres") {
 		t.Errorf("run = %v, want no refusal of the store it opened", ended)
 	}
-	if took <= bootTimeout {
-		t.Errorf("the database was migrated %s into the start, inside its first %s budget: the cluster check and the first attempt did not spend what this test is for", took, bootTimeout)
+	if took <= budget {
+		t.Errorf("the database was migrated %s into the start, inside its first %s budget: the cluster check and the first attempt did not spend what this test is for", took, budget)
 	}
 }
 
