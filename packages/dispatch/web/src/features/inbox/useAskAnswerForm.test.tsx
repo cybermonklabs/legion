@@ -688,6 +688,63 @@ test("a kept answer's landing lets the answered ask's draft go, words and pick",
   }
 });
 
+/** `open`'s card over `client` in a main region that takes the focus, as Dashboard draws it, after
+ *  a link outside the card. */
+function mainRegionPage(client: QueryClient, open: Ask) {
+  return (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <main tabIndex={-1}>
+          <a href="#parent">Parent</a>
+          <AskCard
+            ask={open}
+            getAskThread={async () => thread(open, [])}
+            initialThread={thread(open, [])}
+          />
+        </main>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
+// A reader who leaves the card while their kept answer's Retry is out has moved on from that
+// press, even once they come back. They press Retry by key, move the focus to a link outside the
+// card and back into the answer box with no press, and Dispatch then records the answer: the
+// record that takes the form's place leaves the focus on the body, not on the main region.
+test("guard: a kept answer's Retry pressed by key, whose reader left the card by focus() and came back, leaves the focus on the body when the form closes", async () => {
+  const open = answeredAsk({ answer: null, state: "open" });
+  const { key, kept } = await sentAnswer(open, "Ship", "Ship it today.");
+  const answerAsk = answerAskAnswers();
+  const { client, writes } = reloadWith(key, kept);
+  const page = render(mainRegionPage(client, open));
+  try {
+    const note = await screen.findByText(S3_ANSWER);
+    const retried = Promise.withResolvers<Ask>();
+    answerAsk.mockImplementation(() => retried.promise);
+    const retry = within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await userEvent.setup().keyboard("{Enter}");
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    act(() => screen.getByRole("link", { name: "Parent" }).focus());
+    const box = screen.getByLabelText("Your answer");
+    act(() => box.focus());
+    expect(box).toHaveFocus();
+    await act(async () => {
+      retried.resolve({
+        ...open,
+        answer: { ...firstAnswer, text: "Ship it today." },
+        state: "answered",
+      });
+    });
+    await waitFor(() => expect(screen.getByText(/Answered by/)).toBeInTheDocument());
+    await act(async () => {});
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    writes.clear();
+    page.unmount();
+  }
+});
+
 test("a kept answer that lands with no answer to give lets the box's words go while they are the ones it sent", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const { key, kept } = await sentAnswer(open, "Ship", "Ship it today.");

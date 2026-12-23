@@ -97,6 +97,10 @@ export function ArtifactHeader({
     return () => window.clearTimeout(timeout);
   }, [highlight]);
 
+  // One button, placed by the branch below: it leads the row's non-wrapping box where there is
+  // no version to diff, and sits before that box where there is one. It is held, not disabled,
+  // until the save answers. The dialog can close before then and return focus to this button.
+  // A disabled button would drop that focus onto the page's body.
   const nameVersion =
     toolbar === undefined ? null : (
       <button
@@ -105,7 +109,7 @@ export function ArtifactHeader({
         {...heldPress(toolbar.isNamingVersion, toolbar.requestNamedVersion)}
         type="button"
       >
-        Name version
+        {toolbar.isNamingVersion ? "Naming…" : "Name version"}
       </button>
     );
 

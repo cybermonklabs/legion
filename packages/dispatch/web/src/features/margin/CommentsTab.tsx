@@ -41,6 +41,9 @@ interface CommentsTabProps {
   arriving: boolean;
   artifactSlug: string;
   commentsError: boolean;
+  /** Whether the comments read is out: the Retry of its failure is held, and its press kept the
+   *  reader's, until that read ends (`QueryError`'s `retrying`). */
+  commentsFetching: boolean;
   commentsPending: boolean;
   decisions: readonly DecisionMarginItem[];
   expandedThreadKey: string | undefined;
@@ -83,7 +86,9 @@ export function MarginComposerSlot({
   composer: MarginComposer;
   hidden: boolean;
   isClosed: boolean;
-  onClose: (composer: MarginComposer) => void;
+  /** The compose ends: by the reader's own Close, Escape or Discard (`byReader`), or as its send
+   *  lands. */
+  onClose: (composer: MarginComposer, byReader: boolean) => void;
   onKindChange: (artifact: string, kind: ComposerKind) => string | undefined;
   onScreen: boolean;
 }): ReactNode {
@@ -130,7 +135,7 @@ export function MarginComposerSlot({
         frame="pt-3"
         kind={composer.kind}
         mutationKey={sendKey}
-        onClose={() => onClose(composer)}
+        onClose={(byReader) => onClose(composer, byReader)}
         onSent={() => {}}
         owner={composer.owner}
         replyTo={null}
@@ -210,6 +215,7 @@ export function CommentsTab({
   arriving,
   artifactSlug,
   commentsError,
+  commentsFetching,
   commentsPending,
   decisions,
   expandedThreadKey,
@@ -290,6 +296,7 @@ export function CommentsTab({
           <QueryError
             message="Could not load this document's comments."
             onRetry={onRetryComments}
+            retrying={commentsFetching}
           />
         ) : (
           <>

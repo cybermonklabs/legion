@@ -85,6 +85,7 @@ bun_script_test(
     ],
     data = [":typecheck_files"],
     overlay = API_GENERATED,
+    tools = ["node"],
 )
 
 filegroup(
