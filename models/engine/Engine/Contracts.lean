@@ -172,7 +172,8 @@ def DaemonHandler : TimedFleet.Event → Prop
   | .worker .. | .send _ | .timeout _ | .retire _
   | .parentDelivered .. | .base (.admission (.reserve _)) | .base (.admission (.release _))
   | .base (.work (.enqueue _)) | .base (.engine (.enqueue _))
-  | .base (.engine (.engine (.wakePersonWait _))) | .base (.engine (.engine (.nudgeArchitect _))) => True
+  | .base (.engine (.engine (.wakePersonWait _))) | .base (.engine (.engine (.nudgeArchitect _)))
+  | .finishRelease _ => True
   | _ => False
 
 def DispatchHandler : TimedFleet.Event → Prop
@@ -1137,8 +1138,14 @@ def OpaqueTrain {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
 
 abbrev Scenario (rules : Rules) := Runner rules → Boundary → Prop
 
+def ReleaseOperatorService {rules : Rules} (r : Runner rules) : Prop :=
+  ∀ n episode, (fleet (r.state n)).release = .active episode →
+    (r.state n).native.releaseEnds episode = none →
+    ∃ m ≥ n, (fleet (r.state m)).release = .active episode ∧
+      r.event m = .releaseEndInput episode
+
 def Temporal {rules : Rules} (r : Runner rules) : Prop :=
-  DaemonService r ∧ DispatchService r ∧ EnvoyService r ∧ ClockRuns r
+  DaemonService r ∧ DispatchService r ∧ EnvoyService r ∧ ClockRuns r ∧ ReleaseOperatorService r
 
 inductive Input where
   | ready (attempt : SessionId)
@@ -1222,7 +1229,7 @@ def FitsInputs {rules : Rules} (r : Runner rules) (input : InputTrace) : Prop :=
     ∃ m < n, ∃ actor, input.at m = some (.releaseQueued e actor) ∧
       (r.state n).native.pendingRelease = some (e, actor) ∧
       (timed (r.state (n + 1))).releaseActor = some actor) ∧
-  (∀ n e, Seen r n (.finishRelease e) → ∃ requested, input.at n = some (.releaseEnd requested) ∧ requested = e) ∧
+  (∀ n e, input.at n = some (.releaseEnd e) ↔ r.event n = .releaseEndInput e) ∧
   (∀ n id, r.event n = .request (.lose id) → input.at n = some (.wireLoss id)) ∧
   (∀ n, r.event n = .gap .disconnect → input.at n = some .disconnect) ∧
   (∀ n e, r.senderEvent n = none → r.owner n = .agent → timedEvent (r.event n) = some e → input.at n = some (.agent e)) ∧

@@ -33,6 +33,11 @@ structure NativeState where
   duties : NativeDuties.State := {}
   finalization : NativeFinalization.State := {}
   pendingRelease : Option (Nat × ReleaseActor) := none
+  releaseEnds : Table Nat Unit := fun _ => none
+
+def NativeState.recordReleaseEnd (s : NativeState) (release : Fleet.Release) (episode : Nat) : NativeState :=
+  if release = .active episode then { s with releaseEnds := put s.releaseEnds episode (some ()) }
+  else s
 
 def NativeState.ingest (s : NativeState) (now : Nat) (event : Ingress) : NativeState :=
   let buffered := { s with pendingInput := some event }
@@ -132,6 +137,7 @@ def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) 
     | .start .. | .worker .. | .send _ => rules.permitsCompetingStart s
     | .beginRelease ep => rules.permitsReleaseBegin s ep t
     | .base (.engine (.enqueue key)) => NativeTiming.parentEnvelope s.fleet t key limits
+    | .finishRelease episode => s.native.releaseEnds episode = some ()
     | .base (.engine (.engine (.answerAsk _))) | .parentDelivered .. => False
     | .base (.engine (.engine (.basisRecorded issue))) =>
       ∀ x y, s.fleet.fleet.engine.world.dispatch.issues issue = some x →
@@ -354,6 +360,7 @@ inductive Event where
   | duties (event : NativeDuties.Event)
   | finalization (event : NativeFinalization.Event)
   | queueRelease (episode : Nat) (actor : ReleaseActor)
+  | releaseEndInput (episode : Nat)
 
 def Event.capturedFleet : Event → Option TimedFleet.Event
   | .fleet event | .gap (.fleet event) => some event
@@ -572,6 +579,9 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
         s.native.finalization s.fleet p event next fleet)
       (keepsMode : s.keepsMode fleet) :
       Step rules s p (.finalization event) { s with fleet, native := { s.native with finalization := next } }
+  | releaseEndInput (s : State) (episode : Nat) :
+      Step rules s .daemon (.releaseEndInput episode) { s with
+        native := s.native.recordReleaseEnd s.fleet.fleet.release episode }
 
 theorem Step.dutyInputEffect {rules : Rules} {s t : State} {p duty attempt}
     (step : Step rules s p (.dutyInput duty attempt) t) :
@@ -700,6 +710,7 @@ theorem Step.keepsLimits {rules : Rules} {s t : State} {p e} (move : Step rules 
   | rfl
   | exact NativeState.ingestKeepsLimits _ _ _
   | exact NativeState.captureGapKeepsLimits _ _ _ _
+  | unfold NativeState.recordReleaseEnd; split <;> rfl
 
 /-- Intake records the arrival at the wall-clock sample already in the runner.
 It does not claim that the connection or retirement has happened. -/
@@ -753,6 +764,7 @@ theorem Step.preservesModeAttachment {rules : Rules} {s t : State} {p : Part} {e
   · exact ⟨rfl, fun _ => by assumption⟩
   · exact ⟨rfl, id⟩
   · exact ⟨rfl, fun _ => by assumption⟩
+  case releaseEndInput => exact ⟨rfl, id⟩
   all_goals exact ⟨rfl, fun _ => by assumption⟩
 
 abbrev Path (rules : Rules) := Fleet.Path (Step rules)
