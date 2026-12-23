@@ -67,8 +67,6 @@ func (r *repo) commit(files map[string]*string, parents ...string) string {
 	return r.git(env, "", append(args, r.git(env, "", "write-tree"))...)
 }
 
-// commitEntry writes a commit on parents whose tree is the first parent's with path set to data in
-// mode. Its entry goes through --index-info -z, so path may hold any byte but NUL, a newline too.
 func (r *repo) commitEntry(path, mode, data string, parents ...string) string {
 	r.t.Helper()
 	env := []string{"GIT_INDEX_FILE=" + filepath.Join(r.t.TempDir(), "index")}
@@ -130,8 +128,6 @@ func statusOf(t *testing.T, g Grouping, number int) Status {
 	return Status{}
 }
 
-// assertHeldForSquash checks that number waits for the synthetic base to land on the default
-// branch, its squash there not making the tree the plan tests in files.
 func assertHeldForSquash(t *testing.T, got Grouping, number int, files ...string) {
 	t.Helper()
 	s := statusOf(t, got, number)
@@ -727,7 +723,7 @@ func TestAnUpperLayerCanRevertEitherIndependentLowerHead(t *testing.T) {
 		name  string
 		in    Input
 		want  []int
-		held  []string // the files #3's squash differs in, where it waits
+		held  []string
 		fresh string
 	}{
 		{"active", Input{Base: main, Main: main, Candidates: []Candidate{
@@ -1452,8 +1448,6 @@ func TestHistoricalActiveLowerUsesItsOwnForkOnlyOnTheFirstRun(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				// The upper merged the chain head, which holds #2's x; its squash onto the
-				// default branch merges over main, where its x is no change.
 				assertHeldForSquash(t, got, 3, "x")
 				if len(got.Rounds) != 0 {
 					t.Fatalf("rounds %v, want none", roundMembers(got))
@@ -1612,7 +1606,7 @@ func TestACandidateWithSeveralSharedForksMergesOverThemAll(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name  string
-		chain *string // the chain's a after the group, nil for no change
+		chain *string
 		rides bool
 	}{
 		{"the squash agrees", nil, true},
