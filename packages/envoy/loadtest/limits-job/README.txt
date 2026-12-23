@@ -341,8 +341,10 @@ make-job.py <name> <script> [script args...] [--env K=V ...] [--deadline s] [--c
   signing key checked by its sha256, no cluster made or started; uv 0.13.5 installed by its release
   sha256 for the file store; zstd for the copy of the settled template;
   the script run as uid 1000 (Postgres refuses root) from /work/job, where lib.sh, run.sh, copy.sh,
-  stub-envoy.py and control-delay.patch arrive as one base64 tar.gz variable (JOB_FILES_TGZ,
-  under one variable's 128 KiB), and the image's name in JOB_IMAGE;
+  capture.sh, CompareRule's compare_carry.py, compare_physical.py and plan_statements.py,
+  stub-envoy.py and control-delay.patch arrive as one base64 tar.xz variable (JOB_FILES_BUNDLE, under
+  one variable's 128 KiB; tar and xz carry no time, so the same commit makes the same bundle), and the
+  image's name in JOB_IMAGE;
   labels owner sjawhar and project infra, each --label, the session label theorem.dev/omp-session (default the
   session that asked for the run, 01a23a5b-1079-749e-84dd-507769c2eaed: in a Legion pod PI_SESSION_ID
   names a subagent that ends before the Job) and its title annotation; theorem.dev/kind
@@ -398,6 +400,11 @@ run.sh BASE HEAD MEASURE: normally the phases, in order (its header lists them):
 copy.sh (sourced by run.sh): the copy of the settled template, stored by a producing run
   (SNAPSHOT_TEMPLATE=1) and restored by a later run at the same base (TEMPLATE_SNAPSHOT); "The copy of
   the settled template" below. tests/: its script tests and their controls.
+capture.sh (sourced by run.sh): the statement-capture run (STATEMENT_CAPTURE=1); "Statement capture"
+  below.
+compare_carry.py, compare_physical.py, plan_statements.py, test_carry_proof.py: CompareRule's carry
+  proof tools, taken unchanged: the capture comparison and the plan shapes, the physical readings and
+  the carry gate, the plan step that writes scan-list.txt, and their tests.
 stub-envoy.py <roster.json>: the listener of c-v1-same, after INFRA-6776's: port 0, reported on its
   first line; GET /v1/sessions, /v1/registry/<id> and /v1/interests/ from a roster of each seeded
   claim's and route's session, alternately live and unresponsive, at one fixed last_seen.
@@ -787,38 +794,80 @@ phase is unchanged, in H9's order, on clones of the restored template. A failed 
 before its first window, with no reading.
 
 The physical reading (copy_readings), at the producing run right before the stop and at each restore
-right after the start: one JSON line per relation of schema public, per pg_catalog relation that
-counted-relations.txt names (a staged input, so the list changes with no change here; lines that
-start with # are comments), and per TOAST table of either and that TOAST table's index (pg_toast,
-by reltoastrelid; toast_of names the relation it belongs to), since no plan names them. The measures
-come from the relation itself: blocks and bytes of the main fork (pg_relation_size) and a table's
-TOAST bytes; for a table, the visibility map's all-visible and all-frozen pages (pg_visibility); and
-the dead rows counted in the relation (pgstattuple's dead_tuple_count). Kind and access method,
-relpages, relallvisible, reltuples, n_live_tup, n_dead_tup and the vacuums (pg_stat_all_tables,
-which a clean stop keeps) are figures beside them. A listed relation the database does not hold is a
-line with present=false (the head-only relations, at a base). The two extensions are installed only
-in a throwaway clone made by file copy (the same pages, visibility map included), never in
-dispatch_seed; their pg_catalog fields read the clone's catalogs after that install. A producing run
-stops in its builds phase where the image lacks either extension; a restoring run names it
-(COPY-EXTENSIONS) and leaves those fields null. Files: 03-writes/physical-source.jsonl at the
-producing run (also in the object's copy/), 02-template/physical-restored.jsonl and
-physical-compare.txt at a restore; each PHYSICAL-READING line names its file. meta.json's lineage
-names the base the copy was seeded at and each base that has migrated it since (none, for a copy as
-seeded; COPY-LINEAGE at each restore).
+right after the start, each with autovacuum off and no autovacuum worker running (autovacuum_hold;
+on again before any later phase): the measures, by CompareRule's compare_physical.py read, which its
+carry gate reads (physical-<stage>.txt), for each relation of schema public, each pg_catalog relation
+that counted-relations.txt names (a staged input, so the list changes with no change here; lines
+that start with # are comments; a statement-capture run's scan-list.txt is such a list), and each
+such table's TOAST table and TOAST index (toast:<table>, toast-index:<table>, since their pg_toast
+names differ between copies and no plan names them): pages and bytes from the relation's files, and
+for a table its all-visible pages from its visibility map and its dead rows counted in the relation
+(pgstattuple). physical-<stage>.jsonl holds one line per relation with those measures and, as
+figures beside them, kind, access method, relpages, relallvisible, reltuples, n_live_tup, n_dead_tup
+and the vacuums (pg_stat_all_tables, read on dispatch_seed itself, whose counters a clean stop
+keeps). A listed relation the database does not hold is a line with present=false (the head-only
+relations, at a base). The two extensions are installed only in a throwaway clone made by file copy
+(the same pages, visibility map included), never in dispatch_seed or the stored copy; their
+pg_catalog measures read the clone's catalogs after that install. A producing run stops in its
+builds phase where the image lacks either extension; a restoring run names it (COPY-EXTENSIONS) and
+leaves the measures out. Files: 03-writes/physical-source.{txt,jsonl} at the producing run (also in
+the object's copy/), 02-template/physical-restored.{txt,jsonl} and physical-compare.txt at a
+restore; each PHYSICAL-READING line names its files, and PHYSICAL-COMPARE holds pages, bytes,
+all-visible pages and dead rows of each relation exactly to the copy's own source reading (a record,
+never a gate). The copies of B1 (infra-7290-copy-b1-ccd91893-bf47z) and B2
+(infra-7290-copy-b2-5b70d2ad-8cbxv) were made before the autovacuum hold and before these measures:
+their source readings are in the older form (blocks, vm_all_visible, dead_tuple_count), which
+PHYSICAL-COMPARE names and does not compare, and a relation autovacuum touched in their last seconds
+before the stop can differ from its restore; that is no defect of the copy, whose restored reading
+is what the carry gate uses. meta.json's lineage names the base the copy was seeded at and each base
+that has migrated it since (none, for a copy as seeded; COPY-LINEAGE at each restore).
+
+The plan shapes (clause 5 of the carry-proof rule). A restoring run with base-statements.jsonl staged
+(the base server's dry-pass texts of this code pair, a statement-capture run's 0N-forms/
+statements.jsonl) records, at the end of head-boot and before readback, the plan shape of each text
+on the restored copy, dispatch_seed, by CompareRule's compare_carry.py plan-shapes (EXPLAIN
+(GENERIC_PLAN, FORMAT JSON), which runs nothing): 04-head-boot/plan-shapes.jsonl and a PLAN-SHAPES
+line. A figure in the Job; the carry proof compares two such files (compare_carry.py compare-plans).
 
 To build a copy, run as "How to run it" says, with counted-relations.txt staged beside the other
 inputs and
   --env SNAPSHOT_TEMPLATE=1 --env STOP_AFTER=writes --env SCRIPTS_COMMIT=<the commit of these scripts>
+The tools are a pinned measuring commit (MEASURE, which meta.json records), replaced only when a
+base's schema refuses it; the producing run that replaces it adds
+  --env "TOOLS_REPLACES=<the replaced tools commit> <why, with the refusal's error line>"
+which COPY-TOOLS prints and meta.json keeps as tools.replaces.
 To restore it, add --env "TEMPLATE_SNAPSHOT=<object> <generation> <sha256>" from the producing run's
 COPY-STORED line, with the same shapes, writes, links read and workload staged (the same bytes: in/
 objects are deleted at 7 days, so a later run stages them again).
 
+Statement capture
+-----------------
+STATEMENT_CAPTURE=1, with TEMPLATE_SNAPSHOT naming the base's copy (capture.sh), is a run labelled
+not-a-reading, once per code pair (a frozen head and its base), off the critical path and before the
+frozen run: it restores the copy, boots the head (head-boot) and the base (readback) as the run does,
+and runs the base's and the head's dry passes (forms, forms-head) with log_min_duration_statement =
+0 for each pass alone, read back, then reset and read back (STATEMENT-LOG lines). It skips
+v1same-base, base-load, coverage, v1same-head and boot-read and stops after forms-head (STOP_AFTER),
+before any window; a timed run reads none of its files, and a timed run's dry passes log as ever.
+Each pass keeps what the Postgres log gained during it (statements.log.zst) and each distinct text
+the server logged once, with its count, total milliseconds and first parameters (statements.jsonl;
+session and transaction commands are counted, not kept). CompareRule's plan_statements.py plan then
+plans each pass's texts on the clone its server ran on (plans/scan-list.txt, plan-relations.tsv,
+plan-failures.tsv; a text that does not plan stops the run), and forms-head's scan-list.txt is the
+union of both passes': every table and index the generic plans scan, with each table's TOAST table
+and TOAST index, the carry proof's relation list. To run it, as a restoring run with
+  --env STATEMENT_CAPTURE=1 --env "TEMPLATE_SNAPSHOT=<object> <generation> <sha256>"
+and the restoring run's inputs (skeletons.json included: readback runs).
+
 The script tests, in the issue pod with no database: tests/test-copy.sh runs the bucket functions,
 the key and Postgres checks, the restore's gates (a damaged object, another copy's bytes under the
 object, a wrong generation, a short copy-gate count, an unsettled kept count), a whole restore with
-stubs for stack.sh and psql, the readings' absent relations and the file store's round trip through
-two moto servers; tests/controls.sh breaks each rule in a scratch copy of these scripts and requires
-its cases to fail.
+stubs for stack.sh and psql, the readings (measures on the clone, absent relations, a producing run
+without the extensions) and the file store's round trip through two moto servers; tests/test-capture.sh
+runs the statement log of a pass, the plan step and the plan shapes against a psql that answers as
+Postgres would; CompareRule's test_carry_proof.py tests its three tools (python3 -m unittest
+test_carry_proof, from this directory); tests/controls.sh breaks each rule in a scratch copy of these
+scripts and requires its cases to fail.
 
 The fill window
 ---------------

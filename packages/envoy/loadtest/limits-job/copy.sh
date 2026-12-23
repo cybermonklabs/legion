@@ -28,13 +28,16 @@ PG_CONF_FILES='postgresql.conf postgresql.auto.conf pg_hba.conf pg_ident.conf'
 FILE_STORE_PY=(uv run --no-project --exclude-newer 2026-12-03T00:00:00Z --with 'moto[server]==5.2.6' python3 -)
 
 # copy_mode_check: refuses a run that both stores and restores a copy, and a run of either without
-# counted-relations.txt, with a line in it that is no schema-qualified name, or (producing) without
-# SCRIPTS_COMMIT, the commit of these scripts that the copy records, or without pg_visibility and
-# pgstattuple in the image's Postgres (a restoring run names the one it lacks, and its reading leaves
-# those fields null). Keeps the list's names in COUNTED_NAMES (a JSON array) and COUNTED_SQL (an SQL
-# text[]). Run in the builds phase, so a bad list stops the run before the hours of the template.
+# counted-relations.txt, with a line in it that is no schema-qualified name (or such a name after
+# toast: or toast-index:, as a statement-capture run's scan-list.txt names a table's TOAST table and
+# index), or (producing) without SCRIPTS_COMMIT, the commit of these scripts that the copy records,
+# with TOOLS_REPLACES not '<full commit> <why>' (the pinned tools commit MEASURE replaces and why,
+# which meta.json records), or without pg_visibility and pgstattuple in the image's Postgres (a
+# restoring run names the one it lacks, and its reading leaves those measures out). Keeps the list's
+# names in COUNTED_NAMES (a JSON array) and COUNTED_SQL (an SQL text[]). Run in the builds phase, so
+# a bad list stops the run before the hours of the template.
 copy_mode_check() {
-  local name re='^[a-z_][a-z0-9_$]*\.[a-z_][a-z0-9_$]*$' object generation sha share extension missing=''
+  local name re='^(toast:|toast-index:)?[a-z_][a-z0-9_$]*\.[a-z_][a-z0-9_$]*$' object generation sha share extension missing=''
   local -a names=()
   [ -z "${SNAPSHOT_TEMPLATE:-}" ] || [ -z "${TEMPLATE_SNAPSHOT:-}" ] ||
     fail "SNAPSHOT_TEMPLATE and TEMPLATE_SNAPSHOT: a run stores a copy or restores one, not both"
@@ -64,6 +67,11 @@ copy_mode_check() {
   if [ -n "${SNAPSHOT_TEMPLATE:-}" ]; then
     [[ ${SCRIPTS_COMMIT:-} =~ ^[0-9a-f]{40}$ ]] ||
       fail "SNAPSHOT_TEMPLATE needs SCRIPTS_COMMIT, the full commit of these scripts, which the copy's meta.json records"
+    if [ -n "${TOOLS_REPLACES:-}" ]; then
+      [[ $TOOLS_REPLACES =~ ^[0-9a-f]{40}\ +[^\ ] ]] ||
+        fail "TOOLS_REPLACES='$TOOLS_REPLACES': want '<the replaced tools commit> <why>'"
+      say "COPY-TOOLS $MEASURE replaces ${TOOLS_REPLACES%% *}: ${TOOLS_REPLACES#* }"
+    fi
     say "COPY-MODE produce: the writes phase stores the copy; counted relations ${#names[@]}; scripts $SCRIPTS_COMMIT"
   else
     read -r object generation sha <<< "$TEMPLATE_SNAPSHOT"
@@ -148,85 +156,97 @@ copy_key_check() {
   say "COPY-KEY base $BASE binary $binary, inputs $(for name in $COPY_INPUTS; do printf '%s=%s ' "$name" "$(input_sha "$name" | cut -c1-12)"; done)first issue $got, RNG_SEED $RNG_SEED: the copy's"
 }
 
-# copy_readings DB STAGE OUT: the physical state of DB as a JSON lines file OUT, one line per relation
-# of schema public, per pg_catalog relation that counted-relations.txt names, and per TOAST table of
-# either and that TOAST table's index (schema pg_toast, by reltoastrelid: no plan names them, and the
-# reads of long values read them; toast_of names the relation they belong to): the measures, from
-# the relation's files: blocks and bytes of its main fork (pg_relation_size) and a table's TOAST
-# table's whole size; for a table, the visibility map's all-visible and all-frozen pages
-# (pg_visibility_map_summary); the dead rows counted in the relation (pgstattuple's
-# dead_tuple_count, a table's or a btree index's); and, as figures beside them, its kind and access
-# method, relpages, relallvisible and reltuples (pg_class), n_live_tup, n_dead_tup and its vacuums
-# (pg_stat_all_tables, which a clean stop keeps). A relation the list names that DB does not hold is
-# one line with present=false. pg_visibility and pgstattuple are installed only in a throwaway clone
-# of DB (a file copy: the same pages, visibility map included), so DB, the template every phase
-# clones, gains no extension; the clone's catalogs hold the two extensions, so its pg_catalog lines of
-# those fields read the catalogs after that install. An extension the image lacks is named
-# unavailable, and its fields are null, except in a producing run, which stops: every copy is stored
-# with its readings. STAGE names the reading (source, restored). Prints a PHYSICAL-READING line.
+# autovacuum_hold: no autovacuum from here (autovacuum = off, reloaded and read back, each running
+# worker ended), so that a physical reading describes the pages that stay until the copy is taken,
+# or until the reading ends; autovacuum on its own schedule could vacuum a relation between the two.
+# autovacuum_release turns it on again (reset, read back) before any later phase.
+autovacuum_hold() {
+  local now tries
+  q postgres 'alter system set autovacuum = off' > /dev/null && q postgres 'select pg_reload_conf()' > /dev/null || fail "turn autovacuum off"
+  for tries in $(seq 1 30); do
+    now=$(q postgres 'show autovacuum') && [ "$now" = off ] && break
+    sleep 1
+  done
+  [ "$now" = off ] || fail "autovacuum reads '$now' after the reload, not off"
+  for tries in $(seq 1 30); do
+    now=$(q postgres "select count(pg_terminate_backend(pid)) from pg_stat_activity where backend_type = 'autovacuum worker'") || fail "end the autovacuum workers"
+    [ "$now" = 0 ] && break
+    sleep 1
+  done
+  [ "$now" = 0 ] || fail "autovacuum workers still run 30 s after autovacuum = off"
+  say "AUTOVACUUM off for the physical reading, no worker running"
+}
+
+autovacuum_release() {
+  local now tries
+  q postgres 'alter system reset autovacuum' > /dev/null && q postgres 'select pg_reload_conf()' > /dev/null || fail "turn autovacuum on again"
+  for tries in $(seq 1 30); do
+    now=$(q postgres 'show autovacuum') && [ "$now" = on ] && break
+    sleep 1
+  done
+  [ "$now" = on ] || fail "autovacuum reads '$now' after the reset, not on"
+  say "AUTOVACUUM on again"
+}
+
+# physical_measures DB: compare_physical.py read (CompareRule's, beside these scripts) on DB, whose
+# search path then reaches the schema copy_readings that holds pg_visibility and pgstattuple: every
+# relation of schema public, then the pg_catalog relations counted-relations.txt names, each with its
+# TOAST table and TOAST index.
+physical_measures() {
+  local catalog st
+  local -a psql=(-h 127.0.0.1 -p "$(pg_port)" -U postgres -d "$1")
+  catalog=$(mktemp "$TMPDIR/catalog-relations.XXXXXX") || return 1
+  jq -r '.[] | select(startswith("pg_catalog."))' <<< "$COUNTED_NAMES" > "$catalog" &&
+    PATH="$PGBIN:$PATH" PGOPTIONS='-c search_path=public,copy_readings' python3 "$here/compare_physical.py" read "${psql[@]}" &&
+    { [ ! -s "$catalog" ] || PATH="$PGBIN:$PATH" PGOPTIONS='-c search_path=public,copy_readings' python3 "$here/compare_physical.py" read --relations "$catalog" "${psql[@]}"; }
+  st=$?
+  rm -f "$catalog"
+  return "$st"
+}
+
+# copy_readings DB STAGE OUT: the physical state of DB, as OUT.txt and OUT.jsonl. OUT.txt holds the
+# measures in compare_physical.py's form (physical_measures), which its gate reads: for each relation
+# of schema public, each pg_catalog relation counted-relations.txt names, and each such table's TOAST
+# table and TOAST index (toast:<table>, toast-index:<table>: their pg_toast names differ between
+# copies), its pages and bytes from its files and, for a table, its all-visible pages from its
+# visibility map and its dead rows counted in the relation (pgstattuple). OUT.jsonl holds one line per
+# relation with those measures and, as figures beside them, its kind, access method, relpages,
+# relallvisible, reltuples (pg_class), n_live_tup, n_dead_tup and its vacuums (pg_stat_all_tables, read
+# on DB itself: a clone has no counters, and a clean stop keeps DB's); a relation the list names that
+# DB does not hold is a line with present=false. pg_visibility and pgstattuple are installed only in a
+# throwaway clone of DB (a file copy: the same pages, visibility map included), so DB, the template
+# every phase clones, and the stored copy never hold them; the clone's catalogs do, so its pg_catalog
+# measures read those catalogs after that install. An extension the image lacks is named unavailable
+# and the measures are left out, except in a producing run, which stops: every copy is stored with
+# its readings. Run between autovacuum_hold and autovacuum_release. STAGE names the reading (source,
+# restored). Prints a PHYSICAL-READING line.
 copy_readings() {
-  local db=$1 stage=$2 out=$3 dir started=$SECONDS clone=copy_readings vm=available dead=available rels
+  local db=$1 stage=$2 out=$3 dir started=$SECONDS clone=copy_readings vm=available dead=available measured=yes
   dir=$(mktemp -d "$TMPDIR/readings.XXXXXX") || fail "make a directory for the $stage reading"
-  rels="with base as (
-    select c.oid from pg_class c join pg_namespace n on n.oid = c.relnamespace
-    where n.nspname = 'public' or (n.nspname || '.' || c.relname) = any ($COUNTED_SQL)
-  ), rels as (
-    select b.oid, null::text as toast_of from base b
-    union all
-    select c.reltoastrelid, n.nspname || '.' || c.relname from base b join pg_class c on c.oid = b.oid
-      join pg_namespace n on n.oid = c.relnamespace where c.reltoastrelid <> 0
-    union all
-    select i.indexrelid, n.nspname || '.' || c.relname from base b join pg_class c on c.oid = b.oid
-      join pg_namespace n on n.oid = c.relnamespace join pg_index i on i.indrelid = c.reltoastrelid where c.reltoastrelid <> 0
-  )"
   cat > "$dir/catalog.sql" <<SQL
-$rels
+with base as (
+  select c.oid, n.nspname || '.' || c.relname as name, c.reltoastrelid from pg_class c join pg_namespace n on n.oid = c.relnamespace
+  where n.nspname = 'public' or (n.nspname || '.' || c.relname) = any ($COUNTED_SQL)
+), rels as (
+  select b.oid, b.name, null::text as toast_of from base b
+  union all
+  select b.reltoastrelid, 'toast:' || b.name, b.name from base b where b.reltoastrelid <> 0
+  union all
+  select i.indexrelid, 'toast-index:' || b.name, b.name from base b join pg_index i on i.indrelid = b.reltoastrelid where b.reltoastrelid <> 0
+)
 select json_build_object(
-    'relation', n.nspname || '.' || c.relname,
-    'toast_of', r.toast_of,
-    'listed', (n.nspname || '.' || c.relname) = any ($COUNTED_SQL),
-    'present', true,
+    'relation', r.name, 'toast_of', r.toast_of, 'listed', r.name = any ($COUNTED_SQL), 'present', true,
     'kind', case c.relkind when 'r' then 'table' when 'i' then 'index' when 'S' then 'sequence' when 't' then 'toast table'
       when 'm' then 'materialized view' when 'p' then 'partitioned table' when 'I' then 'partitioned index'
       when 'v' then 'view' when 'c' then 'composite type' when 'f' then 'foreign table' else c.relkind::text end,
-    'am', a.amname,
-    'relpages', c.relpages, 'relallvisible', c.relallvisible, 'reltuples', c.reltuples,
-    'blocks', case when c.relkind in ('r', 'i', 'S', 't', 'm') then pg_relation_size(c.oid) / current_setting('block_size')::bigint end,
-    'bytes', case when c.relkind in ('r', 'i', 'S', 't', 'm') then pg_relation_size(c.oid) end,
-    'toast_bytes', case when c.reltoastrelid <> 0 then pg_total_relation_size(c.reltoastrelid) end,
-    'n_live_tup', s.n_live_tup, 'n_dead_tup', s.n_dead_tup,
-    'vacuum_count', s.vacuum_count, 'autovacuum_count', s.autovacuum_count,
+    'am', a.amname, 'relpages', c.relpages, 'relallvisible', c.relallvisible, 'reltuples', c.reltuples,
+    'n_live_tup', s.n_live_tup, 'n_dead_tup', s.n_dead_tup, 'vacuum_count', s.vacuum_count, 'autovacuum_count', s.autovacuum_count,
     'last_vacuum', s.last_vacuum, 'last_autovacuum', s.last_autovacuum)
   from rels r
   join pg_class c on c.oid = r.oid
-  join pg_namespace n on n.oid = c.relnamespace
   left join pg_am a on a.oid = c.relam
   left join pg_stat_all_tables s on s.relid = c.oid
-  order by n.nspname, c.relname;
-SQL
-  cat > "$dir/clone.sql" <<SQL
-create function pg_temp.copy_vm(r regclass, out all_visible bigint, out all_frozen bigint) language plpgsql as \$f\$
-begin
-  select v.all_visible, v.all_frozen into all_visible, all_frozen from copy_readings.pg_visibility_map_summary(r) v;
-exception when others then
-  all_visible := null;
-  all_frozen := null;
-end \$f\$;
-create function pg_temp.copy_dead(r regclass) returns bigint language plpgsql as \$f\$
-begin
-  return (select t.dead_tuple_count from copy_readings.pgstattuple(r) t);
-exception when others then
-  return null;
-end \$f\$;
-$rels
-select json_build_object('relation', n.nspname || '.' || c.relname,
-    'vm_all_visible', v.all_visible, 'vm_all_frozen', v.all_frozen, 'dead_tuple_count', d.dead)
-  from rels r
-  join pg_class c on c.oid = r.oid
-  join pg_namespace n on n.oid = c.relnamespace
-  left join lateral (select * from pg_temp.copy_vm(c.oid) where c.relkind in ('r', 't', 'm')) v on true
-  left join lateral (select pg_temp.copy_dead(c.oid) as dead where c.relkind in ('r', 't', 'm', 'i', 'S')) d on true
-  order by n.nspname, c.relname;
+  order by r.name;
 SQL
   qf "$db" "$dir/catalog.sql" > "$dir/catalog.jsonl" || fail "the $stage physical reading of $db"
   q postgres "drop database if exists $clone" > /dev/null &&
@@ -235,32 +255,57 @@ SQL
     fail "make $clone, a clone of $db, for the $stage reading's extensions"
   q "$clone" 'create extension pg_visibility with schema copy_readings' > /dev/null 2>&1 || vm=unavailable
   q "$clone" 'create extension pgstattuple with schema copy_readings' > /dev/null 2>&1 || dead=unavailable
-  [ -z "${SNAPSHOT_TEMPLATE:-}" ] || [ "$vm $dead" = 'available available' ] ||
-    fail "the $stage reading: pg_visibility $vm, pgstattuple $dead in this Postgres; a copy is stored only with its readings"
-  qf "$clone" "$dir/clone.sql" > "$dir/clone.jsonl" || fail "the $stage reading of the visibility map and dead tuples on $clone"
+  if [ "$vm $dead" != 'available available' ]; then
+    [ -z "${SNAPSHOT_TEMPLATE:-}" ] ||
+      fail "the $stage reading: pg_visibility $vm, pgstattuple $dead in this Postgres; a copy is stored only with its readings"
+    measured=no
+    : > "$out.txt"
+  else
+    physical_measures "$clone" > "$out.txt" || fail "the $stage reading's measures on $clone (compare_physical.py read)"
+  fi
   q postgres "drop database $clone" > /dev/null || fail "drop $clone"
-  jq -cn --slurpfile cat "$dir/catalog.jsonl" --slurpfile ext "$dir/clone.jsonl" --argjson listed "$COUNTED_NAMES" '
-    ($ext | map({key: .relation, value: del(.relation)}) | from_entries) as $e
-    | ($cat | map({key: .relation, value: true}) | from_entries) as $have
-    | ($cat[] | . + ($e[.relation] // {vm_all_visible: null, vm_all_frozen: null, dead_tuple_count: null})),
-      ($listed[] | select($have[.] | not) | {relation: ., listed: true, present: false})' > "$out" ||
-    fail "write the $stage reading $out"
+  python3 - "$out.txt" "$dir/catalog.jsonl" "$COUNTED_NAMES" "$out.jsonl" <<'READINGS' || fail "write the $stage reading $out.jsonl"
+import json, sys
+measures_path, catalog_path, listed, out_path = sys.argv[1:5]
+measures = {}
+for line in open(measures_path):
+    if not line.strip():
+        continue
+    kind, name, *pairs = line.split()
+    got = dict(p.split("=", 1) for p in pairs if "=" in p)
+    measures[name] = {k: (int(got[k]) if got[k].isdigit() else got[k]) if k in got else None for k in ("pages", "bytes", "all_visible", "dead")}
+empty = {"pages": None, "bytes": None, "all_visible": None, "dead": None}
+have = set()
+with open(out_path, "w") as out:
+    for row in map(json.loads, open(catalog_path)):
+        have.add(row["relation"])
+        out.write(json.dumps({**row, **measures.get(row["relation"], empty)}) + "\n")
+    for name in json.loads(listed):
+        if name not in have:
+            out.write(json.dumps({"relation": name, "listed": True, "present": False}) + "\n")
+READINGS
   rm -rf "$dir"
-  say "PHYSICAL-READING stage=$stage database=$db file=$out relations=$(jq -s 'map(select(.present)) | length' "$out") listed=$(jq -s 'map(select(.listed and .present)) | length' "$out") listed_absent=$(jq -s 'map(select(.present | not)) | length' "$out") pg_visibility=$vm pgstattuple=$dead seconds=$((SECONDS - started))"
+  say "PHYSICAL-READING stage=$stage database=$db files=$out.txt,$out.jsonl relations=$(jq -s 'map(select(.present)) | length' "$out.jsonl") measured=$(grep -c '' "$out.txt") listed=$(jq -s 'map(select(.listed and .present)) | length' "$out.jsonl") listed_absent=$(jq -s 'map(select(.present | not)) | length' "$out.jsonl") pg_visibility=$vm pgstattuple=$dead measures=$measured seconds=$((SECONDS - started))"
 }
 
-# copy_physical_compare SOURCE RESTORED OUT: each relation's physical fields in the restored reading
-# against the producing run's (a record beside the gates, never one of them): OUT holds one line per
-# relation that differs or is in one reading alone, and a PHYSICAL-COMPARE line counts them.
+# copy_physical_compare SOURCE RESTORED OUT: each relation's measures in the restored reading (its
+# JSON lines) against the producing run's, exactly (a record beside the gates, never one of them):
+# OUT holds one line per relation that differs or is in one reading alone, and a PHYSICAL-COMPARE
+# line counts them.
 copy_physical_compare() {
   local line
   line=$(python3 - "$@" <<'PHYSICAL_COMPARE'
 import json, sys
-fields = ("blocks", "bytes", "toast_bytes", "vm_all_visible", "vm_all_frozen", "dead_tuple_count")
+fields = ("pages", "bytes", "all_visible", "dead")
 def load(path):
     with open(path) as f:
         return {r["relation"]: r for r in map(json.loads, f) if r.get("present")}
 source, restored = load(sys.argv[1]), load(sys.argv[2])
+if source and not any("pages" in r for r in source.values()):
+    # A source reading with no pages field (blocks, vm_all_visible, dead_tuple_count, pg_toast names)
+    # was taken in another form: it is named, not held to these fields.
+    print("not compared: the copy's source reading is of the older form (blocks, vm_all_visible, dead_tuple_count)")
+    sys.exit(0)
 same = differ = listed_differ = 0
 with open(sys.argv[3], "w") as out:
     for name in sorted(source.keys() | restored.keys()):
@@ -279,7 +324,21 @@ with open(sys.argv[3], "w") as out:
 print(f"same={same} differ={differ} listed_differ={listed_differ}")
 PHYSICAL_COMPARE
 ) || fail "compare the restored physical reading with the copy's"
-  say "PHYSICAL-COMPARE $line (fields: relpages relallvisible blocks bytes toast_bytes n_dead_tup vm_all_visible vm_all_frozen dead_tuple_count; each difference in $3)"
+  say "PHYSICAL-COMPARE $line (fields: pages bytes all_visible dead; each difference in $3)"
+}
+
+# copy_plan_shapes STATEMENTS OUT: the plan shape of each statement text of STATEMENTS (the base
+# server's dry pass, as a statement-capture run for this code pair kept it, staged as
+# base-statements.jsonl) on the restored copy, dispatch_seed, by compare_carry.py plan-shapes
+# (CompareRule's, beside these scripts: EXPLAIN (GENERIC_PLAN, FORMAT JSON), which runs nothing). A
+# figure that decides nothing in this Job: a text that does not plan is named and the run goes on.
+copy_plan_shapes() {
+  local started=$SECONDS
+  if PATH="$PGBIN:$PATH" python3 "$here/compare_carry.py" plan-shapes "$1" "$2" -h 127.0.0.1 -p "$(pg_port)" -U postgres -d dispatch_seed > "$2.log" 2>&1; then
+    say "PLAN-SHAPES $(grep -c '' "$2") texts of $(grep -c '' "$1") planned on dispatch_seed (the restored copy) into $2 in $((SECONDS - started)) s"
+  else
+    say "PLAN-SHAPES-FAILED compare_carry.py plan-shapes on dispatch_seed: $(tail -n 3 "$2.log" | tr '\n' ' ') (a figure; the run goes on)"
+  fi
 }
 
 # file_store_py ACTION DIR: moto's objects out of the running file store into DIR (export) or from DIR
@@ -398,7 +457,8 @@ copy_lineage() {
 
 # copy_meta IDENTITY OUT: meta.json, the copy's key and record: the base (commit, binary sha256,
 # newest migration); the lineage (copy_lineage); the tools (the measuring commit loadgen and the seed
-# are built from, loadgen's sha256, the seed's and the loadtest package's trees); these scripts
+# are built from, loadgen's sha256, the seed's and the loadtest package's trees, and the pinned tools
+# commit it replaces with why, TOOLS_REPLACES, or null); these scripts
 # (SCRIPTS_COMMIT and the sha256 of the Job's file bundle); every staged input's sha256 and the
 # workload's; RNG_SEED; Postgres (copy_identity) and the image; the drain's evidence (the template
 # wait's initial and final READINESS lines, its seconds, the KEPT-SETTLED line); c-v1-same's message
@@ -411,10 +471,10 @@ copy_meta() {
   jq -n \
     --arg base "$BASE" --arg base_sha "$(jq -r .dispatch_binary_sha256 "$BIN/dispatch-base.json")" \
     --arg newest "$(jq -r .newest_migration "$BIN/dispatch-base.json")" \
-    --arg tools "$MEASURE" --arg loadgen "$(sha256sum "$BIN/loadgen" | cut -d' ' -f1)" \
+    --arg tools "$MEASURE" --arg loadgen "$(sha256sum "$BIN/loadgen" | cut -d' ' -f1)" --arg replaces "${TOOLS_REPLACES:-}" \
     --arg seed_tree "$(git -C "$SRC" rev-parse "$MEASURE:packages/envoy/internal/dispatch/cmd/seed-issue-shape" 2> /dev/null)" \
     --arg loadtest_tree "$(git -C "$SRC" rev-parse "$MEASURE:packages/envoy/loadtest" 2> /dev/null)" \
-    --arg scripts "$SCRIPTS_COMMIT" --arg bundle "$(base64 -d <<< "${JOB_FILES_TGZ:-}" | sha256sum | cut -d' ' -f1)" \
+    --arg scripts "$SCRIPTS_COMMIT" --arg bundle "$(base64 -d <<< "${JOB_FILES_BUNDLE:-}" | sha256sum | cut -d' ' -f1)" \
     --argjson inputs "$(copy_inputs_json)" --arg workload "$(sha256sum "$WORKLOAD" | cut -d' ' -f1)" \
     --arg first "$(jq -r '.cohort[0]' "$WORKLOAD")" --arg rng "$RNG_SEED" \
     --argjson postgres "$identity" --arg image "${JOB_IMAGE:-unknown}" --argjson lineage "$lineage" \
@@ -429,7 +489,9 @@ copy_meta() {
     def control($k): $control | split("\n") | map(select(startswith($k + ":"))) | first // "" | sub("^[^:]*: *"; "");
     {format: "infra-7290-copy/1", method: "clean-stop",
      base: {commit: $base, binary_sha256: $base_sha, newest_migration: $newest}, lineage: $lineage,
-     tools: {commit: $tools, loadgen_sha256: $loadgen, seed_tree: $seed_tree, loadtest_tree: $loadtest_tree},
+     tools: {commit: $tools, loadgen_sha256: $loadgen, seed_tree: $seed_tree, loadtest_tree: $loadtest_tree,
+             replaces: (if $replaces == "" then null
+                        else ($replaces | capture("^(?<commit>[0-9a-f]{40}) +(?<why>.*)$")) end)},
      scripts: {commit: $scripts, bundle_sha256: $bundle},
      inputs: $inputs, workload_sha256: $workload, workload_first_issue: $first, rng_seed: $rng,
      postgres: $postgres, image: $image,
@@ -438,17 +500,18 @@ copy_meta() {
      clean_stop: {cluster_state: control("Database cluster state"), latest_checkpoint: control("Latest checkpoint location"),
                   system_identifier: control("Database system identifier"), data_checksums: control("Data page checksum version")},
      file_store: $files,
-     physical_reading: "copy/physical-source.jsonl",
+     physical_reading: ["copy/physical-source.txt", "copy/physical-source.jsonl"],
      produced: {run_id: $run, pod: $pod, head: $head, at: $at}}' > "$out" || fail "write $out"
 }
 
 # copy_produce: the producing run's copy, at the writes phase's end (the copy gate and the largest walk
 # done, Dispatch stopped): the file store's objects, targets.json, filler.json, c-v1-same's message
-# and handoff, the gate's and the drain's records, the physical reading right before the stop, then
-# Postgres stopped cleanly (a checkpoint first, so the fast shutdown has little left to write; a
-# cluster that pg_controldata does not read as shut down is never copied), meta.json, and the whole
-# Postgres directory with them as one tar, zstd-compressed, streamed to the build bucket from the
-# file. Postgres starts again after the tar. The object's size and MD5 must be the file's.
+# and handoff, the gate's and the drain's records, the physical reading right before the stop with
+# autovacuum held from it through the stop, so the reading describes the stored pages, then Postgres
+# stopped cleanly (a checkpoint first, so the fast shutdown has little left to write; a cluster that
+# pg_controldata does not read as shut down is never copied), meta.json, and the whole Postgres
+# directory with them as one tar, zstd-compressed, streamed to the build bucket from the file.
+# Postgres starts again after the tar, autovacuum on. The object's size and MD5 must be the file's.
 copy_produce() {
   local stage=$COPY_ROOT/stage archive=$COPY_ROOT/copy.tar.zst started=$SECONDS f identity state prefix object answer generation sha md5
   rm -rf "$COPY_ROOT" && mkdir -p "$stage/copy" || fail "make $stage"
@@ -459,8 +522,9 @@ copy_produce() {
   done
   file_store_export "$stage/copy/files"
   identity=$(copy_identity) || fail "read Postgres's version, extensions and settings for the copy"
-  copy_readings dispatch_seed source "$stage/copy/physical-source.jsonl"
-  cp -f "$stage/copy/physical-source.jsonl" "$PHASE_DIR/" || fail "keep the source reading in $PHASE_DIR"
+  autovacuum_hold
+  copy_readings dispatch_seed source "$stage/copy/physical-source"
+  cp -f "$stage/copy/physical-source.txt" "$stage/copy/physical-source.jsonl" "$PHASE_DIR/" || fail "keep the source reading in $PHASE_DIR"
   q postgres checkpoint > /dev/null || fail "checkpoint before the copy"
   # pg_ctl waits for the fast shutdown as long as it takes; stack.sh stop sends SIGKILL after 60 s,
   # which would leave a cluster that needs crash recovery.
@@ -474,6 +538,7 @@ copy_produce() {
   tar --exclude=data/postmaster.pid --exclude=data/postmaster.opts -C "$stage" -cf - copy -C "$(dirname "$COPY_PGDATA")" data |
     zstd -q -T0 -c > "$archive" || fail "write the copy $archive"
   stack start >> "$PHASE_DIR/copy-stop.log" 2>&1 || { tail -n 40 "$PHASE_DIR/copy-stop.log"; fail "start Postgres again after the copy"; }
+  autovacuum_release
   read -r sha md5 < <(python3 - "$archive" <<'SUMS'
 import base64, hashlib, sys
 sha, md5 = hashlib.sha256(), hashlib.md5()
@@ -550,7 +615,9 @@ copy_restore_template() {
   schema=$(q dispatch_seed 'select max(version) from schema_migrations') || fail "read the copy's schema"
   newest=$(jq -r .newest_migration "$BIN/dispatch-base.json")
   [ "$schema" = "$newest" ] || fail "the copy's schema is at $schema, not the base's newest migration $newest"
-  copy_readings dispatch_seed restored "$PHASE_DIR/physical-restored.jsonl"
+  autovacuum_hold
+  copy_readings dispatch_seed restored "$PHASE_DIR/physical-restored"
+  autovacuum_release
   copy_physical_compare "$restore/copy/physical-source.jsonl" "$PHASE_DIR/physical-restored.jsonl" "$PHASE_DIR/physical-compare.txt"
   start_file_store
   file_store_import "$restore/copy/files"

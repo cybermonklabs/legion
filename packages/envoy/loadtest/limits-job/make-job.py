@@ -9,16 +9,16 @@ for the file store.
               [--memory Gi] [--storage Gi] [--ephemeral Gi] [--session id] [--timed-label K=V]
               [--label K=V ...] > job.json
 
-The script and the files it reads (JOB_FILES) travel in the Job as one base64 tar.gz (JOB_FILES_TGZ),
+The script and the files it reads (JOB_FILES) travel in the Job as one base64 tar.xz (JOB_FILES_BUNDLE),
 unpacked into /work/job; the script runs from there with its arguments. Nothing secret goes in: every
 submitter of builds reads every Job, pod and log there (theorem-labs/agent-infra
 legion/references/heavy-work.md). The output is JSON, which kubectl reads as YAML.
 """
 import argparse
 import base64
-import gzip
 import io
 import json
+import lzma
 import os
 import sys
 import tarfile
@@ -26,7 +26,8 @@ import tarfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 # The files the Job's script sources or runs, beside it. The issue pod's own helpers (make-job.py,
 # stage.sh, cloudlog.sh, await-job.sh) stay out.
-JOB_FILES = ["lib.sh", "run.sh", "copy.sh", "kept-settle.sh", "kept-stats.sh", "stub-envoy.py", "control-delay.patch", "scope-sources.sql"]
+JOB_FILES = ["lib.sh", "run.sh", "copy.sh", "capture.sh", "kept-settle.sh", "kept-stats.sh", "stub-envoy.py", "control-delay.patch",
+             "scope-sources.sql", "compare_carry.py", "compare_physical.py", "plan_statements.py"]
 
 # The compute class, by the skill's rules (running-heavy-jobs, SKILL.md §2 and §3, read with its
 # catalog function on 2026-12-03):
@@ -82,7 +83,7 @@ tar -xzf /tmp/uv.tar.gz -C /usr/local/bin --strip-components=1 uv-x86_64-unknown
 groupadd --gid 1000 runner && useradd --uid 1000 --gid 1000 --home-dir /work/home --no-create-home --shell /bin/bash runner
 install -d -o runner -g runner /work/home /work/tmp /work/job
 chown runner:runner /work
-base64 -d <<< "$JOB_FILES_TGZ" | tar -xzf - -C /work/job
+base64 -d <<< "$JOB_FILES_BUNDLE" | tar -xJf - -C /work/job
 chown -R runner:runner /work/job
 mapfile -t args <<< "$RUN_ARGS"
 [ -n "${args[0]:-}" ] || args=()
@@ -144,10 +145,11 @@ if os.path.abspath(options.script) != os.path.join(HERE, script):
     sys.exit(f"{options.script}: the script must be one of this directory's files ({HERE})")
 files = sorted(set(JOB_FILES + [script]))
 
-# Neither the tar nor gzip's header carries a time (mtime 0), so the bundle's bytes, whose sha256 a
-# copy's meta.json records, follow from the files alone: the same commit makes the same bundle.
+# xz, whose format carries no time, and a tar of mtime 0: the bundle's bytes, whose sha256 a copy's
+# meta.json records, follow from the files alone, so the same commit makes the same bundle; xz keeps
+# the bundle under one variable's limit where gzip did not.
 bundle = io.BytesIO()
-with gzip.GzipFile(fileobj=bundle, mode="wb", mtime=0) as gz, tarfile.open(fileobj=gz, mode="w") as tar:
+with lzma.open(bundle, "wb", preset=9 | lzma.PRESET_EXTREME) as xz, tarfile.open(fileobj=xz, mode="w") as tar:
     for name in files:
         info = tar.gettarinfo(os.path.join(HERE, name), arcname=name)
         info.uid = info.gid = 0
@@ -163,7 +165,7 @@ if len(payload) > 120 * 1024:
 env = [
     {"name": "RUN_SCRIPT", "value": script},
     {"name": "RUN_ARGS", "value": "\n".join(options.args)},
-    {"name": "JOB_FILES_TGZ", "value": payload},
+    {"name": "JOB_FILES_BUNDLE", "value": payload},
     {"name": "POD_NAME", "valueFrom": {"fieldRef": {"fieldPath": "metadata.name"}}},
     {"name": "LANG", "value": "C.UTF-8"},
     # The image the pod runs, which a copy's meta.json records (copy.sh).

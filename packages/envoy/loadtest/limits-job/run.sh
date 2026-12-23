@@ -71,7 +71,11 @@
 # (copy.sh, copy_produce; with STOP_AFTER=writes, a copy-building run that reads nothing for any
 # check); TEMPLATE_SNAPSHOT="<object> <generation> <sha256>" restores that copy in the template and
 # writes phases instead of seeding, writing and draining (copy_restore_template, copy_restore_writes),
-# every later phase unchanged (README.txt, "The copy of the settled template").
+# every later phase unchanged (README.txt, "The copy of the settled template"); with base-statements.jsonl
+# staged, head-boot also records each base dry-pass text's plan shape on the restored copy.
+# STATEMENT_CAPTURE=1 (with TEMPLATE_SNAPSHOT) runs builds, template, writes, head-boot, readback, forms
+# and forms-head alone, each dry pass with every statement logged and planned, and stops: the carry
+# proof's scan-list.txt, not a check's run (capture.sh; README.txt, "Statement capture").
 #
 # Where a tool this calls is not yet in the repository, the call is marked `# needs: <tool>`.
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -83,6 +87,8 @@ source "$here/kept-settle.sh"
 source "$here/kept-stats.sh"
 # shellcheck source=copy.sh
 source "$here/copy.sh"
+# shellcheck source=capture.sh
+source "$here/capture.sh"
 CONTROL_DELAY_PATCH=$here/control-delay.patch
 # The scope statement as the base server runs it (refs/scope.go scopeSourcesQuery, unchanged from
 # b81e3d87 to c2d56297), for scope_early, which reads it before any server has run it.
@@ -93,6 +99,12 @@ say "CORPUS captured-before-decisions-conversion: hold all decisions-step phases
 BASE=${1:?usage: run.sh BASE HEAD MEASURE}
 HEAD=${2:?usage: run.sh BASE HEAD MEASURE}
 MEASURE=${3:?usage: run.sh BASE HEAD MEASURE}
+if [ -n "${STATEMENT_CAPTURE:-}" ]; then
+  [ -n "${TEMPLATE_SNAPSHOT:-}" ] || fail "STATEMENT_CAPTURE restores the base's copy: TEMPLATE_SNAPSHOT names it"
+  [ -z "${COVERAGE_ONLY:-}${HEAD_LOAD_ONLY:-}${SNAPSHOT_TEMPLATE:-}" ] ||
+    fail "STATEMENT_CAPTURE is a mode of its own: set no COVERAGE_ONLY, HEAD_LOAD_ONLY or SNAPSHOT_TEMPLATE beside it"
+  STOP_AFTER=forms-head
+fi
 if [ -n "${COVERAGE_ONLY:-}" ]; then
   [ -z "${SKIP_COVERAGE:-}" ] || fail "COVERAGE_ONLY cannot skip coverage"
   [ -z "${HEAD_LOAD_ONLY:-}" ] || fail "COVERAGE_ONLY and HEAD_LOAD_ONLY are two modes; set one"
@@ -1840,6 +1852,10 @@ boot_started=$SECONDS
 reset_on head real "$PHASE_DIR/dispatch.log"
 say "HEAD-BOOT seconds=$((SECONDS - boot_started)) schema=$(q dispatch 'select max(version) from schema_migrations')"
 stack stop dispatch
+# On a restored copy, with the base server's dry-pass texts of this code pair staged (a statement-
+# capture run's 0N-forms/statements.jsonl as base-statements.jsonl), the plan shape of each text on
+# the restored copy, before readback: a figure here, which the carry proof compares (clause 5).
+[ -z "${TEMPLATE_SNAPSHOT:-}" ] || [ ! -s "$IN/base-statements.jsonl" ] || copy_plan_shapes "$IN/base-statements.jsonl" "$PHASE_DIR/plan-shapes.jsonl"
 phase_end
 
 phase_begin readback
@@ -1858,14 +1874,22 @@ phase_end
 phase_begin forms
 server_line > "$PHASE_DIR/forms.txt"
 # needs: loadgen issue-reads-forms
+[ -z "${STATEMENT_CAPTURE:-}" ] || statement_log_begin
 stack loadgen issue-reads-forms -workload "$WORKLOAD" -targets "$TARGETS" -out "$FORMS" -parallel "$FORMS_PARALLEL" >> "$PHASE_DIR/forms.txt" 2>&1
 status=$?
+if [ -n "${STATEMENT_CAPTURE:-}" ]; then
+  statement_log_end "$PHASE_DIR/statements"
+  statement_plans "$PHASE_DIR/statements.jsonl" "$PHASE_DIR/plans"
+  BASE_SCAN_LIST=$PHASE_DIR/plans/scan-list.txt
+fi
 cp -f "$FORMS" "$PHASE_DIR/forms.json" 2> /dev/null
 tail -n 40 "$PHASE_DIR/forms.txt" | sed "s/^/$P-FORMS /"
 [ "$status" = 0 ] || { verdict dry-pass FAIL "loadgen issue-reads-forms exit=$status"; fail "the dry pass: a form or a recorded miss answered other than its status; the run stops before the clock"; }
 verdict dry-pass PASS "forms.json written, parallel=$FORMS_PARALLEL"
 phase_end
 
+# A statement-capture run boots the base and the head and runs their dry passes alone (capture.sh).
+if [ -z "${STATEMENT_CAPTURE:-}" ]; then
 phase_begin v1same-base
 V1SAME=$OUT/v1same
 mkdir -p "$V1SAME"
@@ -1903,8 +1927,9 @@ fi
 BASE_STEP=$PHASE_DIR/step
 phase_end
 fi
+fi
 
-if [ -z "${HEAD_LOAD_ONLY:-}" ]; then
+if [ -z "${HEAD_LOAD_ONLY:-}" ] && [ -z "${STATEMENT_CAPTURE:-}" ]; then
 phase_begin coverage
 # Task 5: each statement of GET /api/v1/issues/{key}/coverage on the shaped issues, after the load,
 # on the same database and server. auto_explain logs every statement's plan as EXPLAIN (ANALYZE,
@@ -2071,8 +2096,14 @@ phase_begin forms-head
 reset_on head real "$PHASE_DIR/dispatch.log"
 wait_backlink_fill "$PHASE_DIR/dispatch.log"
 server_line > "$PHASE_DIR/forms.txt"
+[ -z "${STATEMENT_CAPTURE:-}" ] || statement_log_begin
 stack loadgen issue-reads-forms -workload "$WORKLOAD" -targets "$TARGETS" -out "$FORMS_HEAD" -parallel "$FORMS_PARALLEL" >> "$PHASE_DIR/forms.txt" 2>&1
 status=$?
+if [ -n "${STATEMENT_CAPTURE:-}" ]; then
+  statement_log_end "$PHASE_DIR/statements"
+  statement_plans "$PHASE_DIR/statements.jsonl" "$PHASE_DIR/plans"
+  scan_list_union "$PHASE_DIR/scan-list.txt" "$BASE_SCAN_LIST" "$PHASE_DIR/plans/scan-list.txt"
+fi
 cp -f "$FORMS_HEAD" "$PHASE_DIR/forms.json" 2> /dev/null
 tail -n 40 "$PHASE_DIR/forms.txt" | sed "s/^/$P-FORMS-HEAD /"
 [ "$status" = 0 ] || { verdict dry-pass-head FAIL "loadgen issue-reads-forms on the head exit=$status"; fail "the head's dry pass: a form or a recorded miss answered other than its status; the head's window does not run"; }

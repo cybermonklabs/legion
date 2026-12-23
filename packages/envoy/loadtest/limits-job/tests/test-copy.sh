@@ -8,6 +8,7 @@
 # exits 1 if any case fails. JOB_DIR names the Job scripts to test (default: this directory's
 # parent), which controls.sh points at a copy with one rule broken.
 set -uo pipefail
+export PYTHONDONTWRITEBYTECODE=1
 JOB=${JOB_DIR:-$(cd "$(dirname "$0")/.." && pwd)}
 TESTS=$(cd "$(dirname "$0")" && pwd)
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/copy-tests.XXXXXX")
@@ -61,10 +62,14 @@ job_env() {
   q() { echo "q $1 ${2%%$'\n'*}" >> "$ROOT/calls"; q_answer "$@"; }
   qf() {
     echo "qf $1 $(basename "$2")" >> "$ROOT/calls"
-    case $2 in */catalog.sql) cat "$ROOT/catalog.jsonl" ;; */clone.sql) cat "$ROOT/clone.jsonl" ;; esac
+    case $2 in */catalog.sql) cat "$ROOT/catalog.jsonl" ;; esac
   }
+  # compare_physical.py read is CompareRule's, tested by its own suite; here its output is given.
+  physical_measures() { echo "physical_measures $1" >> "$ROOT/calls"; cat "$ROOT/measures.txt"; }
   pg_port() { echo 5432; }
   pg_url() { echo "postgres://postgres@127.0.0.1:5432/$1?sslmode=disable"; }
+  here=$JOB
+  echo on > "$ROOT/autovacuum"
   gcs_curl() {
     local from=https://storage.googleapis.com to=http://127.0.0.1:$GCS_PORT a
     local -a args=()
@@ -84,6 +89,10 @@ q_answer() {
     "show pg_stat_statements.max") echo 10000 ;;
     *"'version', version()"*) echo "$IDENTITY_SERVER" ;;
     *"from pg_extension e"*) echo "$IDENTITY_EXT" ;;
+    "alter system set autovacuum = off") echo off > "$ROOT/autovacuum" ;;
+    "alter system reset autovacuum") echo on > "$ROOT/autovacuum" ;;
+    "show autovacuum") cat "$ROOT/autovacuum" ;;
+    *"backend_type = 'autovacuum worker'"*) echo 0 ;;
     "select version()") echo "PostgreSQL 18.7 (test)" ;;
     "show shared_preload_libraries") echo "pg_textsearch,pg_stat_statements" ;;
     "select max(version) from schema_migrations") echo 20261201000000 ;;
@@ -112,17 +121,17 @@ fixture_job() {
   echo 'the run cluster' > "$LOADTEST_ROOT/pg/data/RUN_CLUSTER"
   TEMPLATE_SNAPSHOT='x 1 0000000000000000000000000000000000000000000000000000000000000000' copy_mode_check > /dev/null
   cat > "$ROOT/catalog.jsonl" << 'JSON'
-{"relation": "pg_catalog.pg_class", "listed": true, "present": true, "kind": "table", "am": "heap", "relpages": 14, "relallvisible": 1, "reltuples": 400, "blocks": 14, "bytes": 114688, "toast_bytes": null, "n_live_tup": 400, "n_dead_tup": 3, "vacuum_count": 0, "autovacuum_count": 0, "last_vacuum": null, "last_autovacuum": null}
-{"relation": "public.issues", "listed": true, "present": true, "kind": "table", "am": "heap", "relpages": 10, "relallvisible": 10, "reltuples": 3, "blocks": 10, "bytes": 81920, "toast_bytes": 8192, "n_live_tup": 3, "n_dead_tup": 0, "vacuum_count": 1, "autovacuum_count": 0, "last_vacuum": "2026-12-23T01:00:00+00:00", "last_autovacuum": null}
-{"relation": "public.issues_pkey", "listed": false, "present": true, "kind": "index", "am": "btree", "relpages": 2, "relallvisible": 0, "reltuples": 3, "blocks": 2, "bytes": 16384, "toast_bytes": null, "n_live_tup": null, "n_dead_tup": null, "vacuum_count": null, "autovacuum_count": null, "last_vacuum": null, "last_autovacuum": null}
-{"relation": "pg_toast.pg_toast_16400", "toast_of": "public.issues", "listed": false, "present": true, "kind": "toast table", "am": "heap", "relpages": 1, "relallvisible": 1, "reltuples": 0, "blocks": 1, "bytes": 8192, "toast_bytes": null, "n_live_tup": 0, "n_dead_tup": 0, "vacuum_count": 0, "autovacuum_count": 0, "last_vacuum": null, "last_autovacuum": null}
+{"relation": "pg_catalog.pg_class", "toast_of": null, "listed": true, "present": true, "kind": "table", "am": "heap", "relpages": 14, "relallvisible": 1, "reltuples": 400, "n_live_tup": 400, "n_dead_tup": 3, "vacuum_count": 0, "autovacuum_count": 0, "last_vacuum": null, "last_autovacuum": null}
+{"relation": "public.issues", "toast_of": null, "listed": true, "present": true, "kind": "table", "am": "heap", "relpages": 10, "relallvisible": 10, "reltuples": 3, "n_live_tup": 3, "n_dead_tup": 0, "vacuum_count": 1, "autovacuum_count": 0, "last_vacuum": "2026-12-23T01:00:00+00:00", "last_autovacuum": null}
+{"relation": "public.issues_pkey", "toast_of": null, "listed": false, "present": true, "kind": "index", "am": "btree", "relpages": 2, "relallvisible": 0, "reltuples": 3, "n_live_tup": null, "n_dead_tup": null, "vacuum_count": null, "autovacuum_count": null, "last_vacuum": null, "last_autovacuum": null}
+{"relation": "toast:public.issues", "toast_of": "public.issues", "listed": false, "present": true, "kind": "toast table", "am": "heap", "relpages": 1, "relallvisible": 1, "reltuples": 0, "n_live_tup": 0, "n_dead_tup": 0, "vacuum_count": 0, "autovacuum_count": 0, "last_vacuum": null, "last_autovacuum": null}
 JSON
-  cat > "$ROOT/clone.jsonl" << 'JSON'
-{"relation": "pg_catalog.pg_class", "vm_all_visible": 1, "vm_all_frozen": 0, "dead_tuple_count": 3}
-{"relation": "public.issues", "vm_all_visible": 10, "vm_all_frozen": 2, "dead_tuple_count": 0}
-{"relation": "public.issues_pkey", "vm_all_visible": null, "vm_all_frozen": null, "dead_tuple_count": 0}
-{"relation": "pg_toast.pg_toast_16400", "vm_all_visible": 1, "vm_all_frozen": 1, "dead_tuple_count": 0}
-JSON
+  cat > "$ROOT/measures.txt" << 'TXT'
+TABLE pg_catalog.pg_class pages=14 bytes=131072 all_visible=1 dead=3
+TABLE public.issues pages=10 bytes=106496 all_visible=10 dead=0
+INDEX public.issues_pkey on=public.issues pages=2 bytes=16384
+TABLE toast:public.issues pages=1 bytes=24576 all_visible=1 dead=0
+TXT
 }
 
 # fixture_copy NAME: a copy laid out as copy_produce lays one out, its meta.json written by copy_meta,
@@ -138,7 +147,7 @@ fixture_copy() {
   printf '[{"name": "issues with links", "copy": 5, "floor": 5, "fails": false}, {"name": "PRJA-1 links", "copy": 2, "floor": 2, "fails": false}]\n' > "$stage/copy/copy-gate.json"
   : > "$stage/copy/files/manifest.jsonl"
   printf 'Database cluster state:               shut down\nLatest checkpoint location:           0/1A2B3C4\n' > "$stage/copy/pg_controldata.txt"
-  copy_readings dispatch_seed source "$stage/copy/physical-source.jsonl" > /dev/null || return 1
+  copy_readings dispatch_seed source "$stage/copy/physical-source" > /dev/null || return 1
   identity=$(copy_identity) || return 1
   PHASE_DIR=$ROOT/out/03-writes copy_meta "$identity" "$stage/copy/meta.json" || return 1
   echo 18 > "$stage/data/PG_VERSION"
@@ -192,6 +201,25 @@ case_lineage() {
     { COPY_SOURCE_META=$ROOT/source-meta.json copy_lineage; echo "a carried copy stored again at its own base"; return 1; }
   mkdir -p "$ROOT/x" && get_object "$OBJECT" "$GENERATION" "$ROOT/x.tar.zst" && zstd -q -dc "$ROOT/x.tar.zst" | tar -xf - -C "$ROOT/x" || return 1
   [ "$(jq -c .lineage "$ROOT/x/copy/meta.json")" = "{\"seeded_base\":\"$BASE\",\"migrated_by\":[]}" ] || { jq .lineage "$ROOT/x/copy/meta.json"; return 1; }
+}
+
+case_tools_replaces() {
+  local out old=15f1e19d5698a2c012ebb1d3461ba1a8e654def3 why="the base's schema refused it: no embedded migration carries 20261222194310"
+  job_env tools_replaces && fixture_job || return 1
+  MEASURE=0000000000000000000000000000000000000b2b
+  out=$( (SNAPSHOT_TEMPLATE=1 TOOLS_REPLACES=15f1e19d copy_mode_check) 2>&1)
+  [ $? = 1 ] && want "$out" "TOOLS_REPLACES='15f1e19d': want '<the replaced tools commit> <why>'" || { echo "$out"; return 1; }
+  out=$( (SNAPSHOT_TEMPLATE=1 TOOLS_REPLACES=$old copy_mode_check) 2>&1)
+  [ $? = 1 ] || { echo "$out"; echo "a replaced tools commit went without its reason"; return 1; }
+  out=$(SNAPSHOT_TEMPLATE=1 TOOLS_REPLACES="$old $why" copy_mode_check 2>&1) || { echo "$out"; return 1; }
+  want "$out" "COPY-TOOLS $MEASURE replaces $old: $why" || return 1
+  TOOLS_REPLACES="$old $why" fixture_copy replaced || return 1
+  mkdir -p "$ROOT/x" && get_object "$OBJECT" "$GENERATION" "$ROOT/x.tar.zst" && zstd -q -dc "$ROOT/x.tar.zst" | tar -xf - -C "$ROOT/x" || return 1
+  [ "$(jq -c '.tools | [.commit, .replaces]' "$ROOT/x/copy/meta.json")" = "[\"$MEASURE\",{\"commit\":\"$old\",\"why\":\"$why\"}]" ] ||
+    { jq .tools "$ROOT/x/copy/meta.json"; return 1; }
+  fixture_copy pinned && rm -rf "$ROOT/x" && mkdir -p "$ROOT/x" && get_object "$OBJECT" "$GENERATION" "$ROOT/x.tar.zst" &&
+    zstd -q -dc "$ROOT/x.tar.zst" | tar -xf - -C "$ROOT/x" || return 1
+  [ "$(jq -c .tools.replaces "$ROOT/x/copy/meta.json")" = null ] || { jq .tools "$ROOT/x/copy/meta.json"; echo "a copy on the pinned tools names a replaced commit"; return 1; }
 }
 
 case_key_check_pass() {
@@ -271,7 +299,8 @@ case_restore_ok() {
   out=$( (copy_restore_template && echo "FILLER=$FILLER") 2>&1) || { echo "$out"; return 1; }
   want "$out" "COPY-OBJECT gs://theorem-build-io/$OBJECT generation=$GENERATION sha256=$SHA" && want "$out" "COPY-KEY base $BASE" &&
     want "$out" "COPY-POSTGRES the producing run's version" && want "$out" "PHYSICAL-READING stage=restored database=dispatch_seed" &&
-    want "$out" "PHYSICAL-COMPARE same=4 differ=0 listed_differ=0" && want "$out" "COPY-RESTORED gs://theorem-build-io/$OBJECT#$GENERATION at schema 20261201000000: seeded at base $BASE, migrated by 0 later bases" &&
+    want "$out" "PHYSICAL-COMPARE same=4 differ=0 listed_differ=0 (fields: pages bytes all_visible dead;" && want "$out" "COPY-RESTORED gs://theorem-build-io/$OBJECT#$GENERATION at schema 20261201000000: seeded at base $BASE, migrated by 0 later bases" &&
+    want "$out" "AUTOVACUUM off for the physical reading, no worker running" && want "$out" "AUTOVACUUM on again" &&
     want "$out" "COPY-LINEAGE seeded at base $BASE; migrated since by no base" && want "$out" "FILLER=$ROOT/out/02-template/filler.json" || return 1
   grep -q '^stack stop postgres$' "$ROOT/calls" && grep -q '^stack start$' "$ROOT/calls" || { cat "$ROOT/calls"; echo "no stop and start of Postgres around the swap"; return 1; }
   [ "$(cat "$LOADTEST_ROOT/pg/data/base/1/1259")" = ok ] && [ ! -e "$LOADTEST_ROOT/pg/data/RUN_CLUSTER" ] || { echo "the data directory is not the copy's"; return 1; }
@@ -382,16 +411,24 @@ case_copy_gate_unsettled() {
 case_readings_absent() {
   local out
   job_env readings_absent && fixture_job || return 1
-  q_answer() { case $2 in 'create extension pg_visibility'*) return 1 ;; esac; }
-  out=$( (copy_readings dispatch_seed restored "$ROOT/r.jsonl") 2>&1) || { echo "$out"; return 1; }
-  want "$out" "PHYSICAL-READING stage=restored database=dispatch_seed file=$ROOT/r.jsonl relations=4 listed=2 listed_absent=1 pg_visibility=unavailable pgstattuple=available" || return 1
+  out=$( (copy_readings dispatch_seed restored "$ROOT/r") 2>&1) || { echo "$out"; return 1; }
+  want "$out" "PHYSICAL-READING stage=restored database=dispatch_seed files=$ROOT/r.txt,$ROOT/r.jsonl relations=4 measured=4 listed=2 listed_absent=1 pg_visibility=available pgstattuple=available measures=yes" || return 1
+  cmp -s "$ROOT/r.txt" "$ROOT/measures.txt" || { echo "the measures file is not compare_physical.py read's output"; return 1; }
   [ "$(jq -c 'select(.present | not)' "$ROOT/r.jsonl")" = '{"relation":"public.issue_backlink_counts","listed":true,"present":false}' ] &&
-    [ "$(jq -c 'select(.relation == "public.issues") | [.blocks, .vm_all_visible, .dead_tuple_count, .n_dead_tup]' "$ROOT/r.jsonl")" = '[10,10,0,0]' ] ||
+    [ "$(jq -c 'select(.relation == "public.issues") | [.pages, .bytes, .all_visible, .dead, .n_dead_tup]' "$ROOT/r.jsonl")" = '[10,106496,10,0,0]' ] &&
+    [ "$(jq -c 'select(.relation == "toast:public.issues") | [.toast_of, .pages, .all_visible]' "$ROOT/r.jsonl")" = '["public.issues",1,1]' ] &&
+    [ "$(jq -c 'select(.relation == "public.issues_pkey") | [.pages, .all_visible, .dead]' "$ROOT/r.jsonl")" = '[2,null,null]' ] ||
     { cat "$ROOT/r.jsonl"; return 1; }
   grep -q "^q postgres create database copy_readings template dispatch_seed strategy file_copy$" "$ROOT/calls" &&
-    grep -q '^q postgres drop database copy_readings$' "$ROOT/calls" && ! grep -q '^q dispatch_seed create' "$ROOT/calls" ||
-    { cat "$ROOT/calls"; echo "the extensions were not confined to a throwaway clone"; return 1; }
-  out=$( (SNAPSHOT_TEMPLATE=1 copy_readings dispatch_seed source "$ROOT/s.jsonl") 2>&1)
+    grep -q '^physical_measures copy_readings$' "$ROOT/calls" && grep -q '^q postgres drop database copy_readings$' "$ROOT/calls" &&
+    ! grep -q '^q dispatch_seed create' "$ROOT/calls" ||
+    { cat "$ROOT/calls"; echo "the extensions and the measures were not confined to a throwaway clone"; return 1; }
+  q_answer() { case $2 in 'create extension pg_visibility'*) return 1 ;; esac; }
+  out=$( (copy_readings dispatch_seed restored "$ROOT/u") 2>&1) || { echo "$out"; return 1; }
+  want "$out" "measured=0 listed=2 listed_absent=1 pg_visibility=unavailable pgstattuple=available measures=no" || return 1
+  [ "$(jq -c 'select(.relation == "public.issues") | [.pages, .all_visible, .dead, .n_dead_tup]' "$ROOT/u.jsonl")" = '[null,null,null,0]' ] ||
+    { cat "$ROOT/u.jsonl"; return 1; }
+  out=$( (SNAPSHOT_TEMPLATE=1 copy_readings dispatch_seed source "$ROOT/s") 2>&1)
   [ $? = 1 ] && want "$out" "FAILED the source reading: pg_visibility unavailable, pgstattuple available" ||
     { echo "$out"; echo "a producing run stored a reading without the visibility map"; return 1; }
 }
@@ -472,7 +509,7 @@ case_filestore_damaged() {
     want "$out" "FAILED load the copy's file store objects" || { echo "$out"; return 1; }
 }
 
-CASES=(mode_check lineage key_check_pass key_check_binary key_check_input postgres_same postgres_setting_differs upload_stream
+CASES=(mode_check lineage tools_replaces key_check_pass key_check_binary key_check_input postgres_same postgres_setting_differs upload_stream
   restore_ok restore_damaged_byte restore_other_bytes restore_wrong_generation copy_gate_differs copy_gate_fails
   copy_gate_unsettled readings_absent filestore_roundtrip filestore_damaged)
 [ "$#" = 0 ] || CASES=("$@")
