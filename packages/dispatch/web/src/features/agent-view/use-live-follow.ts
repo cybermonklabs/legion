@@ -1,13 +1,19 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { moveTheBox, putTheBoxAt, thePageLeftIt } from "../doc/readers-place";
-import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
+import {
+  aLinkMadeTheScroll,
+  theReaderIsScrolling,
+  watchTheReadersScroll,
+} from "../doc/readers-scroll";
 import type { LivePlace } from "./live-views";
 import {
   awaitingTurns,
+  HELD_BY_ATTRIBUTE,
   type HeldLine,
   holdTheLine,
-  jumpedTurn,
+  JumpTargets,
+  keptBy,
   LineHolds,
   lineThrough,
   measuredLine,
@@ -132,7 +138,7 @@ export function useLiveFollow({
   const reading = useRef<HeldLine | null>(null);
   const readingWidth = useRef(0);
   const widthHeld = useRef(false);
-  const linkFollowed = useRef(false);
+  const [jumpTargets] = useState(() => new JumpTargets());
   const landing = useRef<Landing>(NO_LANDING);
   const landingTop = useRef(0);
   const inFront = useRef(front);
@@ -310,15 +316,12 @@ export function useLiveFollow({
         setAtEnd(false);
       }
       if (wasFollowing || (source === "scroll" && top !== heldAt.current)) {
-        const jumped =
-          source === "scroll" && (linkFollowed.current || !theReaderIsScrolling())
-            ? jumpedTurn(element)
-            : null;
         if (source === "scroll") {
-          holds.jump(jumped);
-          linkFollowed.current = false;
+          const jumped =
+            aLinkMadeTheScroll() || !theReaderIsScrolling() ? jumpTargets.turnIn(element) : null;
+          holds.jump(jumped === null ? null : rememberTurn(element, jumped));
         }
-        remember(rememberTurn(element, jumped));
+        remember(rememberTurn(element));
         heldAt.current = element.scrollTop;
         takeReading(element);
         takeLine(element);
@@ -326,7 +329,7 @@ export function useLiveFollow({
       }
       return false;
     },
-    [follow, holds, moveToLiveEnd, remember, setScrollFloor, takeLine, takeReading]
+    [follow, holds, jumpTargets, moveToLiveEnd, remember, setScrollFloor, takeLine, takeReading]
   );
 
   const settleRebuild = useCallback(
@@ -406,18 +409,22 @@ export function useLiveFollow({
       const block = widthHeld.current ? reading.current?.find(onPage) : undefined;
       if (held != null && lineKept !== undefined && !(newWidth && block !== undefined)) {
         line.current = holdTheLine(element, relined ?? held, lineKept);
+        element.setAttribute(HELD_BY_ATTRIBUTE, keptBy(lineKept));
         keepReading(element);
       } else if (reading.current !== null && block !== undefined) {
         reading.current = holdTheLine(element, reading.current, block);
+        element.setAttribute(HELD_BY_ATTRIBUTE, keptBy(block));
         readingWidth.current = element.clientWidth;
         if (held != null) {
           line.current = measuredLine(element, held);
         }
       } else {
-        const turn = placedTurn(element, place);
+        const kept = holds.jumped ?? place;
+        const turn = placedTurn(element, kept);
         if (turn === undefined) return;
-        const wanted = element.getBoundingClientRect().top + place.top;
+        const wanted = element.getBoundingClientRect().top + kept.top;
         moveTheBox(element, turn.getBoundingClientRect().top - wanted);
+        element.setAttribute(HELD_BY_ATTRIBUTE, holds.jumped === null ? "place" : "jump");
         heldAt.current = element.scrollTop;
         keepReading(element);
         return;
@@ -426,7 +433,7 @@ export function useLiveFollow({
       const now = rememberedAgain(element, place) ?? rememberTurn(element);
       if (now?.id !== place.id || now.top !== place.top) remember(now);
     },
-    [keepReading, remember]
+    [holds, keepReading, remember]
   );
 
   const holdLine = useCallback(
@@ -510,24 +517,32 @@ export function useLiveFollow({
   useEffect(() => {
     const element = viewport;
     if (element === null) return;
+    const stopTargets = jumpTargets.watch();
     const onScroll = () => {
-      if (inFront.current) {
-        const { kind } = scrollLanding(landing.current);
-        if (kind === "pending") return;
-        if (kind === "anchored") {
-          const top = element.scrollTop;
-          if (top === landingTop.current) return;
-          if (top < landingTop.current && atLiveEnd(element)) {
-            if (pendingRebuild.current === null) settleRebuild(element);
-            return;
+      try {
+        if (inFront.current) {
+          const { kind } = scrollLanding(landing.current);
+          if (kind === "pending") return;
+          if (kind === "anchored") {
+            const top = element.scrollTop;
+            if (top === landingTop.current) return;
+            if (top < landingTop.current && atLiveEnd(element)) {
+              if (pendingRebuild.current === null) settleRebuild(element);
+              return;
+            }
           }
         }
+        observe(element, "scroll");
+      } finally {
+        jumpTargets.seen();
       }
-      observe(element, "scroll");
     };
     element.addEventListener("scroll", onScroll, { passive: true });
-    return () => element.removeEventListener("scroll", onScroll);
-  }, [observe, settleRebuild, viewport]);
+    return () => {
+      element.removeEventListener("scroll", onScroll);
+      stopTargets();
+    };
+  }, [jumpTargets, observe, settleRebuild, viewport]);
 
   useLayoutEffect(() => {
     const element = viewport;
@@ -566,16 +581,6 @@ export function useLiveFollow({
     };
     element.addEventListener("pointerdown", pressed, { capture: true, passive: true });
     element.addEventListener("keydown", pressed, { capture: true, passive: true });
-    // Enter on a link counts as the reader's own scroll (`readers-scroll.ts`), a click on it as
-    // none: the scroll a link makes, by either, lands in the next frame, ahead of its callbacks.
-    const followed = (event: Event) => {
-      if (!(event.target instanceof Element) || event.target.closest("a[href]") === null) return;
-      linkFollowed.current = true;
-      requestAnimationFrame(() => {
-        linkFollowed.current = false;
-      });
-    };
-    window.addEventListener("click", followed, { capture: true, passive: true });
     const stopWatching = watchTheReadersScroll(() => {
       holdPlace(element);
       if (!holds.out) line.current = null;
@@ -585,7 +590,6 @@ export function useLiveFollow({
       rows.disconnect();
       element.removeEventListener("pointerdown", pressed, true);
       element.removeEventListener("keydown", pressed, true);
-      window.removeEventListener("click", followed, true);
       stopWatching();
       resizeWatcher.current = null;
     };

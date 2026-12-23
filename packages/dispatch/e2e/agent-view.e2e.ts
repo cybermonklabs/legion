@@ -526,6 +526,9 @@ async function expectReadableWithKeyboardUp(
   const layout = await liveViewLayout(page);
   expect(layout.threadScrollHeight).toBeGreaterThan(layout.threadClientHeight);
   await scrollThreadTo(page, 0);
+  // The scroll brings the first turns near, and each swaps from its held form to its full form: a
+  // read taken before that ends can find a held form the swap has already taken off the page.
+  await expectSettledNear(frontLiveView(page).getByTestId("agent-thread"));
   const firstTop = await frontLiveView(page)
     .getByText("Turn 0:")
     .evaluate((turn) => turn.getBoundingClientRect().top);
@@ -2637,6 +2640,7 @@ test("a rebuilt transcript keeps a scrolled-back reader on the turn they were re
       .getByText("Turn 12:")
       .evaluate((element) => element.scrollIntoView({ block: "start" }));
     await expect(jump).toHaveText("Jump to latest");
+    await expectSettledNear(frontLiveView(page).getByTestId("agent-thread"));
     const before = await topmostTurn(page);
     const reach = (await liveViewLayout(page)).threadScrollHeight;
 
@@ -2656,6 +2660,7 @@ test("a rebuilt transcript keeps a scrolled-back reader on the turn they were re
     expect((await liveViewLayout(page)).threadScrollHeight).toBeGreaterThan(reach);
 
     // The reader stays where they were. Only the two new turns count as unread.
+    await expectSettledNear(frontLiveView(page).getByTestId("agent-thread"));
     const after = await topmostTurn(page);
     expect(after.id).toBe(before.id);
     expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(1);
@@ -2681,6 +2686,7 @@ test("a smaller replay keeps the reader's turn when the session no longer replay
       .getByText("Turn 12:")
       .evaluate((element) => element.scrollIntoView({ block: "start" }));
     await expect(page.getByTestId("jump-to-latest")).toHaveText("Jump to latest");
+    await expectSettledNear(frontLiveView(page).getByTestId("agent-thread"));
     const before = await topmostTurn(page);
 
     await rebuildThroughResubscribe(
@@ -2689,6 +2695,7 @@ test("a smaller replay keeps the reader's turn when the session no longer replay
     );
     await expect(page.getByText("New after the drop.")).toBeVisible();
     await expect(page.getByText("Turn 12:")).toBeVisible();
+    await expectSettledNear(frontLiveView(page).getByTestId("agent-thread"));
     const after = await topmostTurn(page);
     expect(after.id).toBe(before.id);
     expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(1);

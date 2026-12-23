@@ -1739,6 +1739,17 @@ test("held turns that draw references by the query cache add one listener to it,
   const cited = "Read dispatch://DEMO/artifact/oncall-handbook first.";
   const listenersWith = async (count: number): Promise<number> => {
     const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queries = cache.getQueryCache();
+    const subscribe = queries.subscribe.bind(queries);
+    let listening = 0;
+    queries.subscribe = (listener) => {
+      listening += 1;
+      const stop = subscribe(listener);
+      return () => {
+        listening -= 1;
+        stop();
+      };
+    };
     cache.setQueryData(["doc-summary", "DEMO", "oncall-handbook"], {
       id: "artifact-1",
       kind: "doc",
@@ -1773,8 +1784,7 @@ test("held turns that draw references by the query cache add one listener to it,
         )
       );
     }
-    const listeners = (cache.getQueryCache() as unknown as { listeners: Set<unknown> }).listeners;
-    const size = listeners.size;
+    const size = listening;
     cleanup();
     return size;
   };

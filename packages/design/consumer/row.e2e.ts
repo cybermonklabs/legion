@@ -196,6 +196,54 @@ test("stacked fold rows keep each fold's target inside its own row", async ({ pa
   }
 });
 
+// The press area read at its corners and just past them: 44 px from the mark, the row's own
+// height (28 px with a mouse at md+, 36 px with a coarse pointer), and nothing outside the row.
+for (const coarse of [false, true]) {
+  test.describe(`${coarse ? "coarse" : "fine"} pointer, a fold's press area`, () => {
+    test.use({ hasTouch: coarse });
+
+    test("a stacked fold row's press area is 44 px wide and its row's height, inside the row", async ({
+      page,
+    }) => {
+      await openRows(page, 1440);
+      expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(coarse);
+      const stacked = page.getByTestId("stacked-rows");
+      await stacked.scrollIntoViewIfNeeded();
+      const read = await stacked.locator("[data-row-layout]").evaluateAll((rows) =>
+        rows.map((row) => {
+          const fold = row.querySelector("button");
+          const box = row.getBoundingClientRect();
+          const start =
+            row.querySelector('[data-row-part="mark"]')?.getBoundingClientRect().left ?? Number.NaN;
+          const on = (x: number, y: number) =>
+            fold?.contains(document.elementFromPoint(x, y)) === true;
+          return {
+            height: Math.round(box.height),
+            inside: [
+              on(start + 1, box.top + 1),
+              on(start + 43, box.top + 1),
+              on(start + 1, box.bottom - 1),
+              on(start + 43, box.bottom - 1),
+            ],
+            outside: [
+              on(start - 1, box.top + 1),
+              on(start + 45, box.top + 1),
+              on(start + 1, box.top - 1),
+              on(start + 1, box.bottom + 1),
+            ],
+          };
+        })
+      );
+      const row = {
+        height: coarse ? 36 : 28,
+        inside: [true, true, true, true],
+        outside: [false, false, false, false],
+      };
+      expect(read).toEqual([row, row, row]);
+    });
+  });
+}
+
 test("the general Row folds without overflow at desktop and phone widths", async ({
   page,
 }, info) => {

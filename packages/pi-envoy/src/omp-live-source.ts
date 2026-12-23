@@ -4,7 +4,8 @@
 import type { AgentWorkOwned, AgentWorkServed } from "@legion/pi-shared/agent-work";
 import type { OmpLiveRun } from "./omp-jobs";
 import type { OmpLiveProgress } from "./omp-live-binding";
-import type { OmpLiveCut, OmpLiveEarlier } from "./omp-live-ended";
+import type { OmpLiveCut } from "./omp-live-ended";
+import type { OmpLiveEarlier } from "./omp-live-records";
 import type { CallResult } from "./omp-turn-rules";
 
 /** What this process's own events say of one session (`OmpLiveRuns.source`). */
@@ -66,7 +67,8 @@ export interface OmpLiveSource {
   readonly cutOf: (id: string, startTime: number | undefined) => OmpLiveCut | undefined;
   /** What this process's events gave the last run of the child `id` in a serving of the session
    *  whose facts went, the end frame of a run a move cut that came after them included; undefined
-   *  where the current serving's facts hold the child, or none was heard. A take-up of the
-   *  session in this process gives it, since no record need hold it. */
+   *  where the current serving's facts hold a run of the child, or none was heard. A take-up of
+   *  the session in this process gives it, since no record need hold it; so does a serving whose
+   *  facts hold the child with no run of it, as a binding that stops there leaves them. */
   readonly earlierEnd: (id: string) => OmpLiveEarlier | undefined;
 }

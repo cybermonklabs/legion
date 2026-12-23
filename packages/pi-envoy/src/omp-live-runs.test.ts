@@ -174,13 +174,14 @@ describe("what this Oh My Pi process's events say of a session's subagents", () 
     main.switched(agent, "S2", "resume");
     const served = () => live.source("S1").served();
     const left = served();
+    const leftRan = left.ran?.("H", 10);
     frame("completed", 20);
     const ran = () => [served().ran?.("H", 10), served().ran?.("H", 25)];
     const kept = ran();
     main.dropped("S1");
     const dropped = ran();
     main.stop();
-    expect([left.start, left.earlier, left.ran?.("H", 10), kept, dropped]).toEqual([
+    expect([left.start, left.earlier, leftRan, kept, dropped]).toEqual([
       Number.POSITIVE_INFINITY,
       [{ end: 10, start: 0 }],
       true,
@@ -737,47 +738,83 @@ describe("what this Oh My Pi process's events say of a session's subagents", () 
   });
 
   // W's wake parks at a terminal yield; the end frame that finalizes it comes while the host is on
-  // S2, where no serving places it by its call.
-  test("a later run the release parked at a terminal yield and finalized while the host was away owns no work begun after it settled, read before the host comes back and after, after a fork or a /resume, with the session's view kept or dropped", () => {
+  // S2, where no serving places it by its call. A fork's copy holds every record of S1 and the
+  // conversation goes on there (`session/agent-session.ts:18464`, `session/session-tools.ts:
+  // 5282-5294`), W with it, so the run is read on S2 while the host is there, and S1, which the
+  // /resume back reaches as the file the fork left, holds no run of W.
+  test("a later run the release parked at a terminal yield and finalized while the host was away owns no work begun after it settled, read before the host comes back, on the fork where the conversation went, and after, after a fork or a /resume, with the session's view kept or dropped", () => {
     const reads = (reason: "fork" | "resume", keepView: boolean): unknown[] => {
       const live = new OmpLiveRuns();
       const t0 = Date.now() - 60_000;
-      const { away, frame, main, owned, spawned, worker } = woken(live, t0);
+      const { away, frame, main, spawned, worker } = woken(live, t0);
+      const owned = (session: string, at: number) =>
+        live.source(session).owned(["W"], "t1", undefined, at);
       worker?.agentEnded(spawned, { messages: yielded(t0 + 50) });
       away("S1", "S2", t0 + 55, reason);
       if (!keepView) main.dropped("S1");
       frame("completed", t0 + 60, "/s/S2.jsonl");
       const after = Date.now() + 1_000;
-      const before = [owned(t0 + 52), owned(after)];
+      const away1 = reason === "fork" ? "S2" : "S1";
+      const before = [owned(away1, t0 + 52), owned(away1, after)];
       away("S2", "S1", t0 + 70);
-      const back = [owned(t0 + 52), owned(after)];
+      const back = [owned("S1", t0 + 52), owned("S1", after)];
+      const end = live.source("S1").earlierEnd("W")?.end;
       worker?.stop();
       main.stop();
-      return [before, back];
+      return [before, back, end && [end.at - t0, end.state]];
     };
-    // With the view dropped and the host away, the session has no serving that owns work.
+    // With the view dropped and the host away, the session has no serving that owns work; back on
+    // it, a take-up reads the run's own end, the parked reply's, with the frame's judgment.
     expect([
       reads("fork", true),
       reads("fork", false),
       reads("resume", true),
       reads("resume", false),
     ]).toEqual([
+      [[true, false], [false, false], undefined],
+      [[true, false], [false, false], undefined],
       [
         [true, false],
         [true, false],
+        [50, "completed"],
       ],
       [
         [false, false],
         [true, false],
+        [50, "completed"],
       ],
-      [
-        [true, false],
-        [true, false],
-      ],
-      [
-        [false, false],
-        [true, false],
-      ],
+    ]);
+  });
+
+  // W's wake parks at a terminal yield, and the release goes on from it with its notice turn, a
+  // prompt inside the run (`task/executor.ts:2845-2868`); no reply of that turn comes before the
+  // end frame finalizes the run, so its last reply is the yield's. A /resume away cuts the wake's
+  // job, and the frame comes while the host is on S2.
+  test("a later run the release went on from with a notice turn after parking it at a terminal yield ends at that yield's agent_end once its end frame finalizes it, read in the serving, and by a take-up after a /resume away, with the session's view kept or dropped", () => {
+    const reads = (host: "stays" | "kept" | "dropped"): unknown => {
+      const live = new OmpLiveRuns();
+      const t0 = Date.now() - 60_000;
+      const { away, frame, main, spawned, worker } = woken(live, t0);
+      worker?.agentEnded(spawned, { messages: yielded(t0 + 50) });
+      worker?.beforeAgentStart(spawned, { reason: "prompt" });
+      worker?.agentStarted(spawned, "S1-W");
+      if (host !== "stays") away("S1", "S2", t0 + 60);
+      if (host === "dropped") main.dropped("S1");
+      frame("aborted", t0 + 70, host === "stays" ? "/s/S1.jsonl" : "/s/S2.jsonl");
+      const run = live.source("S1").runs("W")?.at(-1);
+      if (host !== "stays") away("S2", "S1", t0 + 80);
+      const end =
+        host === "stays"
+          ? { at: run?.end, state: run?.state }
+          : live.source("S1").earlierEnd("W")?.end;
+      worker?.stop();
+      main.stop();
+      return end && [(end.at ?? t0) - t0, end.state];
+    };
+    expect([reads("stays"), reads("kept"), reads("dropped")]).toEqual([
+      [50, "incomplete"],
+      [50, "incomplete"],
+      [50, "incomplete"],
     ]);
   });
 
@@ -817,17 +854,24 @@ describe("what this Oh My Pi process's events say of a session's subagents", () 
 
   // The host's list at the move away gives no job of W's wake as cut, so only the file W's own file
   // lies beside places its end frame, sent while the host is on S2; W wakes again once the host is
-  // back. A /resume to another session cancels the wake's job, a fork none.
-  test("a worker subagent's later run whose end frame came while the host was away runs records until that frame, and owns work until it, or until the move where that move cut its job, and none past the start of its next run, after a fork or a /resume, with the session's view kept or dropped meanwhile", () => {
+  // back. A /resume to another session cancels the wake's job, a fork none; after a fork, W's run
+  // is the fork's (`session/agent-session.ts:18464`), read on S2.
+  test("a worker subagent's later run whose end frame came while the host was away runs records until that frame, and owns work until it, or until the move where that move cut its job, and none past the start of its next run, after a fork, read on the fork, or a /resume, with the session's view kept or dropped meanwhile", () => {
     const reads = (reason: "fork" | "resume", keepView: boolean): unknown[] => {
       const live = new OmpLiveRuns();
       const t0 = Date.now() - 60_000;
       const { away, frame, main, owned, ran } = woken(live, t0, { bound: false });
+      const held = live.source(reason === "fork" ? "S2" : "S1");
       away("S1", "S2", t0 + 50, reason);
       if (!keepView) main.dropped("S1");
       frame("completed", t0 + 60, "/s/S2.jsonl");
       away("S2", "S1", t0 + 65);
-      const ended = [owned(t0 + 55), ran(t0 + 55), owned(t0 + 62), ran(t0 + 62)];
+      const ended = [
+        held.owned(["W"], "t1", undefined, t0 + 55),
+        held.served().ran?.("W", t0 + 55),
+        held.owned(["W"], "t1", undefined, t0 + 62),
+        held.served().ran?.("W", t0 + 62),
+      ];
       frame("started", t0 + 70);
       frame("completed", t0 + 80);
       const after = Date.now() + 1_000;
@@ -860,14 +904,20 @@ describe("what this Oh My Pi process's events say of a session's subagents", () 
     ]);
   });
 
-  // A fork cancels no job of the session it leaves, so W's wake runs on while the host is away; a
-  // /resume to another session cancels it, which ends the work it owns there for good, while the
-  // release writes its records until it sends its end frame, after the take-up or never.
-  test("a worker subagent's later run a fork left running runs on until its end frame, while one a /resume cut owns no work past that move, its records running to that frame, read back on the session before that frame and after it or with no frame at all, with its view kept or dropped meanwhile", () => {
+  // A fork cancels no job of the session it leaves, and the conversation goes on in its copy, W's
+  // wake with it (`session/agent-session.ts:18464`, `session/session-tools.ts:5282-5294`), so the
+  // run is read on S2; the /resume from S2 back to S1 then cancels every job the agent owns, W's
+  // wake among them (`#cancelOwnAsyncJobs`, `session/agent-session.ts:5343-5356`, `:20584`), as a
+  // /resume away from S1 does, which ends the work it owns for good, while the release writes its
+  // records until it sends its end frame, after the take-up or never.
+  test("a worker subagent's later run a fork carried runs on until the next move cuts its job, while one a /resume cut owns no work past that move, its records running to its end frame, read back on the session that holds the run before that frame and after it or with no frame at all, with the view of the session it left kept or dropped meanwhile", () => {
     const reads = (reason: "fork" | "resume", keepView: boolean, late: boolean): unknown[] => {
       const live = new OmpLiveRuns();
       const t0 = Date.now() - 60_000;
-      const { away, frame, main, owned, ran } = woken(live, t0, { bound: false });
+      const { away, frame, main } = woken(live, t0, { bound: false });
+      const held = live.source(reason === "fork" ? "S2" : "S1");
+      const owned = (at: number) => held.owned(["W"], "t1", undefined, at);
+      const ran = (at: number) => held.served().ran?.("W", at);
       away("S1", "S2", t0 + 50, reason);
       if (!keepView) main.dropped("S1");
       away("S2", "S1", t0 + 70);
@@ -885,7 +935,7 @@ describe("what this Oh My Pi process's events say of a session's subagents", () 
     ];
     const fork = (late: boolean) => [
       [true, true],
-      [true, true, !late, !late],
+      [true, true, false, !late],
     ];
     const resume = (late: boolean) => [
       [false, true],
@@ -894,6 +944,186 @@ describe("what this Oh My Pi process's events say of a session's subagents", () 
     expect([cases(true), cases(false)]).toEqual([
       [fork(true), fork(true), resume(true), resume(true)],
       [fork(false), fork(false), resume(false), resume(false)],
+    ]);
+  });
+
+  // W's own child G ends its first run with no end frame yet; the host leaves with a /resume, which
+  // cancels only the jobs of the session's own agent, so G's run goes on, and the session's view
+  // goes; then the release's reminder to answer through `yield` goes on with that run
+  // (`task/executor.ts:2736-2790`).
+  test("a subagent's own child's run the release went on with after its end, once its session's facts went, gives a take-up no end", () => {
+    const live = new OmpLiveRuns();
+    const t0 = Date.now() - 60_000;
+    const main = live.bind(() => undefined, 0);
+    const agent = { id: "Main", kind: "main" } as const;
+    main.sessionStarted(agent, "S1", false);
+    main.toolStarted(agent, "S1", { toolCallId: "t1" });
+    main.frame(
+      { id: "W", parentToolCallId: "t1", sessionFile: "/s/S1/W.jsonl", status: "started" },
+      t0,
+      "/s/S1.jsonl"
+    );
+    const worker = live.bind(() => undefined, 0);
+    const spawned = { id: "W", kind: "sub", parentId: "Main" } as const;
+    const none = () => undefined;
+    worker.sessionStarted(spawned, "S1-W", true, () => [], none, none);
+    worker.toolStarted(spawned, "S1-W", { toolCallId: "w1" });
+    worker.frame({ id: "G", parentToolCallId: "w1", status: "started" }, t0 + 10);
+    const own = live.bind(() => undefined, 0);
+    const child = { id: "G", kind: "sub", parentId: "W" } as const;
+    own.sessionStarted(child, "S1-G", true, () => [], none, none);
+    own.agentStarted(child, "S1-G");
+    own.agentEnded(child, {
+      messages: [{ completedAt: t0 + 20, content: [], role: "assistant", stopReason: "stop" }],
+    });
+    main.beforeSwitch(agent, "S1", false, t0 + 30, "/s/S1.jsonl");
+    main.switched(agent, "S2", "resume");
+    main.dropped("S1");
+    const ended = live.source("S1").earlierEnd("G")?.end?.at;
+    own.beforeAgentStart(child, { reason: "prompt" });
+    own.agentStarted(child, "S1-G");
+    const earlier = live.source("S1").earlierEnd("G");
+    own.stop();
+    worker.stop();
+    main.stop();
+    expect([ended === undefined ? undefined : ended - t0, earlier]).toEqual([20, undefined]);
+  });
+
+  // After the move back, the release moves the session to a new id, as it does when another process
+  // takes its file, with no event (`session/session-manager.ts:3879-3925`).
+  test("a worker subagent's later run a /resume cut owns no work past that move under the id a later heal gives the session, its records running on, with the session's view kept or dropped meanwhile", () => {
+    const reads = (keepView: boolean): unknown[] => {
+      const live = new OmpLiveRuns();
+      const t0 = Date.now() - 60_000;
+      const { away, main } = woken(live, t0, { bound: false });
+      away("S1", "S2", t0 + 50);
+      if (!keepView) main.dropped("S1");
+      away("S2", "S1", t0 + 70);
+      main.served({ id: "Main", kind: "main" }, "S1x");
+      const healed = live.source("S1x");
+      const seen = [
+        healed.owned(["W"], "t1", undefined, t0 + 65),
+        healed.served().ran?.("W", t0 + 65, []),
+      ];
+      main.stop();
+      return seen;
+    };
+    expect([reads(true), reads(false)]).toEqual([
+      [false, true],
+      [false, true],
+    ]);
+  });
+
+  // The host's list at the /resume gives W's job as cancelled; back on S1, the release moves the
+  // session to a new id, with no event, or a fork copies the whole session to one, where the
+  // conversation goes on with its jobs (`session/agent-session.ts:18464`).
+  test("a job a move away cut is the cut of the session under the id a later heal or whole-session fork gives it", () => {
+    const reads = (move: "heal" | "fork"): unknown => {
+      const live = new OmpLiveRuns();
+      const t0 = Date.now() - 60_000;
+      const { away, main } = woken(live, t0);
+      const left = away("S1", "S2", t0 + 50);
+      if (left === undefined) throw new Error("the move to S2 cancelled nothing");
+      main.cut(left, [{ agentId: "W", id: "W", startTime: t0 + 40, status: "cancelled" }]);
+      away("S2", "S1", t0 + 70);
+      if (move === "heal") main.served({ id: "Main", kind: "main" }, "S1x");
+      else away("S1", "S1x", t0 + 80, "fork");
+      const cut = live.source("S1x").cutOf("W", t0 + 40);
+      main.stop();
+      return cut && { ...cut, at: cut.at - t0 };
+    };
+    expect([reads("heal"), reads("fork")]).toEqual([
+      { at: 50, here: true, later: true },
+      { at: 50, here: true, later: true },
+    ]);
+  });
+
+  // A's job is cut by the /new before A launched, so the release sends A's aborted end frame with
+  // no run of A begun (`task/executor.ts:3231-3245`); it comes once the host is back on S1, where
+  // only the file A's own lies beside places it. A fork of the whole session then copies S1.
+  test("an end frame placed only by the file it lies beside, of a subagent no run of which this process saw, lists no run of it, before or after a whole-session fork, whose list gives its job's cut", () => {
+    const live = new OmpLiveRuns();
+    const t0 = Date.now() - 60_000;
+    const main = live.bind(() => undefined, 0);
+    const agent = { id: "Main", kind: "main" } as const;
+    const away = (from: string, to: string, at: number, reason: string) => {
+      main.beforeSwitch(agent, from, false, at, `/s/${from}.jsonl`);
+      return main.switched(agent, to, reason);
+    };
+    main.sessionStarted(agent, "S1", false);
+    main.toolStarted(agent, "S1", { toolCallId: "t1" });
+    const left = away("S1", "S2", t0 + 10, "new");
+    if (left === undefined) throw new Error("the move to S2 cancelled nothing");
+    main.cut(left, [{ agentId: "A", id: "A", startTime: t0, status: "cancelled" }]);
+    away("S2", "S1", t0 + 20, "resume");
+    main.frame(
+      { id: "A", parentToolCallId: "t1", sessionFile: "/s/S1/A.jsonl", status: "aborted" },
+      t0 + 30,
+      "/s/S1.jsonl"
+    );
+    const before = live.source("S1").runs("A");
+    away("S1", "S3", t0 + 40, "fork");
+    const forked = live.source("S3");
+    const cut = forked.cutOf("A", t0);
+    const seen = [before, forked.runs("A"), cut && { ...cut, at: cut.at - t0 }];
+    main.stop();
+    expect(seen).toEqual([undefined, undefined, { at: 10, here: true, later: false }]);
+  });
+
+  // W's wake ends before a /resume away and back, which carries no run of W into S1's next
+  // serving; then the release parks W, whose binding stops reporting to that serving.
+  test("a bound subagent whose binding stops in a serving that holds no run of it gives a take-up there the end its last run had", () => {
+    const live = new OmpLiveRuns();
+    const t0 = Date.now() - 60_000;
+    const { away, frame, main, spawned, worker } = woken(live, t0);
+    worker?.agentEnded(spawned, {
+      messages: [{ completedAt: t0 + 50, content: [], role: "assistant", stopReason: "stop" }],
+    });
+    frame("completed", t0 + 51);
+    away("S1", "S2", t0 + 60);
+    away("S2", "S1", t0 + 70);
+    worker?.stop();
+    const source = live.source("S1");
+    const end = source.earlierEnd("W")?.end;
+    const seen = [source.runs("W"), end && [end.at - t0, end.state]];
+    main.stop();
+    expect(seen).toEqual([[], [50, "completed"]]);
+  });
+
+  // The fork's copy holds every record of S1 and the conversation goes on there with its jobs
+  // (`session/agent-session.ts:18464`), so the serving of S1 goes on under the fork's id.
+  test("a whole-session fork ends no serving: the serving goes on under the fork's id from the start it had", () => {
+    const live = new OmpLiveRuns();
+    const t0 = Date.now() - 60_000;
+    const main = live.bind(() => undefined, t0);
+    const agent = { id: "Main", kind: "main" } as const;
+    main.sessionStarted(agent, "S1", false);
+    main.beforeSwitch(agent, "S1", false, t0 + 10, "/s/S1.jsonl");
+    main.switched(agent, "S2", "fork");
+    const { earlier, start } = live.source("S2").served();
+    main.stop();
+    expect([earlier, start - t0]).toEqual([[], 0]);
+  });
+
+  // The move's cut ends W's wake, the release drops its end frame, and W's own file records its end
+  // at t0 + 51; another process may wake W after that.
+  test("a worker subagent's later run whose end frame never came runs records only until the first end its own file records after its start, with the session's view kept or dropped meanwhile", () => {
+    const reads = (keepView: boolean): unknown[] => {
+      const live = new OmpLiveRuns();
+      const t0 = Date.now() - 60_000;
+      const { away, main } = woken(live, t0, { bound: false });
+      away("S1", "S2", t0 + 50);
+      if (!keepView) main.dropped("S1");
+      away("S2", "S1", t0 + 120);
+      const own = [t0 + 12, t0 + 51, t0 + 110];
+      const ran = (at: number) => live.source("S1").served().ran?.("W", at, own);
+      const seen = [ran(t0 + 45), ran(t0 + 51), ran(t0 + 105)];
+      main.stop();
+      return seen;
+    };
+    expect([reads(true), reads(false)]).toEqual([
+      [true, true, false],
+      [true, true, false],
     ]);
   });
 });

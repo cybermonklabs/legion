@@ -53,25 +53,28 @@ export interface CallResult extends CallEnd {
 }
 
 /** How the call whose result is the message `raw` ended, read without the result's details, which
- *  the release keeps behind an accessor that parses its stored record; undefined for any message
- *  that is no call's result. */
-export function callEnd(raw: unknown): CallEnd | undefined {
+ *  the release keeps behind an accessor that parses its stored record, with the message's fields
+ *  it read (`message`); undefined for any message that is no call's result. */
+export function callEnd(
+  raw: unknown
+): (CallEnd & { readonly message: Record<string, unknown> }) | undefined {
   const message = fields(raw);
   const toolCallId = text(message?.toolCallId);
   if (message?.role !== "toolResult" || toolCallId === undefined) return undefined;
   return {
     at: isTime(message.timestamp) ? message.timestamp : undefined,
     isError: message.isError === true,
+    message,
     toolCallId,
   };
 }
 
 /** The call result the message `raw` gives; undefined for any message that is no call's result. */
 export function callResult(raw: unknown): CallResult | undefined {
-  const message = fields(raw);
-  const end = callEnd(message);
-  if (end === undefined || message === undefined) return undefined;
-  return { ...end, details: message.details, toolName: text(message.toolName) ?? "" };
+  const end = callEnd(raw);
+  if (end === undefined) return undefined;
+  const { message, ...ended } = end;
+  return { ...ended, details: message.details, toolName: text(message.toolName) ?? "" };
 }
 
 /** Whether `message` is the result of a `yield` that answers for the run, past which the release

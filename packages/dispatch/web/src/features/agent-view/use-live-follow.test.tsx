@@ -542,9 +542,9 @@ test("a jump among parts that format after it lands keeps what is under the midd
 
     release();
     await formatIn(live, { b: 90 }, "b");
-    expect(live.position()).toBe(180);
-    expect(offsetOf(live, "b")).toBe(-80);
-    expect(offsetOf(live, "c")).toBe(110);
+    expect(live.position()).toBe(210);
+    expect(offsetOf(live, "b")).toBe(-110);
+    expect(offsetOf(live, "c")).toBe(80);
   } finally {
     live.stop();
   }
@@ -565,8 +565,8 @@ test("the line is held while any hold is out, and taken where the reader leaves 
 
     second();
     await formatIn(live, { b: 90 }, "b");
-    expect(live.position()).toBe(180);
-    expect(offsetOf(live, "c")).toBe(110);
+    expect(live.position()).toBe(210);
+    expect(offsetOf(live, "c")).toBe(80);
   } finally {
     live.stop();
   }
@@ -1112,13 +1112,19 @@ test("a jump that puts a short turn at the top of the screen, as a link does, ke
   }
 });
 
-test("a find that selects a match in a short turn below the reading line keeps that turn's top where the find put it as the turns around it swap taller", async () => {
+/** Selects `length` letters of `words` from `at`, as a page's own search does, and says so. */
+function select(words: Text, at: number, length: number): void {
+  getSelection()?.setBaseAndExtent(words, at, words, at + length);
+  document.dispatchEvent(new Event("selectionchange"));
+}
+
+test("a jump that selects a match in a short turn below the reading line keeps that turn's top where the jump put it as the turns around it swap taller", async () => {
   const live = startHarness([...SIX]);
 
   try {
     const match = document.createTextNode("the match");
     drawnTurn(live, "d").append(match);
-    getSelection()?.setBaseAndExtent(match, 0, match, 3);
+    select(match, 0, 3);
     live.scroll({ scrollTop: 120 });
     expect(offsetOf(live, "d")).toBe(180);
 
@@ -1133,13 +1139,13 @@ test("a find that selects a match in a short turn below the reading line keeps t
   }
 });
 
-test("a find that selects a match in a turn below the top of the screen keeps that turn where the find put it as a turn above it grows with no hold out, as a held box laid out ahead does", async () => {
+test("a jump that selects a match in a turn below the top of the screen keeps that turn where the jump put it as a turn above it grows with no hold out, as a held box laid out ahead does", async () => {
   const live = startHarness([...SIX]);
 
   try {
     const match = document.createTextNode("the match");
     drawnTurn(live, "d").append(match);
-    getSelection()?.setBaseAndExtent(match, 0, match, 3);
+    select(match, 0, 3);
     live.scroll({ scrollTop: 120 });
     expect(offsetOf(live, "d")).toBe(180);
 
@@ -1148,6 +1154,45 @@ test("a find that selects a match in a turn below the top of the screen keeps th
   } finally {
     getSelection()?.removeAllRanges();
     live.stop();
+  }
+});
+
+test("a jump that brings a turn to the middle of the screen and selects nothing, as the browser's find does, keeps that turn where it put it as the turn above it swaps taller", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    live.scroll({ scrollTop: 230 });
+    expect(offsetOf(live, "d")).toBe(70);
+
+    live.holdLine("swap");
+    drawnTurn(live, "c").replaceWith(fullTurn("c", 160));
+    await settle();
+    expect(offsetOf(live, "d")).toBe(70);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a caret left in a turn before the reader's last scroll names no jump's target: a link that puts a turn at the top of the screen, with the caret's turn still on it, keeps that turn's top where it put it as it swaps taller", async () => {
+  const frames = heldFrames();
+  const live = startHarness([...SIX]);
+
+  try {
+    const words = document.createTextNode("the caret");
+    drawnTurn(live, "d").append(words);
+    select(words, 4, 0);
+    await wheelTo(live, frames, 50);
+    live.scroll({ scrollTop: 200 });
+    expect(offsetOf(live, "c")).toBe(0);
+
+    live.holdLine("swap");
+    drawnTurn(live, "c").replaceWith(fullTurn("c", 160));
+    await settle();
+    expect(offsetOf(live, "c")).toBe(0);
+  } finally {
+    getSelection()?.removeAllRanges();
+    live.stop();
+    frames.restore();
   }
 });
 
@@ -1175,6 +1220,42 @@ test("a link followed with Enter is a jump as a clicked one is: the turn it puts
   } finally {
     live.stop();
     frames.restore();
+  }
+});
+
+test("Enter on a link whose own turn stays on the screen is a jump to the link's target, not to the focus left on the link: the target's turn keeps its place as it swaps taller", async () => {
+  const frames = heldFrames();
+  const live = startHarness([...SIX]);
+
+  try {
+    const target = partOf(1, 100);
+    target.id = "in-c";
+    drawnTurn(live, "c").append(partOf(0, 60), target);
+    const link = document.createElement("a");
+    link.href = "#in-c";
+    link.setAttribute("data-height", "20");
+    drawnTurn(live, "d").append(link);
+    link.focus();
+    link.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Enter" }));
+    link.click();
+    // The browser's hashchange runs before the frame the link's scroll lands in; happy-dom's a
+    // task later.
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+    live.scroll({ scrollTop: 260 });
+    expect(offsetOf(live, "c")).toBe(-60);
+
+    live.holdLine("swap");
+    drawnTurn(live, "c").replaceWith(fullTurn("c", 220));
+    await settle();
+    frames.frame();
+    frames.frame();
+    frames.frame();
+    await settle();
+    expect(offsetOf(live, "c")).toBe(-60);
+  } finally {
+    live.stop();
+    frames.restore();
+    location.hash = "";
   }
 });
 
@@ -1234,6 +1315,59 @@ test.each([
     }
   }
 );
+
+test("a part whose words format taller above the reader's line, where the line runs through a reference whose name replaces its address, keeps the name where the address stood", async () => {
+  const restoreWords = installWords();
+  const live = startHarness([...SIX]);
+  const at = (reference: string) =>
+    ANSWER_LINES.map((line) => (line === "line 14" ? reference : line));
+
+  try {
+    const answer = partOf(1, 400);
+    answer.append(...wordsOf(at("LIN-4"), "\n"));
+    drawnTurn(live, "c").append(partOf(0, 60), answer);
+    await settle();
+    live.scroll({ scrollTop: 405 });
+    live.holdLine();
+    expect(wordTop(live, answer, "LIN-4")).toBe(135);
+
+    answer.setAttribute("data-height", "800");
+    answer.replaceChildren(...wordsOf(at("Picking the transport"), "\n\n"));
+    await settle();
+    expect(wordTop(live, answer, "Picking")).toBe(135);
+    expect(live.viewport().getAttribute("data-held-by")).toBe("words");
+  } finally {
+    live.stop();
+    restoreWords();
+  }
+});
+
+test("a turn that swaps while the reading line the reader scrolled to runs through a reference whose name its full form draws where its held form drew the address keeps the name where the address stood, by the words at the line", async () => {
+  const frames = heldFrames();
+  const restoreWords = installWords();
+  const live = startHarness([...SIX]);
+  const at = (reference: string) =>
+    ANSWER_LINES.map((line) => (line === "line 12" ? reference : line));
+
+  try {
+    const held = drawnTurn(live, "c");
+    held.append(partOf(0, 60), partOf(1, 400, at("LIN-4").join("\n")));
+    await settle();
+    await wheelTo(live, frames, 405);
+    expect(wordTop(live, held.children[1], "LIN-4")).toBe(95);
+
+    live.holdLine("swap");
+    const full = swappedC(at("Picking the transport"));
+    held.replaceWith(full);
+    await settle();
+    expect(wordTop(live, full.children[1], "Picking")).toBe(95);
+    expect(live.viewport().getAttribute("data-held-by")).toBe("words");
+  } finally {
+    live.stop();
+    restoreWords();
+    frames.restore();
+  }
+});
 
 function blocksIn(
   live: LiveFollowHarness,

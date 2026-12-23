@@ -741,6 +741,12 @@ export function AgentThread({
     layouts.inFront(front);
     return () => layouts.inFront(false);
   }, [front, layouts]);
+  useEffect(() => {
+    if (viewport === null) return;
+    const scrolled = () => layouts.scrolled(viewport);
+    viewport.addEventListener("scroll", scrolled, { passive: true });
+    return () => viewport.removeEventListener("scroll", scrolled);
+  }, [layouts, viewport]);
   const columnWidth = useColumnWidth(front ? turnList : null);
   const reasoningThread = useMemo(
     () => ({ holdLine: follow.holdLine, turns: nearTurns, width: columnWidth }),

@@ -746,13 +746,15 @@ export class OmpAgentStreamTools {
   /** Gives the work each start and end of a kept child's runs that this process's events gave
    *  and the work does not hold yet (`noteRuns`), then the newest live progress of each of the
    *  child's own `task` calls, which its session keeps no entry of, names the children it starts
-   *  under the child's scope; for a child the current serving's facts do not hold, the end its
+   *  under the child's scope; for a child the current serving's facts hold no run of, the end its
    *  last run had in an earlier serving (`#applyEarlierEnd`). */
   #applyLive(): void {
     for (const { id, facts: child } of this.#work.children()) {
       const runs = this.#host.live.runs(id);
-      if (runs === undefined) this.#applyEarlierEnd(id, child);
-      if (runs === undefined || runs.length === 0) continue;
+      if (runs === undefined || runs.length === 0) {
+        this.#applyEarlierEnd(id, child);
+        continue;
+      }
       child.applied = noteRuns(this.#work, id, runs, child.applied);
       this.#applyProgress(id, child);
     }
@@ -763,11 +765,16 @@ export class OmpAgentStreamTools {
    *  it, so a take-up of the session reads the move's cut or the child's own records in its
    *  place. A later run's start keeps its time where the records read it as part of the run
    *  before, whose end they do not hold; an end of its own replaces a cut's, and its judgment a
-   *  completed one's. */
+   *  completed one's. A later run's end waits for the child's own records to hold that run, since
+   *  their record of its start would run the child again past an end given before it. */
   #applyEarlierEnd(id: string, child: Child): void {
     const earlier = child.earlierEnd === true ? undefined : this.#host.live.earlierEnd(id);
     if (earlier === undefined) return;
-    if (earlier.start !== undefined) this.#work.laterStart(id, earlier.start);
+    if (earlier.start !== undefined) {
+      this.#work.laterStart(id, earlier.start);
+      const held = this.#work.state(id)?.startedAt === earlier.start;
+      if (!held && child.path !== undefined) return;
+    }
     const { end } = earlier;
     if (end === undefined) return;
     const ended = this.#work.ended(id, { ...end, ran: earlier.windows !== undefined });
@@ -833,10 +840,9 @@ export class OmpAgentStreamTools {
    *  call's view gives each child it started as its row shows it now (`ForgottenChildren.started`,
    *  `UnheldChildren.started`). */
   #describeResult(raw: unknown, content: unknown): AgentStreamToolResultFields | undefined {
-    const message = fields(raw);
-    const end = callEnd(message);
-    if (end === undefined || message === undefined) return undefined;
-    const { at, isError, toolCallId } = end;
+    const end = callEnd(raw);
+    if (end === undefined) return undefined;
+    const { at, isError, message, toolCallId } = end;
     const scope = this.#scope;
     const record = scope === undefined ? this.#calls.get(toolCallId) : undefined;
     const ownEnd = record?.endedAt ?? at;

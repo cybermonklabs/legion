@@ -595,6 +595,83 @@ test("the activity pane's header stays in view while a list longer than the pane
   }
 });
 
+/** Each drawn call header, brought to the middle of the thread, its fold's press area read at
+ *  its corners and just past them; the fold's mark starts the header's line. */
+async function foldPressAreas(page: Page): Promise<{ readonly name: string }[]> {
+  return partsView(page).evaluate((view) =>
+    [...view.querySelectorAll<HTMLElement>('[data-testid="agent-tool-header"]')]
+      .filter((header) => header.checkVisibility())
+      .map((header) => {
+        header.scrollIntoView({ block: "center" });
+        const fold = header.querySelector("button");
+        const box = header.getBoundingClientRect();
+        const on = (x: number, y: number) =>
+          fold?.contains(document.elementFromPoint(x, y)) === true;
+        return {
+          name: fold?.getAttribute("aria-label") ?? "",
+          height: Math.round(box.height),
+          inside: [
+            on(box.left + 1, box.top + 1),
+            on(box.left + 43, box.top + 1),
+            on(box.left + 1, box.bottom - 1),
+            on(box.left + 43, box.bottom - 1),
+          ],
+          outside: [
+            on(box.left - 1, box.top + 1),
+            on(box.left + 45, box.top + 1),
+            on(box.left + 1, box.top - 1),
+            on(box.left + 1, box.bottom + 1),
+          ],
+        };
+      })
+  );
+}
+
+async function expectFoldPressAreas(page: Page): Promise<void> {
+  expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(true);
+  const read = await foldPressAreas(page);
+  expect(read.length, "drawn call headers").toBeGreaterThan(0);
+  const row = {
+    height: 44,
+    inside: [true, true, true, true],
+    outside: [false, false, false, false],
+  };
+  expect(read).toEqual(read.map(({ name }) => ({ name, ...row })));
+}
+
+// SLOW(>=2s): a replay of about fifty calls drawn in a 1024 px window with a coarse pointer.
+test("below 1280 px with a coarse pointer, each call header's fold press area is 44 px wide and its 44 px row's height, inside the row", async ({
+  browser,
+}) => {
+  const conversation = await seedWithShell("several");
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 768, width: 1_024 },
+  });
+  try {
+    const page = await context.newPage();
+    await openParts(page, conversation);
+    await expectFoldPressAreas(page);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a replay of about fifty calls drawn at a phone's width.
+test("on a phone each call header's fold press area is 44 px wide and its 44 px row's height, inside the row @phone-only", async ({
+  browser,
+}) => {
+  const conversation = await seedWithShell("several");
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await openParts(page, conversation);
+    await expectFoldPressAreas(page);
+  } finally {
+    await context.close();
+  }
+});
+
 // SLOW(>=2s): the split view opened, its line dragged, and a replay of about fifty calls drawn in
 // the narrow pane.
 test("in a 390 px pane of a split view the pills stand in the pane's place, the to-do pill reads N/M done alone, and a pill's list opens as a sheet", async ({

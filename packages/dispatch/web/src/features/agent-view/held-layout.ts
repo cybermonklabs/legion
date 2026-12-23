@@ -8,12 +8,17 @@ const FRAME_TARGET_MS = 8;
 
 const MOST_PER_FRAME = 64;
 
+const GAP_STEP_PX = 8;
+
+const TURN = "[data-message-id]";
+
 /** `data-[held-layout]` is `HELD_LAYOUT_ATTRIBUTE`, written whole as Tailwind reads a class. */
 export const HELD_BOX = "[content-visibility:auto] data-[held-layout]:[content-visibility:visible]";
 
 export interface HeldLayouts {
   add(box: HTMLElement): () => void;
   inFront(front: boolean): void;
+  scrolled(thread: HTMLElement): void;
 }
 
 function offScreen(box: HTMLElement): number {
@@ -30,9 +35,15 @@ export function heldLayouts(): HeldLayouts {
   let order: HTMLElement[] = [];
   let ordered = true;
   let laidOut: HTMLElement[] = [];
-  let perFrame = 4;
-  // The least a frame of the layout ahead took since boxes last joined the thread: the thread's
-  // own layout, which costs more with each page that joins it.
+  // Laid out in the scroll that brought them on screen, until the reader's scroll ends: Chromium
+  // finds a `content-visibility: auto` box relevant only in a frame after the one it comes on
+  // screen in, and draws it empty until then, for as long as the frames after a fling's landing
+  // take.
+  let onScreen: HTMLElement[] = [];
+  let perFrame = 1;
+  // The least a frame of the layout ahead took since boxes last joined the thread, first from a
+  // frame that laid out one box: the thread's own layout, which costs more with each page that
+  // joins it.
   let leastTook = Number.POSITIVE_INFINITY;
   let front = false;
   let frame: number | undefined;
@@ -49,12 +60,16 @@ export function heldLayouts(): HeldLayouts {
 
   const next = () => {
     if (!front || frame !== undefined || scrollEnds !== undefined) return;
-    if (drawn.size + waiting.size + laidOut.length > 0) frame = requestAnimationFrame(step);
+    if (drawn.size + waiting.size + laidOut.length + onScreen.length > 0) {
+      frame = requestAnimationFrame(step);
+    }
   };
 
   const step = () => {
     frame = undefined;
-    for (const box of laidOut) box.removeAttribute(HELD_LAYOUT_ATTRIBUTE);
+    for (const box of laidOut) {
+      if (!onScreen.includes(box)) box.removeAttribute(HELD_LAYOUT_ATTRIBUTE);
+    }
     laidOut = [];
     if (!front) return;
     if (theReaderIsScrolling()) {
@@ -66,6 +81,8 @@ export function heldLayouts(): HeldLayouts {
       });
       return;
     }
+    for (const box of onScreen) box.removeAttribute(HELD_LAYOUT_ATTRIBUTE);
+    onScreen = [];
     if (!ordered) {
       const off = new Map([...waiting].map((box) => [box, offScreen(box)]));
       order = [...waiting].sort((one, other) => (off.get(other) ?? 0) - (off.get(one) ?? 0));
@@ -99,6 +116,7 @@ export function heldLayouts(): HeldLayouts {
     add: (box) => {
       added.add(box);
       drawn.add(box);
+      perFrame = 1;
       leastTook = Number.POSITIVE_INFINITY;
       changes.observe(box, {
         attributeFilter: ["hidden", "style"],
@@ -111,16 +129,44 @@ export function heldLayouts(): HeldLayouts {
         added.delete(box);
         drawn.delete(box);
         waiting.delete(box);
+        onScreen = onScreen.filter((each) => each !== box);
       };
     },
     inFront: (inFront) => {
       front = inFront;
       next();
     },
+    scrolled: (thread) => {
+      if (!front) return;
+      const rect = thread.getBoundingClientRect();
+      const x = rect.left + rect.width / 2;
+      const found: HTMLElement[] = [];
+      // All the reads before any mark: a mark changes the box's style, and a hit test after it
+      // would lay the page out again.
+      for (let y = rect.top + 1; y < rect.bottom; ) {
+        const hit = document.elementFromPoint(x, y);
+        let box: Element | null = hit;
+        while (box !== null && box !== thread && !(box instanceof HTMLElement && added.has(box))) {
+          box = box.parentElement;
+        }
+        const turn = box instanceof HTMLElement && box !== thread ? box : hit?.closest(TURN);
+        if (turn === box && box instanceof HTMLElement) found.push(box);
+        y =
+          turn != null && thread.contains(turn)
+            ? Math.max(y + 1, turn.getBoundingClientRect().bottom + 1)
+            : y + GAP_STEP_PX;
+      }
+      for (const box of found) {
+        if (onScreen.includes(box)) continue;
+        box.setAttribute(HELD_LAYOUT_ATTRIBUTE, "");
+        onScreen.push(box);
+      }
+      next();
+    },
   };
 }
 
-const NO_LAYOUTS: HeldLayouts = { add: () => () => {}, inFront: () => {} };
+const NO_LAYOUTS: HeldLayouts = { add: () => () => {}, inFront: () => {}, scrolled: () => {} };
 
 export const LaidOutAhead = createContext<HeldLayouts>(NO_LAYOUTS);
 

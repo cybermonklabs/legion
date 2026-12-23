@@ -33,6 +33,7 @@ import {
 import { seedDeliveryFixture } from "./delivery-seed";
 import { listTrigger, pickFromList } from "./filters";
 import { entryChunkOf, webDistOf } from "./harness-processes";
+import { expectSettledNear } from "./held-turns";
 import { keptEntry, outage, pendingWrites, watchAnswers, watchWrites } from "./keyed-writes";
 import {
   ensureLegacyPre6421WebDist,
@@ -768,6 +769,7 @@ test("an agent live view survives a rotation in place", async ({ browser }) => {
     await page.getByText("Turn 12:", { exact: false }).evaluate((element) => {
       element.scrollIntoView({ block: "start" });
     });
+    await expectSettledNear(page.getByTestId("agent-thread"));
     const before = await topTurn(page);
 
     await publishAgentStreamFrame(
@@ -799,6 +801,7 @@ test("an agent live view survives a rotation in place", async ({ browser }) => {
     });
     await expect(page.getByText("After the rotation", { exact: true })).toBeVisible();
     await expect(page.getByText("Before the rotation", { exact: true })).toBeVisible();
+    await expectSettledNear(page.getByTestId("agent-thread"));
     const after = await topTurn(page);
     expect(after.id).toBe(before.id);
     expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(1);

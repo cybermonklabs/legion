@@ -42,7 +42,7 @@ function watchMarks(): { marks: () => string[]; stop: () => void } {
   };
 }
 
-test("a thread in front lays each held box out from the frame after it is drawn, the nearest the screen first, and lets the browser skip it again a frame later", async () => {
+test("a thread in front lays each held box out from the frame after it is drawn, one box in the first frame and twice as many in the next, the nearest the screen first, and lets the browser skip it again a frame later", async () => {
   const layouts = heldLayouts();
   const watched = watchMarks();
   try {
@@ -55,10 +55,13 @@ test("a thread in front lays each held box out from the frame after it is drawn,
     expect(watched.marks()).toEqual([]);
 
     await nextFrame();
-    expect(watched.marks()).toEqual(["on+", "above+", "far+"]);
+    expect(watched.marks()).toEqual(["on+"]);
 
     await nextFrame();
-    expect(watched.marks()).toEqual(["on+", "above+", "far+", "on-", "above-", "far-"]);
+    expect(watched.marks()).toEqual(["on+", "on-", "above+", "far+"]);
+
+    await nextFrame();
+    expect(watched.marks()).toEqual(["on+", "on-", "above+", "far+", "above-", "far-"]);
 
     await nextFrame();
     expect(watched.marks()).toHaveLength(6);
@@ -83,6 +86,36 @@ test("no held box is laid out while the reader's own scroll may still be moving 
     }
     await waitFor(() => expect(watched.marks()).toEqual(["held+", "held-"]));
   } finally {
+    layouts.inFront(false);
+    watched.stop();
+    stopWatching();
+  }
+});
+
+test("a held box the reader's scroll brings onto the thread's screen is laid out in that scroll, before its frame draws, and left to the browser once the scroll ends", async () => {
+  const stopWatching = watchTheReadersScroll(() => {});
+  const layouts = heldLayouts();
+  const watched = watchMarks();
+  const thread = box("thread", 0);
+  thread.getBoundingClientRect = () => new DOMRect(0, 0, 400, 300);
+  const landed = box("landed", 100);
+  const hit = spyOn(document, "elementFromPoint").mockImplementation((_x, y) =>
+    y >= 100 && y < 150 ? landed : thread
+  );
+  try {
+    layouts.add(landed);
+    layouts.add(box("far", 4_000));
+    layouts.inFront(true);
+    window.dispatchEvent(new Event("wheel"));
+    layouts.scrolled(thread);
+    expect(watched.marks()).toEqual(["landed+"]);
+
+    await nextFrame();
+    expect(watched.marks()).toEqual(["landed+"]);
+    while (theReaderIsScrolling()) await nextFrame();
+    await waitFor(() => expect(watched.marks().slice(0, 2)).toEqual(["landed+", "landed-"]));
+  } finally {
+    hit.mockRestore();
     layouts.inFront(false);
     watched.stop();
     stopWatching();
@@ -125,9 +158,10 @@ test("a held box whose estimate changes after it was laid out is laid out again,
   }
 });
 
-/** A page's clock, which only a layout of the thread moves, by `layoutMs` whichever boxes it
- *  lays out. */
+/** A page's clock, which only a layout of the thread moves: by `layoutMs`, and by `boxMs` for each
+ *  box it lays out. */
 interface LayoutClock {
+  boxMs: number;
   layoutMs: number;
   now: number;
 }
@@ -137,7 +171,10 @@ function timedBoxes(layouts: HeldLayouts, clock: LayoutClock, from: number, coun
     const held = box(`held-${index}`, 2_000 + index * 50);
     const rect = held.getBoundingClientRect;
     held.getBoundingClientRect = () => {
-      if (held.hasAttribute(HELD_LAYOUT_ATTRIBUTE)) clock.now += clock.layoutMs;
+      if (held.hasAttribute(HELD_LAYOUT_ATTRIBUTE)) {
+        const boxes = document.querySelectorAll(`[${HELD_LAYOUT_ATTRIBUTE}]`).length;
+        clock.now += clock.layoutMs + clock.boxMs * boxes;
+      }
       return rect();
     };
     layouts.add(held);
@@ -147,12 +184,12 @@ function timedBoxes(layouts: HeldLayouts, clock: LayoutClock, from: number, coun
 test("a thread whose own layout takes as long after one box as after many lays more boxes out each frame, not fewer", async () => {
   const layouts = heldLayouts();
   const watched = watchMarks();
-  const clock: LayoutClock = { layoutMs: 30, now: 0 };
+  const clock: LayoutClock = { boxMs: 0, layoutMs: 30, now: 0 };
   const now = spyOn(performance, "now").mockImplementation(() => clock.now);
   try {
     timedBoxes(layouts, clock, 0, 100);
     layouts.inFront(true);
-    for (let frame = 0; frame < 6; frame += 1) await nextFrame();
+    for (let frame = 0; frame < 8; frame += 1) await nextFrame();
     expect(watched.marks().filter((mark) => mark.endsWith("+"))).toHaveLength(100);
   } finally {
     now.mockRestore();
@@ -161,21 +198,49 @@ test("a thread whose own layout takes as long after one box as after many lays m
   }
 });
 
-test("a thread whose own layout costs more once a page of earlier turns joins it lays the page's boxes out as many a frame as before, not fewer", async () => {
+test("a thread whose own layout costs more once a page of earlier turns joins it lays the page's boxes out, from one box in the first frame, as many a frame as before, not fewer", async () => {
   const layouts = heldLayouts();
   const watched = watchMarks();
-  const clock: LayoutClock = { layoutMs: 30, now: 0 };
+  const clock: LayoutClock = { boxMs: 0, layoutMs: 30, now: 0 };
   const now = spyOn(performance, "now").mockImplementation(() => clock.now);
   try {
     timedBoxes(layouts, clock, 0, 100);
     layouts.inFront(true);
-    for (let frame = 0; frame < 6; frame += 1) await nextFrame();
+    for (let frame = 0; frame < 8; frame += 1) await nextFrame();
     expect(watched.marks().filter((mark) => mark.endsWith("+"))).toHaveLength(100);
 
     clock.layoutMs = 60;
     timedBoxes(layouts, clock, 100, 400);
-    for (let frame = 0; frame < 9; frame += 1) await nextFrame();
+    for (let frame = 0; frame < 13; frame += 1) await nextFrame();
     expect(watched.marks().filter((mark) => mark.endsWith("+"))).toHaveLength(500);
+  } finally {
+    now.mockRestore();
+    layouts.inFront(false);
+    watched.stop();
+  }
+});
+
+test("a thread whose boxes each add to its frame's layout lays out no more boxes a frame after it is laid out anew twice, as a width change or a page of earlier turns does, than before: as many as take under its frame target", async () => {
+  const layouts = heldLayouts();
+  const watched = watchMarks();
+  const clock: LayoutClock = { boxMs: 1.5, layoutMs: 30, now: 0 };
+  const now = spyOn(performance, "now").mockImplementation(() => clock.now);
+  const laid = () => watched.marks().filter((mark) => mark.endsWith("+")).length;
+  const mostInAFrame: number[] = [];
+  try {
+    layouts.inFront(true);
+    for (const batch of [0, 1, 2]) {
+      timedBoxes(layouts, clock, batch * 60, 60);
+      let most = 0;
+      for (let frame = 0; frame < 14; frame += 1) {
+        const before = laid();
+        await nextFrame();
+        most = Math.max(most, laid() - before);
+      }
+      mostInAFrame.push(most);
+    }
+    expect(laid()).toBe(180);
+    expect(mostInAFrame).toEqual([8, 8, 8]);
   } finally {
     now.mockRestore();
     layouts.inFront(false);

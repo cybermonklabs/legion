@@ -501,8 +501,10 @@ export function Row(props: RowProps) {
           data-row-heading=""
           style={{ paddingInlineStart: `${rowIndentPx(depth)}px` }}
         >
+          {/* A host's floor can widen the fold past the mark column: it grows to the right, into
+              the row, with its glyph kept at the column's centre. */}
           <div
-            className={`${GENERAL_LINE} relative col-start-1 row-start-1 justify-center`}
+            className={`${GENERAL_LINE} relative col-start-1 row-start-1 ${fold === undefined ? "justify-center" : "justify-start"}`}
             data-row-part="mark"
           >
             {fold === undefined ? (
@@ -513,18 +515,18 @@ export function Row(props: RowProps) {
                   aria-controls={fold.expanded ? fold.controls : undefined}
                   aria-expanded={fold.expanded}
                   aria-label={fold.label}
-                  className={`${FOLD_TARGET} flex h-6 w-[18px] shrink-0 cursor-pointer items-center justify-center rounded-sm`}
+                  className={`${FOLD_TARGET} flex h-6 w-[18px] shrink-0 cursor-pointer items-center justify-start rounded-sm max-[761px]:w-4`}
                   data-design-focus=""
                   onClick={fold.onToggle}
                   type="button"
                 >
                   <span
                     aria-hidden="true"
-                    className={
+                    className={`inline-flex ms-px max-[761px]:ms-0 ${
                       typedMark && !fold.expanded
-                        ? "inline-flex rounded-full shadow-[0_0_0_4px_var(--color-border)]"
-                        : "inline-flex"
-                    }
+                        ? "rounded-full shadow-[0_0_0_4px_var(--color-border)]"
+                        : ""
+                    }`}
                   >
                     <Mark foldExpanded={fold.expanded} mark={mark ?? BULLET_MARK} />
                   </span>

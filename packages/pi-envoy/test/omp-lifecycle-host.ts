@@ -23,6 +23,7 @@ import type {
 } from "@legion/pi-shared/pi-types";
 import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { until } from "@legion/test-fixtures/wait";
+import type { OmpLiveSource } from "../src/omp-live-source";
 import type { EnvoyModule } from "./envoy-module";
 import {
   createPi,
@@ -113,6 +114,31 @@ export class Journal {
     this.add({ details, fromId, summary: "", type: "branch_summary" }, at);
   }
 
+  /** This file takes every record of `from`, its active branch as `from`'s, under its own header
+   *  made at `at`: the copy a whole-session fork writes (`session/session-manager.ts` `fork`) and
+   *  the one a move off a file another process took writes (`#moveOffSessionFile`, `:3875-3925`). */
+  copied(from: Journal, at: number): void {
+    this.made(at);
+    const made = new Date(at).toISOString();
+    this.#line(JSON.stringify({ id: this.session, timestamp: made, type: "session" }));
+    this.#take(from);
+  }
+
+  /** This file takes `from`'s every line, its header included, as a byte copy does. */
+  mirrored(from: Journal): void {
+    const [header] = from.lines;
+    if (header !== undefined) this.#line(header);
+    this.#take(from);
+  }
+
+  #take(from: Journal): void {
+    for (const entry of from.all) {
+      this.#line(JSON.stringify(entry));
+      this.all.push(entry);
+    }
+    this.entries.push(...from.entries);
+  }
+
   #written(fields: Fields, at: number, parentId: string | null): Entry {
     if (this.lines.length === 0) {
       const made = new Date(this.#madeAt ?? at).toISOString();
@@ -163,6 +189,20 @@ export class Disk {
       this.#journals.set(file, journal);
     }
     return journal;
+  }
+
+  /** The session file `to` takes a copy of the directory beside `from`, its subagents' own files,
+   *  as a fork and a move off a file another process took copy the session's artifacts
+   *  (`copySessionArtifacts`, `session/agent-session.ts:18466`, `session/session-manager.ts:
+   *  3875-3925`). */
+  copyBeside(from: string, to: string): void {
+    const fromDir = from.slice(0, -".jsonl".length);
+    const toDir = to.slice(0, -".jsonl".length);
+    for (const [file, journal] of [...this.#journals]) {
+      if (!file.startsWith(`${fromDir}/`) || journal.lines.length === 0) continue;
+      const copy = `${toDir}${file.slice(fromDir.length)}`;
+      this.journal(copy, journal.session).mirrored(journal);
+    }
   }
 
   /** The files as file storage reads them (`readText`, `readTextFrom`, `listFilesSync`;
@@ -246,10 +286,13 @@ export class JobList {
     this.running = [...this.running.filter((each) => each.id !== job.id), job];
   }
 
-  /** A cancel: the job reads cancelled at once, with no end time until its run settles
-   *  (`async/job-manager.ts:695-703`, `:589`). */
-  cancel(id: string): void {
-    const job = this.running.find((each) => each.id === id);
+  /** A cancel of the running job `id`, the one started at `startTime` where it says: the job reads
+   *  cancelled at once, with no end time until its run settles (`async/job-manager.ts:695-703`,
+   *  `:589`). */
+  cancel(id: string, startTime?: number): void {
+    const job = this.running.find(
+      (each) => each.id === id && (startTime === undefined || each.startTime === startTime)
+    );
     if (job === undefined) return;
     this.running = this.running.filter((each) => each !== job);
     this.settled = [...this.settled, { ...job, status: "cancelled" as const }];
@@ -428,9 +471,15 @@ export class OmpProcess {
     readonly module: PooledModule,
     readonly disk: Disk,
     readonly main: Binding,
-    first: string
+    first: string,
+    readonly intervals: readonly (() => void)[]
   ) {
     this.current = first;
+  }
+
+  /** The main binding's heartbeat ticks: its pass is the first hook to read the host's id. */
+  heartbeat(): void {
+    this.intervals[0]?.();
   }
 
   /** The `slot`th process of a run, serving `first`, on that slot's module instance. */
@@ -454,8 +503,12 @@ export class OmpProcess {
       getEntry: (id: string) => journal().entry(id),
       getLeafId: () => read().at(-1)?.id ?? null,
     };
+    const intervals: (() => void)[] = [];
     const context: SessionContext = {
       ...sessionContext(first),
+      setInterval: (callback) => {
+        intervals.push(callback);
+      },
       agent: { id: "Main", kind: "main" },
       getAsyncJobSnapshot: () => main.jobs.snapshot(),
       sessionManager: {
@@ -470,7 +523,7 @@ export class OmpProcess {
     };
     testAgentRoster().push({ id: "Main", kind: "main", session: context, sessionFile: null });
     await module.default(fixture.pi as unknown as PiApi);
-    process = new OmpProcess(module, disk, main, first);
+    process = new OmpProcess(module, disk, main, first, intervals);
     return process;
   }
 
@@ -480,13 +533,17 @@ export class OmpProcess {
     const fixture = createPi();
     await this.module.default(fixture.pi as unknown as PiApi);
     const session = `${path.basename(path.dirname(file))}.${id}`;
-    const journal = this.disk.journal(file, session);
-    const read = () => (binding.disposed ? [] : journal.entries);
+    let own = file;
+    const journal = () => this.disk.journal(own, session);
+    const read = () => (binding.disposed ? [] : journal().entries);
     const binding: Binding = new Binding(
       fixture,
       () => context,
-      () => journal
+      () => journal()
     );
+    this.#follows.push((from, to) => {
+      if (own.startsWith(`${from}/`)) own = `${to}${own.slice(from.length)}`;
+    });
     const context: SessionContext = {
       ...sessionContext(session),
       agent: { id, kind: "sub", parentId: parent ?? "Main" },
@@ -496,8 +553,8 @@ export class OmpProcess {
         ...this.disk.stored,
         getBranch: read,
         getEntries: read,
-        getHeader: () => journal.header(),
-        getSessionFile: () => file,
+        getHeader: () => journal().header(),
+        getSessionFile: () => own,
         getSessionId: () => session,
       },
     };
@@ -507,6 +564,16 @@ export class OmpProcess {
     return binding;
   }
 
+  /** The subagents' files of the session file `from` go on under `to`, as a subagent's transcript
+   *  follows its parent session to the file it moved to under SQL storage, keeping its id
+   *  (`#followParentMove`, `session/session-manager.ts:3145-3160`); the files were copied there
+   *  first (`Disk.copyBeside`). */
+  follow(from: string, to: string): void {
+    const dirs = [from, to].map((each) => each.slice(0, -".jsonl".length));
+    for (const follow of this.#follows) follow(dirs[0] ?? "", dirs[1] ?? "");
+  }
+
+  readonly #follows: ((from: string, to: string) => void)[] = [];
   /** The process ends with no event: nothing it publishes from here reaches a viewer. */
   crash(): void {
     this.ended = true;
@@ -523,14 +590,15 @@ export class OmpProcess {
   }
 }
 
-/** The extension's module with the record of facts it exports for a suite. */
+/** The extension's module with the record of facts and the reader of a session's facts it exports
+ *  for a suite. */
 type PooledModule = EnvoyModule & {
-  readonly ompLiveRecordForTests?: (withOpen?: boolean) => {
+  readonly ompLiveRecordForTests?: () => {
     readonly sessions: readonly string[];
     readonly agents: readonly string[];
     readonly kept: readonly string[];
-    readonly open?: readonly string[];
   };
+  readonly ompLiveSourceForTests?: (session: string) => OmpLiveSource;
 };
 
 const pool: PooledModule[] = [];

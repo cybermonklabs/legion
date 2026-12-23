@@ -1630,6 +1630,22 @@ describe("the state of a session's work, from its lifecycle events", () => {
     expect([inside, work.state("bg_x")?.endedAt]).toEqual([220, 350]);
   });
 
+  test("a record of a child's own file between servings is the serving process's own only up to an end the child's own records gave its process, which the adapter's runs are read against", () => {
+    const served = {
+      earlier: [{ end: 200, start: 100 }],
+      ran: (id: string, at: number, ownEnds?: readonly number[]) =>
+        id === "kid" && at >= 250 && (ownEnds ?? []).every((end) => end < 250 || at <= end),
+      start: 500,
+    };
+    const work = new AgentWork<Facts>({ ...NO_TURN, served: () => served });
+    work.jobStarted("bg_x", "bx", { at: 210 });
+    work.recorded(220);
+    work.processGone(260, "kid");
+    work.recorded(280, "kid");
+    work.takeUp([], 500, () => false);
+    expect(work.state("bg_x")?.endedAt).toBe(280);
+  });
+
   test("the host's cancel of a later run's job ends that run alone at the cancel, read after the run's start or before it, not a run that started after it, and the work the child started runs on", () => {
     const work = new AgentWork<Facts>(NO_TURN);
     for (const id of ["woken", "early", "late"]) {

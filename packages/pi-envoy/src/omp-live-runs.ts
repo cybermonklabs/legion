@@ -9,7 +9,6 @@
 // `task/output-manager.ts:43`, `:139-146`), so two root sessions of this process can each have a
 // subagent of one name.
 
-import type { AgentWorkEnd } from "@legion/pi-shared/agent-work";
 import { rememberBounded, rememberBoundedEntry } from "@legion/pi-shared/bounded-set";
 import type {
   OmpLiveAgent,
@@ -17,13 +16,14 @@ import type {
   OmpLiveLeft,
   OmpLiveProgress,
 } from "./omp-live-binding";
-import {
-  EndedServings,
-  goesOn,
-  type OmpLiveBinder,
-  type OmpLiveRunRecord as Run,
-} from "./omp-live-ended";
+import { EndedServings } from "./omp-live-ended";
 import { FRAME_ENDS, lifecycleFrame } from "./omp-live-frames";
+import {
+  type OmpLiveBinder,
+  type OmpLiveHeld,
+  OmpLiveRecords,
+  type OmpLiveRunRecord as Run,
+} from "./omp-live-records";
 import type { OmpLiveSource } from "./omp-live-source";
 import { fields, text } from "./omp-tool-kinds";
 import {
@@ -45,18 +45,10 @@ export const MAIN_AGENT = "Main";
  *  of what the process keeps of the servings it left. */
 const REMEMBERED = 4_096;
 
-/** How many of a subagent's newest runs are kept: one per wake turn would grow for good. */
-const RUNS_KEPT = 8;
-
-interface Agent {
-  readonly runs: Run[];
-  /** How many of its oldest runs were let go of, those of the earlier servings of its session
-   *  included (`Serving.earlierRuns`). */
-  dropped: number;
+/** A subagent's facts in a serving: its runs (`OmpLiveHeld`), and its binding's reads and calls. */
+interface Agent extends OmpLiveHeld {
   /** The reason the latest `before_agent_start` gave, for the run the next `agent_start` begins. */
   reason?: string;
-  /** The subagent that spawned it; none for one of the session's own calls. */
-  readonly spawner: string | undefined;
   /** The calls its own binding started, which the first start frame of each subagent it spawns
    *  names. */
   readonly calls: Set<string>;
@@ -71,12 +63,6 @@ interface Agent {
   /** The results of its calls its binding heard end that a read of its branch has not found there
    *  yet, by call id (`messageEnded`, `OmpLiveSource.confirmed`). */
   readonly results: Map<string, CallResult>;
-  /** The binding of this process that ran its session last, whose stop ends the records it writes
-   *  there, its dispose's exit among them (`session/agent-session.ts:10036-10042`). */
-  binding?: OmpLiveBinder;
-  /** The runs let go of past `RUNS_KEPT` that this process saw start, the newest `REMEMBERED` of
-   *  them. */
-  past?: Run[];
 }
 
 /** One serving of a session by this process: from its `session_start` or `session_switch` on. */
@@ -128,16 +114,18 @@ function mainOf(agent: OmpLiveAgent | undefined): string | undefined {
  */
 export class OmpLiveRuns {
   #servings = 0;
-  #runs = 0;
   readonly #sessions = new Map<string, Serving>();
   /** The session each top-level agent serves, by its registry id. */
   readonly #mains = new Map<string, string>();
   readonly #listeners = new Set<(session: string, agent: string) => void>();
   /** What the process keeps of the servings it left, which a later take-up of a session in this
-   *  process gives (`OmpLiveSource.served`, `cutOf`, `earlierEnd`). */
+   *  process gives (`OmpLiveSource.served`, `cutOf`). */
   readonly #kept = new EndedServings(REMEMBERED);
-  /** The sessions each binding began a serving of, whose cuts, ended servings and earlier ends
-   *  go as it stops. */
+  /** The one record of each run of a subagent this process saw, held by the facts of every
+   *  serving that holds the run and kept once those facts went. */
+  readonly #records = new OmpLiveRecords(REMEMBERED, (session, id) => this.#held(session, id));
+  /** The sessions each binding began a serving of, whose cuts, ended servings and kept records go
+   *  as it stops. */
   readonly #begunBy = new WeakMap<object, Set<string>>();
   /** The subagent each binding of this process that has not stopped runs, with the serving of the
    *  session it belongs to: the release runs it on across the host's moves, so its run that goes
@@ -149,7 +137,7 @@ export class OmpLiveRuns {
    *  fact of a subagent's run or calls until the binding stops. */
   bind(changed: (session: string, agent: string) => void, loadedAt: number): OmpLiveBinding {
     const owner = {};
-    const binder: { stoppedAt?: number } = {};
+    const binder: OmpLiveBinder = {};
     /** The subagent this binding runs, with the serving of the session it belongs to, which a
      *  heal of that session's id moves to the new id, and the session's next serving takes up. */
     let sub: LiveSub | undefined;
@@ -218,13 +206,17 @@ export class OmpLiveRuns {
       sub !== undefined && served() !== undefined ? sub.serving.agents.get(sub.id) : undefined;
     /** The host moved its top-level agent to `session`, which a new serving begins, but for a
      *  reload, a switch to the session it serves (`reload`, `session/agent-session.ts:
-     *  20025-20029`), whose serving goes on with every subagent bound to it. The serving of the
-     *  session left ends, and the new one begins, as the move's first hook came. The session left,
-     *  where the move cancelled every job it owns (`cancels`), with the move's cut. */
+     *  20025-20029`), whose serving goes on with every subagent bound to it, and a whole-session
+     *  fork (`copies`), whose copy holds every record of the session, where the conversation goes
+     *  on with its subagents and jobs (`:18464`), so the serving goes on under the copy's id as a
+     *  heal's does. The serving of the session left ends, and the new one begins, as the move's
+     *  first hook came. The session left, where the move cancelled every job it owns (`cancels`),
+     *  with the move's cut. */
     const moved = (
       agent: OmpLiveAgent | undefined,
       session: string,
-      cancels: boolean
+      cancels: boolean,
+      copies = false
     ): OmpLiveLeft | undefined => {
       const main = mainOf(agent);
       if (main === undefined) return undefined;
@@ -239,9 +231,19 @@ export class OmpLiveRuns {
       }
       if (left === session && this.#sessions.has(session)) return undefined;
       const leaving = left === undefined ? undefined : this.#sessions.get(left);
+      if (copies && leaving !== undefined && left !== session) {
+        if (ended?.file !== undefined) this.#kept.left(leaving.key, ended.file);
+        this.#rekey(leaving, session);
+        this.#mains.set(main, session);
+        for (const id of leaving.agents.keys()) this.#notify(session, id);
+        return undefined;
+      }
       if (leaving !== undefined) this.#kept.end(leaving.key, leaving.start, at, ended?.file);
       const cancelled = left !== undefined && left !== session && cancels;
-      if (cancelled) this.#kept.cancelled(left, at);
+      if (cancelled) {
+        const ids = this.#holders(left).flatMap((serving) => [...serving.agents.keys()]);
+        this.#records.cut(left, at, ids);
+      }
       this.#begin(session, main, owner, at);
       return cancelled ? { at, file: ended?.file, left } : undefined;
     };
@@ -371,13 +373,16 @@ export class OmpLiveRuns {
         for (const [session, serving] of this.#sessions) {
           if (serving.owner === owner) this.#drop(session);
         }
-        for (const session of this.#begunBy.get(owner) ?? []) this.#kept.forget(session);
+        for (const session of this.#begunBy.get(owner) ?? []) {
+          this.#kept.forget(session);
+          this.#records.forget(session);
+        }
         this.#begunBy.delete(owner);
       },
       switched: (agent, session, reason) =>
         reason === undefined
           ? undefined
-          : moved(agent, session, reason === "new" || reason === "resume"),
+          : moved(agent, session, reason === "new" || reason === "resume", reason === "fork"),
       toolEnded: (agent, session, { toolCallId }) => {
         const main = mainOf(agent);
         if (main !== undefined) {
@@ -448,7 +453,7 @@ export class OmpLiveRuns {
         return ids.some(
           (id) =>
             id !== child &&
-            this.#kept.covers(session, this.#records(session, id), at, "owns", serving.number)
+            this.#records.covers(this.#records.records(session, id), at, "owns", serving.number)
         );
       },
       progress: (agent) => {
@@ -462,31 +467,27 @@ export class OmpLiveRuns {
         const serving = this.#sessions.get(session);
         const known = serving?.agents.get(id);
         if (serving === undefined || known === undefined) return undefined;
-        return known.runs.map((run, place) => ({
-          current: run.serving === serving.number,
-          first: run.first,
-          index: known.dropped + place,
-          source: run.source,
-          ...(run.start !== undefined && { start: run.start }),
-          ...(run.end !== undefined && { end: run.end }),
-          ...(run.state !== undefined && { state: run.state }),
-          ...(run.stopped === true && { stopped: true }),
-          ...(run.framedEnd && { framed: true }),
-          ...(run.parked === true && { parked: true }),
-        }));
+        return this.#records.rows(known, serving.number);
       },
       served: () => {
         const serving = this.#sessions.get(session);
         const current = [...this.#mains.values()].includes(session) ? serving : undefined;
         return {
           earlier: this.#kept.earlier(session),
-          ran: (id, at) =>
-            this.#kept.covers(session, this.#records(session, id, [serving]), at, "until"),
+          ran: (id, at, ownEnds) =>
+            this.#records.covers(
+              this.#records.records(session, id),
+              at,
+              "until",
+              undefined,
+              ownEnds
+            ),
           start: current?.start ?? Number.POSITIVE_INFINITY,
         };
       },
       cutOf: (id, startTime) => this.#kept.cutOf(session, id, startTime),
-      earlierEnd: (id) => (facts(id) === undefined ? this.#kept.kept(session, id) : undefined),
+      earlierEnd: (id) =>
+        (facts(id)?.runs.length ?? 0) === 0 ? this.#records.kept(session, id) : undefined,
     };
   }
 
@@ -499,9 +500,15 @@ export class OmpLiveRuns {
     for (const [main, served] of this.#mains) if (served === session) this.#mains.delete(main);
   }
 
-  /** Keeps what each subagent `serving` holds gave its last run (`EndedServings.keepLast`). */
+  /** Keeps the records of the runs of each subagent `serving` holds as its facts go. */
   #keepEnds(serving: Serving): void {
-    for (const [id, facts] of serving.agents) this.#kept.keepLast(serving.key, id, facts);
+    for (const [id, facts] of serving.agents) this.#keep(serving.key, id, facts);
+  }
+
+  /** Keeps the records of the runs of the subagent `id` of `session` that `facts` hold, those let
+   *  go of past the runs they keep whole among them. */
+  #keep(session: string, id: string, facts: Agent): void {
+    this.#records.keep(session, id, [...(facts.past ?? []), ...facts.runs]);
   }
 
   /** A fact of the subagent `id`'s run in `serving` changed: its session hears of it, and where
@@ -509,43 +516,36 @@ export class OmpLiveRuns {
   #changedRun(serving: Serving, id: string): void {
     const facts = serving.agents.get(id);
     if (facts !== undefined && this.#sessions.get(serving.key) !== serving) {
-      this.#kept.keepLast(serving.key, id, facts);
+      this.#keep(serving.key, id, facts);
     }
     this.#notify(serving.key, id);
   }
 
-  /** The sessions and subagents (`session:id`) held, and sessions kept past their facts; with
-   *  `withOpen`, subagents whose newest run owns the work begun now. */
-  record(withOpen = false): {
+  /** The sessions and subagents (`session:id`) held, and the sessions kept past their facts, each
+   *  sorted. */
+  record(): {
     readonly sessions: readonly string[];
     readonly agents: readonly string[];
     readonly kept: readonly string[];
-    readonly open?: readonly string[];
   } {
-    const held = [...this.#sessions].flatMap(([session, serving]) =>
-      [...serving.agents.keys()].map((id): readonly [string, string] => [session, id])
+    const agents = [...this.#sessions].flatMap(([session, serving]) =>
+      [...serving.agents.keys()].map((id) => `${session}:${id}`)
     );
-    const now = Date.now();
-    const open = (withOpen ? [...held, ...this.#kept.subagents()] : []).filter(([session, id]) => {
-      const window = this.#kept.windows(session, this.#records(session, id)).at(-1);
-      return window !== undefined && window.from <= now && now <= window.owns;
-    });
-    const named = (pairs: readonly (readonly [string, string])[]) =>
-      [...new Set(pairs.map(([session, id]) => `${session}:${id}`))].sort();
+    const kept = new Set([...this.#kept.sessions(), ...this.#records.sessions()]);
     return {
-      agents: named(held),
-      kept: [...this.#kept.sessions()].sort(),
-      ...(withOpen && { open: named(open) }),
+      agents: agents.sort(),
+      kept: [...kept].sort(),
       sessions: [...this.#sessions.keys()].sort(),
     };
   }
 
   /** The top-level agent `main` begins serving `session` at `start` for the binding `owner`: what
    *  an earlier serving saw starts no work of this one, but each subagent's run that an earlier
-   *  serving saw start and that goes on (`#goesOn`) goes on in it, with its start and whether its
-   *  `task` call began it, and the runs it kept of each subagent number this serving's runs on
-   *  (`Serving.earlierRuns`). Such a run is found in the earlier serving whose facts are kept, or
-   *  in the one a subagent bound in this process reports to though its facts went. */
+   *  serving saw start and that still owns the work begun now (`OmpLiveRecords.windows`) goes on in
+   *  it, with its start and whether its `task` call began it, and the runs it kept of each
+   *  subagent number this serving's runs on (`Serving.earlierRuns`). Such a run is found in the
+   *  earlier serving whose facts are kept, or in the one a subagent bound in this process reports
+   *  to though its facts went; one whose job a move cut goes on in no serving. */
   #begin(session: string, main: string, owner: object, start: number): Serving | undefined {
     if (session === "") return undefined;
     this.#servings += 1;
@@ -570,12 +570,13 @@ export class OmpLiveRuns {
     for (const sub of this.#subs) if (sub.serving.key === session) before.add(sub.serving);
     for (const from of before) {
       for (const [id, facts] of from.agents) {
-        const run = this.#goesOn(facts, from);
-        if (run === undefined || serving.agents.has(id)) continue;
-        // A move away cancelled the job of each of the session's own subagents, which aborts its
-        // run, so that run goes on in no serving.
-        const cut = this.#kept.cutAt(session, run.start ?? Number.NEGATIVE_INFINITY);
-        if (facts.spawner === undefined && cut !== undefined) continue;
+        const run = facts.runs.at(-1);
+        if (run?.serving !== from.number || run.cut !== undefined || serving.agents.has(id)) {
+          continue;
+        }
+        const runs = this.#records.records(session, id);
+        const window = this.#records.windows(runs).find((each) => each.run === run.id);
+        if (window?.owns !== Number.POSITIVE_INFINITY) continue;
         facts.dropped += facts.runs.length - 1;
         run.serving = serving.number;
         facts.runs.splice(0, facts.runs.length, run);
@@ -632,6 +633,7 @@ export class OmpLiveRuns {
    *  under its id before, whose records the session under `key` holds too. */
   #rekey(serving: Serving, key: string): void {
     this.#kept.rekey(serving.key, key);
+    this.#records.rekey(serving.key, key);
     this.#sessions.delete(serving.key);
     serving.key = key;
     this.#sessions.set(key, serving);
@@ -673,7 +675,8 @@ export class OmpLiveRuns {
    *  notice to a run it parked at a terminal `yield` while the run's own jobs ran (`:2845-2868`),
    *  each with an `agent_end` of its own (`session/agent-session.ts:8850-8857`), while a later
    *  run, a wake or a follow-up, sends its start frame first (`task/executor.ts:3615-3626`,
-   *  `:4152-4167`). */
+   *  `:4152-4167`). A parked run keeps the end that parked it (`yielded`), its last reply's until
+   *  a reply of the notice turn comes. */
   #started(serving: Serving, id: string, at: number): void {
     const facts = serving.agents.get(id);
     if (facts === undefined) return;
@@ -688,11 +691,12 @@ export class OmpLiveRuns {
       !last.framedEnd &&
       last.stopped !== true
     ) {
+      last.yielded = last.parked === true ? last.end : undefined;
       last.end = undefined;
       last.state = undefined;
       last.parked = undefined;
     } else {
-      this.#push(facts, facts.reason === undefined || facts.reason === "prompt", {
+      this.#records.push(facts, facts.reason === undefined || facts.reason === "prompt", {
         framedEnd: false,
         serving: serving.number,
         source: "hook",
@@ -709,11 +713,9 @@ export class OmpLiveRuns {
    *  message is a terminal `yield`'s result (`yielded`) may be one the release parked there while
    *  the run's own jobs ran, which it goes on from with a notice turn rather than finalize
    *  (`task/executor.ts:2143-2150`, `:1673-1684`, `:2845-2868`): only its end frame or its
-   *  binding's stop says it was finalized (`OmpLiveRun.parked`). A run an earlier serving of the
-   *  session saw start that this serving did not take up ends here too, by an end run with no
-   *  start, since the release runs the subagent on across the host's moves, as a late end frame of
-   *  such a run does (`#frame`); where the session's work forgot the subagent, the run that went
-   *  on, wherever this process holds it. */
+   *  binding's stop says it was finalized (`OmpLiveRun.parked`). The run it ends is the one that
+   *  went on, wherever this process holds it, since the release runs the subagent on across the
+   *  host's moves; a serving that did not take it up lists it by that end. */
   #settled(
     serving: Serving,
     id: string,
@@ -724,18 +726,22 @@ export class OmpLiveRuns {
   ): void {
     if (willContinue === true) return;
     const facts = serving.agents.get(id);
-    const open = facts === undefined ? this.#wentOn(serving.key, id) : this.#open(facts, serving);
+    const run =
+      (facts === undefined ? undefined : this.#open(facts, serving)) ??
+      this.#records.wentOn(serving.key, id);
     const settled = Date.now();
     // A run's `agent_end` ended it, so a last reply whose calls ran first, a terminal `yield`'s
     // among them (`terminalYield`), completed it.
     const state = replyEnd(reply) ?? "completed";
-    if (open !== undefined) {
-      open.end = at;
-      open.settled = settled;
-      open.state = state;
-      open.parked = yielded || undefined;
+    if (run !== undefined) {
+      run.end = at;
+      run.settled = settled;
+      run.state = state;
+      run.parked = yielded || undefined;
+      run.yielded = undefined;
+      if (facts !== undefined) this.#records.list(facts, run);
     } else if (facts !== undefined && facts.runs.at(-1)?.serving !== serving.number) {
-      this.#push(facts, false, {
+      this.#records.push(facts, false, {
         end: at,
         framedEnd: false,
         serving: serving.number,
@@ -776,12 +782,15 @@ export class OmpLiveRuns {
    * process holds it. A frame of a subagent the record does not know makes its facts only where
    * its `task` call is one the frame's binding started in this serving, so a late frame of an
    * earlier serving's subagent lands nowhere, but an end frame on a subagent's own bus, or of a
-   * subagent the session's work forgot, ends the run of it that went on (`#endUnplaced`); one of
+   * subagent the session's work forgot, ends the run of it that went on (`#endUnplaced`), and one
+   * this serving did not take up ends that run and lists it by that end; one of
    * no known shape changes nothing. A frame on the session's own bus whose call no serving holds
    * is of the session the host is on (`host.current`) where the file its own lies beside is that
    * session's file (`host.hostFile`, `parentFile`): a wake or revive turn's frame names the call
    * that first spawned the subagent (`task/executor.ts:3615-3626`), which a later serving of that
-   * session never saw start. The run a `task` call of the spawner began is the first.
+   * session never saw start; an end frame placed so ends only a run this process holds, and of a
+   * subagent with none, one whose job a move cut before it launched, tells nothing the host's list
+   * of that cut does not. The run a `task` call of the spawner began is the first.
    */
   #frame(
     sub: LiveSub | undefined,
@@ -794,6 +803,13 @@ export class OmpLiveRuns {
     const byCall = sub?.serving.key ?? this.#framedSession(frame);
     const besideHost = frame.parentFile !== undefined && frame.parentFile === host.hostFile;
     const byFile = byCall === undefined && besideHost ? host.current : undefined;
+    // The children of a file a fork copied are the fork's, though a move goes back to that file.
+    const ends = FRAME_ENDS[frame.status] !== undefined;
+    const forked = byFile === undefined || !ends ? undefined : this.#kept.leftSession(frame);
+    if (forked !== undefined && forked !== byFile && this.#records.ending(forked, frame.id)) {
+      this.#endUnplaced(frame, at, forked);
+      return;
+    }
     const session = byCall ?? byFile;
     const serving =
       sub?.serving ?? (session === undefined ? undefined : this.#sessions.get(session));
@@ -804,7 +820,9 @@ export class OmpLiveRuns {
     const calls = sub === undefined ? serving.calls : serving.agents.get(sub.id)?.calls;
     const named = frame.parentToolCallId !== undefined && calls?.has(frame.parentToolCallId);
     const known = serving.agents.get(frame.id);
-    const makes = named === true || byFile !== undefined;
+    const makes =
+      named === true ||
+      (byFile !== undefined && (!ends || this.#records.ending(session, frame.id) !== undefined));
     const facts = known ?? (makes ? this.#agent(session, frame.id, sub?.id) : undefined);
     if (facts === undefined) {
       if (sub !== undefined || serving.forgotten.has(frame.id)) {
@@ -817,30 +835,32 @@ export class OmpLiveRuns {
     const state = FRAME_ENDS[frame.status];
     if (state === undefined) {
       if (open !== undefined) return;
-      this.#push(facts, named === true, {
+      this.#records.push(facts, named === true, {
         framedEnd: false,
         serving: serving.number,
         source: "frame",
         start: at,
       });
-    } else if (open !== undefined) {
-      this.#endRun(session, open, at, state);
-    } else if (last?.serving === serving.number && !last.framedEnd) {
-      this.#endRun(session, last, at, state);
-    } else if (last?.serving !== serving.number) {
-      // The end of a run this serving did not take up, which ends the run that went on by an end
-      // run with no start, and finalizes it where the release parked it.
-      const went = this.#wentOn(session, frame.id);
-      if (went?.end !== undefined) this.#endRun(session, went, at, state);
-      this.#push(facts, named === true, {
-        end: at,
-        framedEnd: true,
-        serving: serving.number,
-        source: "frame",
-        state,
-      });
     } else {
-      return;
+      const run =
+        open ??
+        (last?.serving === serving.number && !last.framedEnd
+          ? last
+          : this.#records.ending(session, frame.id));
+      if (run !== undefined) {
+        this.#records.endRun(session, run, at, state);
+        this.#records.list(facts, run);
+      } else if (last?.serving !== serving.number) {
+        this.#records.push(facts, named === true, {
+          end: at,
+          framedEnd: true,
+          serving: serving.number,
+          source: "frame",
+          state,
+        });
+      } else {
+        return;
+      }
     }
     this.#changedRun(serving, frame.id);
   }
@@ -848,62 +868,29 @@ export class OmpLiveRuns {
   /** An end frame at `at` that no serving placed, of `session` where it came on a subagent's own
    *  bus, else of the session a move of this process left from the file the frame's own file lies
    *  beside, else of the one where a move cut its subagent's job: it ends the run of that
-   *  subagent that went on, wherever this process holds it, and a take-up of the session in this
-   *  process gives its judgment (`EndedServings.ended`). */
+   *  subagent that went on, wherever this process holds it (`OmpLiveRecords.ended`). */
   #endUnplaced(frame: ReturnType<typeof lifecycleFrame>, at: number, session?: string): void {
     const state = frame === undefined ? undefined : FRAME_ENDS[frame.status];
     if (frame === undefined || state === undefined) return;
     const ends = session ?? this.#kept.leftSession(frame) ?? this.#kept.cutSession(frame, at);
     if (ends === undefined) return;
-    const went = this.#wentOn(ends, frame.id);
-    if (went !== undefined) this.#endRun(ends, went, at, state);
-    this.#kept.ended(ends, frame.id, at, state);
+    this.#records.ended(ends, frame.id, at, state);
     this.#notify(ends, frame.id);
   }
 
-  /** Ends `run` of a subagent of `session` by an end frame at `at` that judged it `state`: then,
-   *  or where the end of the run its spawner's `task` call began reaped it before, at that end
-   *  (`#reaped`); a run that ended already, one the release parked at a terminal `yield` among
-   *  them, it finalizes, keeping its end. */
-  #endRun(session: string, run: Run, at: number, state: AgentWorkEnd): void {
-    run.end ??= this.#reaped(session, run, at) ?? at;
-    run.state = state;
-    run.framedEnd = true;
-    run.stopped = false;
+  /** The servings that hold facts of `session`: the one it is served in, and each one a binding of
+   *  this process reports to. */
+  #holders(session: string): Serving[] {
+    const servings = [this.#sessions.get(session), ...[...this.#subs].map((live) => live.serving)];
+    return [...new Set(servings)].filter((serving) => serving?.key === session) as Serving[];
   }
 
-  /** When the end of the run its spawner's `task` call began reaped `run`, where the spawner's
-   *  `agent_end` dated that end before the frame that ends `run` came at `at`: the release reaps
-   *  the jobs a subagent owns once that run settles (`task/executor.ts:5413-5425` at the pinned
-   *  release), so that frame, which carries no time, tells of an end that came then. None where
-   *  the spawner's end came by its own frame or its binding's stop. */
-  #reaped(session: string, run: Run, at: number): number | undefined {
-    const spawner = run.spawner === undefined ? [] : this.#records(session, run.spawner);
-    const first = spawner.find((each) => each.first);
-    if (first?.end === undefined || first.framedEnd || first.stopped === true) return undefined;
-    const reaped = run.start !== undefined && run.start <= first.end && first.end <= at;
-    return reaped ? first.end : undefined;
-  }
-
-  /** The one record of each run of the subagent `id` of `session` this process holds, oldest
-   *  first: those the facts of `servings` hold, by default the session's serving and each one a
-   *  binding of this process reports to, and those kept as facts went (`EndedServings.runs`). */
-  #records(
-    session: string,
-    id: string,
-    servings = [this.#sessions.get(session), ...[...this.#subs].map((live) => live.serving)]
-  ): Run[] {
-    const held = servings.flatMap((serving) => {
-      const facts = serving?.key === session ? serving.agents.get(id) : undefined;
+  /** The records of the runs of the subagent `id` of `session` the facts of its servings hold. */
+  #held(session: string, id: string): Run[] {
+    return this.#holders(session).flatMap((serving) => {
+      const facts = serving.agents.get(id);
       return facts === undefined ? [] : [...(facts.past ?? []), ...facts.runs];
     });
-    return this.#kept.runs(session, id, held);
-  }
-
-  /** The newest run of the subagent `id` of `session`, where it goes on (`goesOn`). */
-  #wentOn(session: string, id: string): Run | undefined {
-    const run = this.#records(session, id).at(-1);
-    return run !== undefined && goesOn(run) ? run : undefined;
   }
 
   /** The session a frame on a session's own bus is of: the one whose serving saw the `task` call
@@ -951,46 +938,20 @@ export class OmpLiveRuns {
   }
 
   /** Lets go of the facts of the subagent `id` of `serving` and of every subagent below it, keeping
-   *  what their runs give (`EndedServings.keepLast`), since the work those runs began runs on. */
+   *  the records of their runs, since the work those runs began runs on. */
   #release(serving: Serving, id: string): void {
     const released = serving.agents.get(id);
-    if (released !== undefined) this.#kept.keepLast(serving.key, id, released);
+    if (released !== undefined) this.#keep(serving.key, id, released);
     serving.agents.delete(id);
     for (const [below, facts] of serving.agents) {
       if (facts.spawner === id) this.#release(serving, below);
     }
   }
 
-  /** Adds `run` to the runs of `facts` as its one record, with the binding of this process that
-   *  runs the subagent, letting go of the oldest past `RUNS_KEPT` (`Agent.past`): the run its
-   *  `task` call began where it is the subagent's first and `began` says that call began it. */
-  #push(facts: Agent, began: boolean, run: Omit<Run, "first" | "id" | "spawner">): void {
-    this.#runs += 1;
-    const first = began && facts.runs.length === 0 && facts.dropped === 0;
-    const binding = facts.binding?.stoppedAt === undefined ? facts.binding : undefined;
-    const made = { ...run, first, id: this.#runs, spawner: facts.spawner };
-    facts.runs.push(binding === undefined ? made : { ...made, binding });
-    for (const gone of facts.runs.splice(0, facts.runs.length - RUNS_KEPT)) {
-      facts.dropped += 1;
-      facts.past ??= [];
-      facts.past.push(gone);
-      if (facts.past.length > REMEMBERED) facts.past.shift();
-    }
-  }
-
-  /** The run of `facts`, where given, this serving started and nothing ended yet. */
-  #open(facts: Agent | undefined, serving: Serving): Run | undefined {
-    const last = facts?.runs.at(-1);
-    return last?.end === undefined && last?.serving === serving.number ? last : undefined;
-  }
-
-  /** The run of `facts` this serving started that goes on (`goesOn`), where for one the release
-   *  parked at a terminal `yield`, the binding that ran it still runs: the stop marks only an open
-   *  run, so a parked one reads it off its binding. */
-  #goesOn(facts: Agent, serving: Serving): Run | undefined {
+  /** The run of `facts` this serving started and nothing ended yet. */
+  #open(facts: Agent, serving: Serving): Run | undefined {
     const last = facts.runs.at(-1);
-    if (last?.serving !== serving.number || !goesOn(last)) return undefined;
-    return last.end === undefined || last.binding?.stoppedAt === undefined ? last : undefined;
+    return last?.end === undefined && last?.serving === serving.number ? last : undefined;
   }
 
   #notify(session: string, agent: string): void {
