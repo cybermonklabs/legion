@@ -1,12 +1,13 @@
 diff --git a/packages/dispatch/web/src/api/event-refresh.ts b/packages/dispatch/web/src/api/event-refresh.ts
+index 42739aa..4f94e5b 100644
 --- a/packages/dispatch/web/src/api/event-refresh.ts
 +++ b/packages/dispatch/web/src/api/event-refresh.ts
-@@ -1744,7 +1744,7 @@
+@@ -1223,7 +1223,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
+       : [];
+   }
    if (event.type === "session_held.updated") {
-     // The bridge reported its session's held count or reason: the live view's session line and
-     // the agents list read it from the agents reads, redrawn here rather than at their next poll.
 -    return [{ queryKey: ["agent-states"] }, { exact: true, queryKey: ["agents"] }];
 +    return [];
    }
    if (event.type === "user_thread_state.updated") {
-     // Another tab or device of this viewer read a thread: drop its row and its count here too.
+     return isViewer(payloadString(event, "login"), viewer) ? [{ queryKey: myRepliesKey }] : [];
