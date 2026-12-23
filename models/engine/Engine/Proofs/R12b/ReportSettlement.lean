@@ -35,6 +35,134 @@ theorem configuredReportShutdownEnds (merge : OpaqueMerge.State) (faulty : Bool)
   (appendPrefixEnd (configuredReportPrefix merge faulty) (RetryTrace.suffix (shutdown merge faulty)) _ _).1.trans
     (RetryTrace.suffixEnds (shutdown merge faulty))
 
+private def final (merge : OpaqueMerge.State) (faulty : Bool) : RuleRunner.State :=
+  RootShutdown.released (recordedReport merge faulty)
+
+private def finalMail (merge : OpaqueMerge.State) (faulty : Bool) : RuleRunner.SenderState :=
+  (configuredReportShutdown merge faulty).sender 39
+
+private theorem onlyAt {α : Type} {id stored : Nat} {expected actual : α}
+    (found : put (fun _ => (none : Option α)) stored (some expected) id = some actual) : id = stored := by
+  by_cases same : id = stored
+  · exact same
+  · simp [put, same] at found
+
+private theorem noCandidate (merge : OpaqueMerge.State) (faulty : Bool) (i : IssueId) (row : Issue)
+    (route : Admission.Route) : ¬ (fleet (final merge faulty)).admission.candidate i row route := by
+  intro candidate
+  have atRoot : i = 0 := by cases faulty <;> exact onlyAt candidate.1.2.2
+  subst i
+  have parked : (world (final merge faulty)).dispatch.issues 0 = some RootShutdown.parked :=
+    RootShutdown.stoppedRow (recordedReport merge faulty)
+  have same := Option.some.inj (candidate.1.1.symm.trans parked)
+  subst row
+  have obsolete := candidate.1.2.2
+  cases faulty <;> cases obsolete
+
+private theorem ended (merge : OpaqueMerge.State) (faulty : Bool) (id : SessionId) (attempt : Attempt)
+    (found : (world (final merge faulty)).daemon.attempts id = some attempt) : attempt.phase = .ended := by
+  by_cases architect : id = 3
+  · subst id
+    have observed : some (⟨RootShutdown.key, .architect, .ended⟩ : Attempt) = some attempt := by
+      cases faulty <;> exact found
+    rw [← Option.some.inj observed]
+  · by_cases worker : id = 9
+    · subst id
+      have observed : some (⟨RootShutdown.key, .worker, .ended⟩ : Attempt) = some attempt := by
+        cases faulty <;> exact found
+      rw [← Option.some.inj observed]
+    · cases faulty <;>
+        change (put (put (put (put (fun _ : SessionId => none) 3
+          (some (⟨RootShutdown.key, .architect, .pending⟩ : Attempt))) 3
+          (some (⟨RootShutdown.key, .architect, .running⟩ : Attempt))) 9
+          (some (⟨RootShutdown.key, .worker, .pending⟩ : Attempt))) 9
+          (some (⟨RootShutdown.key, .worker, .running⟩ : Attempt)) id).map _ = some attempt at found
+      all_goals simp [put, architect, worker] at found
+
+private theorem completedMail (merge : OpaqueMerge.State) (faulty : Bool) (req : RuleRunner.RequestRef)
+    (nonWork : ∀ id, req ≠ .work id) (durable : RuleRunner.DurableReply (final merge faulty) req ≠ none) :
+    (finalMail merge faulty).reply req ≠ none := by
+  cases req with
+  | work id => exact (nonWork id rfl).elim
+  | parent key => cases faulty <;> exact (durable rfl).elim
+  | grant id =>
+    by_cases same : id = 3
+    · subst id; cases faulty <;> intro absent <;> cases absent
+    · have missing : RuleRunner.DurableReply (final merge faulty) (.grant id) = none := by
+        cases faulty <;> change (put (fun _ : Nat => (none : Option Admission.Reply)) 3
+          (some (.committed ⟨0, 2⟩)) id).map RuleRunner.ReplyPayload.grant = none
+        all_goals simp [put, same]
+      exact (durable missing).elim
+  | terminal id =>
+    by_cases same : id = 4
+    · subst id; cases faulty <;> intro absent <;> cases absent
+    · have missing : RuleRunner.DurableReply (final merge faulty) (.terminal id) = none := by
+        cases faulty <;> change (put (fun _ : Nat => (none : Option TerminalReply)) 4
+          (some .committed) id).map RuleRunner.ReplyPayload.terminal = none
+        all_goals simp [put, same]
+      exact (durable missing).elim
+
+private theorem cutQuiet (merge : OpaqueMerge.State) (faulty : Bool) :
+    Settled.CutQuiet (final merge faulty) (finalMail merge faulty) := by
+  let s := final merge faulty
+  have ledger (issue : IssueId) :
+      (∃ mode, (s.native.drain.ledger s.fleet issue).phase = .active mode) ∧
+      (s.native.drain.ledger s.fleet issue).process = .running := by
+    have untracked : s.native.drain.control issue = none := by cases faulty <;> rfl
+    unfold NativeDrain.State.ledger
+    rw [untracked]
+    cases (NativeDrain.world s.fleet).dispatch.issues issue <;> exact ⟨⟨_, rfl⟩, rfl⟩
+  refine {
+    unattached := ?_, ungapped := ?_, unbuffered := ?_, unqueued := ?_,
+    ready := ?_, noReleaseActor := ?_, ended := ended merge faulty,
+    noCandidate := noCandidate merge faulty, noAdmitted := Settled.noAdmittedOfEmpty (by cases faulty <;> rfl),
+    noAge := ?_, noRetry := ?_, noWake := (fun _ _ found => by cases faulty <;> cases found),
+    askCommitted := ?_, reportClosed := ?_, decisionClosed := ?_, workAnswered := ?_,
+    noParentPending := ?_, noParentOwed := ?_, noParentChoice := ?_, noParentDecision := ?_,
+    noFailure := ?_, noWorkerDue := ?_, noSavedReady := ?_, noWorkerCancellation := ?_,
+    outcomeRecorded := (fun _ _ found => by cases faulty <;> cases found),
+    recordPublished := (fun _ _ found => by cases faulty <;> cases found),
+    ledgerActive := fun i => (ledger i).1, ledgerRunning := fun i => (ledger i).2,
+    grantAnswered := ?_, terminalAnswered := ?_, mailReceived := completedMail merge faulty,
+    notOffered := Contracts.Proofs.R12a2.CloseMail.receivedClearsOffers
+      (Contracts.Proofs.R12a2.CloseMail.receivedClearsOffers (fun _ => rfl)),
+    notExpired := Contracts.Proofs.R12a2.CloseMail.receivedClearsExpirations
+      (Contracts.Proofs.R12a2.CloseMail.receivedClearsExpirations (fun _ => rfl)) }
+  all_goals try (cases faulty <;> first | rfl | exact ⟨0, rfl⟩ | exact (fun _ => rfl) | exact (fun _ _ => rfl))
+  · intro id ask found
+    have same : id = 2 := by cases faulty <;> exact onlyAt found
+    subst id; cases faulty <;> intro absent <;> cases absent
+  · intro id report found
+    have same : id = 7 := by cases faulty <;> exact onlyAt found
+    subst id; cases faulty <;> intro absent <;> cases absent
+  · intro id decision found
+    have same : id = 4 := by cases faulty <;> exact onlyAt found
+    subst id; left; cases faulty <;> intro absent <;> cases absent
+  · intro id req found
+    by_cases report : id = 6
+    · subst id; cases faulty <;> intro absent <;> cases absent
+    · by_cases work : id = 5
+      · subst id; cases faulty <;> intro absent <;> cases absent
+      · cases faulty <;> change put (put (fun _ : Nat => (none : Option DispatchDuty)) 5
+          (some RetryTrace.duty)) 6 (some (.deliver 7)) id = some req at found
+        all_goals simp [put, report, work] at found
+  · intro id res found
+    have same : id = 3 := by cases faulty <;> exact onlyAt found
+    subst id; cases faulty <;> intro absent <;> cases absent
+  · intro id req found
+    have same : id = 4 := by cases faulty <;> exact onlyAt found
+    subst id; cases faulty <;> intro absent <;> cases absent
+
+noncomputable def reportPolicy (merge : OpaqueMerge.State) (faulty : Bool) : Policy (rules faulty) Nat Unit := by
+  cases faulty
+  · exact Settled.policyWithRelease (cutQuiet merge false) .original
+      (fun _ => Settled.emptyReleaseQuiet rfl _) (fun _ => RetryTrace.committedCursorOffersExcluded (id := 5) rfl)
+  · exact Settled.policyWithRelease (cutQuiet merge true) .orphanReport
+      (fun _ => Settled.emptyReleaseQuiet rfl _) (fun _ => RetryTrace.committedCursorOffersExcluded (id := 5) rfl)
+
+#print axioms cutQuiet
+#print axioms reportPolicy
+
 #print axioms configuredReportShutdown
 #print axioms configuredReportShutdownEnds
 
