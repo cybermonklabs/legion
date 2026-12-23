@@ -1408,8 +1408,11 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
   await page.getByRole("combobox", { name: "Search" }).press("Enter");
   await expect(page).toHaveURL(/\/projects\/CORE\/issues/);
   const list = page.getByRole("button", { exact: true, name: "List" });
-  await expect(list).toHaveAttribute("aria-pressed", /^(true|false)$/u);
-  if ((await list.getAttribute("aria-pressed")) === "false") await list.click();
+  const shown = await settledState("the List switch", [
+    ["pressed", list.and(page.locator('[aria-pressed="true"]'))],
+    ["unpressed", list.and(page.locator('[aria-pressed="false"]'))],
+  ]);
+  if (shown === "unpressed") await list.click();
   await expect(list).toHaveAttribute("aria-pressed", "true");
   const table = page.getByRole("table", { name: "Project issues table" });
   await expect(table).toBeVisible();
@@ -1483,6 +1486,8 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
       element.scrollIntoView({ block: "nearest", inline: "center" })
     );
     await grip.hover();
+    // The hover above waited until the Epic sort button stood visible and still in its
+    // header, so the box read here is the one the drag starts from.
     const start = await grip.boundingBox();
     if (start === null) throw new Error("the Epic sort button has no drag origin");
     // Start the drag before scrolling: bringing Labels into view can move Epic under the pins.
