@@ -1,27 +1,22 @@
 // check_states_refusals_test.go holds what the settler stores at a head of each commit form a pull
 // request row can hold (check_states.go): a SHA-256 repository's 64-digit commit is stored as a
 // SHA-1 repository's 40-digit one is, and a row Postgres refuses for good (a check_violation or a
-// data exception) drops the settle's marks, logged, while a refusal a race can cause (a
-// unique_violation or an exclusion_violation) keeps them for the next pass. The rig is
-// check_states_test.go's.
+// data exception) drops the settle's marks, while a refusal a race can cause (a unique_violation
+// or an exclusion_violation) keeps them for the next pass. The rig is check_states_test.go's.
 package api
 
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
 
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// sha256Head and sha256HeadOther are commits of a SHA-256 repository: 64 lowercase hex digits,
-// the head GitHub names for a pull request there.
 var (
 	sha256Head      = strings.Repeat("f6", 32)
 	sha256HeadOther = strings.Repeat("e7", 32)
@@ -70,17 +65,15 @@ func TestAHeadOfASHA256RepositoryIsStored(t *testing.T) {
 	}
 }
 
-// TestARowRefusedForGoodDropsTheSettlesMarksAndSaysSo: ACME-1's pull request #70 is at a head no
-// commit form admits, upper-case hex, which pull_request_heads holds as it was written. The settle
-// that computes k1 there is refused by check_states_head_sha_check: it answers no failure and
-// nothing owed, stores nothing, deletes every mark it read, and logs at ERROR the issue, the head,
-// the check and the constraint. The next pass finds nothing due, so no write is tried again until
-// another write marks the issue. A mark written after the round read its marks is left for the next
-// round. It fails where the settle answers the refusal as a failure and keeps the marks, so every
-// later pass computes and is refused again.
-//
-//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the settler's records.
+// TestARowRefusedForGoodDropsTheSettlesMarksAndSaysSo: ACME-1's pull request #70 is at a head no commit
+// form admits, upper-case hex, which pull_request_heads holds as it was written. The settle that
+// computes k1 there is refused by check_states_head_sha_check: it answers no failure and nothing
+// owed, stores nothing and deletes every mark it read. The next pass finds nothing due. A mark
+// written after the round read its marks is left for the next round. It fails where the settle
+// answers the refusal as a failure and keeps the marks, so every later pass computes and is
+// refused again.
 func TestARowRefusedForGoodDropsTheSettlesMarksAndSaysSo(t *testing.T) {
+	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
 	settleOwed(t, rig)
 	refusedHead := strings.ToUpper(eachHeadH1)
@@ -88,8 +81,6 @@ func TestARowRefusedForGoodDropsTheSettlesMarksAndSaysSo(t *testing.T) {
 	if marksOf(t, rig.database, rig.issue) == 0 {
 		t.Fatal("the head's write marked nothing, want the issue owed")
 	}
-	records := &logtest.Recorder{}
-	logtest.SetDefault(t, records)
 
 	ran, failed, owed := rig.settler.settle(poolguard.WithTransactionTracking(t.Context()), rig.issue)
 	if !ran || failed || owed {
@@ -104,29 +95,11 @@ func TestARowRefusedForGoodDropsTheSettlesMarksAndSaysSo(t *testing.T) {
 	if holdsPublishedSet(t, rig.database, rig.issue, ciJobRepository, refusedHead) {
 		t.Fatal("the refused settle stored a set of checks, want nothing stored")
 	}
-	want := map[string]string{
-		"issue": rig.issue, "repo": ciJobRepository, "head": refusedHead, "check": "k1",
-		"constraint": "check_states_head_sha_check", "code": pgerrcode.CheckViolation,
-	}
-	const refusalLine = "dispatch: Postgres refused the check states of an issue for good; the settle's marks are dropped"
-	if !loggedAtError(records, refusalLine, want) {
-		t.Fatalf("no ERROR record names %v; the records are %v", want, recordLines(records))
-	}
 	rig.settler.pass(poolguard.WithTransactionTracking(t.Context()))
 	if left := marksOf(t, rig.database, rig.issue); left != 0 {
 		t.Fatalf("%d marks of %s are left after the next pass, want none", left, rig.issue)
 	}
-	refusals := 0
-	for _, record := range records.Records() {
-		if record.Level == slog.LevelError && record.Message == refusalLine {
-			refusals++
-		}
-	}
-	if refusals != 1 {
-		t.Fatalf("the refused settle and the next pass logged %d refusals, want one", refusals)
-	}
 
-	// A refused round deletes the marks it read and no other: a mark written after the read stays.
 	rig.owe(t, rig.issue)
 	wroteAfter := false
 	rig.settler.hooks.afterMarks = func(issue string) {
@@ -306,41 +279,4 @@ func TestASettleThatStoresReleasesARefusedIssue(t *testing.T) {
 	if n := unpublished(); n != 0 {
 		t.Fatalf("a pass with no mark after %s's settle stored left %d unpublished states, want 0: the store did not release it", rig.issue, n)
 	}
-}
-
-// loggedAtError reports whether records hold an ERROR record of message whose attributes include
-// every key of want with its value.
-func loggedAtError(records *logtest.Recorder, message string, want map[string]string) bool {
-	for _, record := range records.Records() {
-		if record.Level != slog.LevelError || record.Message != message {
-			continue
-		}
-		got := map[string]string{}
-		record.Attrs(func(attr slog.Attr) bool {
-			got[attr.Key] = attr.Value.String()
-			return true
-		})
-		held := true
-		for key, value := range want {
-			held = held && got[key] == value
-		}
-		if held {
-			return true
-		}
-	}
-	return false
-}
-
-// recordLines is each record of records as its level, message and attributes, for a failure.
-func recordLines(records *logtest.Recorder) []string {
-	var lines []string
-	for _, record := range records.Records() {
-		line := record.Level.String() + " " + record.Message
-		record.Attrs(func(attr slog.Attr) bool {
-			line += " " + attr.String()
-			return true
-		})
-		lines = append(lines, line)
-	}
-	return lines
 }

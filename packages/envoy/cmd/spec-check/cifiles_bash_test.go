@@ -15,7 +15,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testexec"
 	"gopkg.in/yaml.v3"
 )
@@ -193,8 +192,8 @@ func bashEarlierScripts() []string {
 
 // The earlier corpus is fixed. For every script in which Bash runs the comparison, the guard
 // must name the file. Replay the recorded Bash result for each script instead of launching
-// thousands of shells in this shard. The compare and tree controls still run live in each shell
-// shape, and TestCIFilesThatCompareNamesEachComparisonThatBashRuns still runs its corpus live.
+// thousands of shells. The compare and tree controls still run live in each shell shape,
+// and TestCIFilesThatCompareNamesEachComparisonThatBashRuns still runs its corpus live.
 // If this test fails because it is brittle, delete it.
 func TestCIFilesThatCompareNamesEachComparisonOfTheEarlierBashCorpus(t *testing.T) {
 	t.Parallel()
@@ -313,7 +312,7 @@ func earlierBashComparisons(t *testing.T, bash string, scripts []string) []byte 
 		writeFile(t, output, record)
 		return compares
 	}
-	data, err := os.ReadFile(testcheckout.In(t, "testdata/ci-files/earlier-bash.txt"))
+	data, err := os.ReadFile("testdata/ci-files/earlier-bash.txt")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -33,6 +33,7 @@ import (
 // Negative control: a read that takes the fields from priority_members before their fill is done
 // (priorityMembersFieldsFilled answering true) counts the rows whose fields are null in no status,
 // and the first read after the fields are nulled fails the comparison.
+// If this test fails because it is brittle, delete it.
 func TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns(t *testing.T) {
 	t.Parallel()
 	corpus := seedPrioritiesReadCorpus(t)
@@ -182,15 +183,11 @@ func TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFi
 	}
 }
 
-// fieldsFillRead is one read the tests of the fill of the fields send: target, a form of the
-// priorities read, and whether that form is the summary.
 type fieldsFillRead struct {
 	target  string
 	summary bool
 }
 
-// fieldsFillReads is every form of the priorities read (prioritiesReadForms) with no project named
-// and with the largest project of database named.
 func fieldsFillReads(t *testing.T, database *store.Store) []fieldsFillRead {
 	t.Helper()
 	largest := readCorpusLargestProjects(t, database, 1)
@@ -203,9 +200,6 @@ func fieldsFillReads(t *testing.T, database *store.Store) []fieldsFillRead {
 	return reads
 }
 
-// resetFieldsFill sets the record of the fill of the fields (priority_members_fields_fill) back to
-// its start: no cursor, not done, never completed, and a migration_xid of 0, so the next
-// store.FillPriorityMembersFields waits for no transaction before its first batch.
 func resetFieldsFill(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -214,7 +208,6 @@ func resetFieldsFill(t *testing.T, database *store.Store) {
 	}
 }
 
-// fieldsFillReader is a server over a store, with the trace that sees what a counted request sends.
 type fieldsFillReader struct {
 	handler http.Handler
 	trace   *speedTrace
@@ -228,8 +221,6 @@ func newFieldsFillReader(t *testing.T, database *store.Store) fieldsFillReader {
 	return fieldsFillReader{handler: handler, trace: trace, server: served}
 }
 
-// sent reads target as a counted request, holds it to 200 OK, and answers its body and the text of
-// the statement that reads the work, the last statement it sent.
 func (r fieldsFillReader) sent(t *testing.T, target string) ([]byte, string) {
 	t.Helper()
 	r.trace.take()
@@ -244,7 +235,6 @@ func (r fieldsFillReader) sent(t *testing.T, target string) ([]byte, string) {
 	return response.Body.Bytes(), statements[len(statements)-1].sql
 }
 
-// read is sent, held to sending text where text is not empty.
 func (r fieldsFillReader) read(t *testing.T, target, text string) []byte {
 	t.Helper()
 	body, sent := r.sent(t, target)
@@ -254,8 +244,6 @@ func (r fieldsFillReader) read(t *testing.T, target, text string) []byte {
 	return body
 }
 
-// fieldsFillText is the statement readPriorities sends for a form over the stored membership: over
-// the stored fields where stored is set, over the fields from issues where it is not.
 func fieldsFillText(summary, stored bool) string {
 	switch {
 	case summary && stored:
@@ -269,15 +257,11 @@ func fieldsFillText(summary, stored bool) string {
 	}
 }
 
-// priorityMembersFieldsDifferingCount counts the rows of priority_members whose seven stored values
-// are not their issue's. The corpus's census (readCorpusCensusQuery) splices it into its one
-// statement, and fieldsDiffering sends it alone.
 const priorityMembersFieldsDifferingCount = `select count(*) from priority_members m join issues i on i.key = m.issue_key
         where (m.project_key, m.status, m.closed_at, m.claimed, m.last_seq, m.last_event_at, m.last_event_at_seq)
               is distinct from (i.project_key, i.status, i.closed_at, i.claimed_by is not null,
                                 i.last_seq, i.last_event_at, i.last_event_at_seq)`
 
-// fieldsDiffering is how many rows of priority_members store fields that are not their issue's.
 func fieldsDiffering(t *testing.T, database *store.Store) int {
 	t.Helper()
 	var differing int
@@ -287,7 +271,6 @@ func fieldsDiffering(t *testing.T, database *store.Store) int {
 	return differing
 }
 
-// firstJSONDifference locates the first differing JSON value, sorting object keys for stable output.
 func firstJSONDifference(got, want []byte) string {
 	var a, b any
 	if err := json.Unmarshal(got, &a); err != nil {

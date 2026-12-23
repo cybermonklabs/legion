@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// createdIssueReferences is the targets the issue.created event of key names as moved
-// (model.ReferencesChangedKey).
 func createdIssueReferences(t *testing.T, database *store.Store, key string) []model.ChangedReference {
 	t.Helper()
 	var payload []byte
@@ -33,7 +31,6 @@ func createdIssueReferences(t *testing.T, database *store.Store, key string) []m
 	return named.References
 }
 
-// namesReference reports whether the event named the target of kind kind with id id.
 func namesReference(references []model.ChangedReference, kind, id string) bool {
 	for _, reference := range references {
 		if reference.Kind == kind && reference.ID == id {

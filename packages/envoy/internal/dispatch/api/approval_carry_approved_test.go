@@ -7,24 +7,6 @@ import (
 	"testing"
 )
 
-// The version a human approved is compared with a later version byte for byte once both have had
-// the eight server-owned attributes taken off every ask block (the
-// carry's attribute case): what the approved version's blocks showed of a decision is no part of
-// what he approved, since an answer is held on the ask's node alone (R3), so a version that differs
-// from his only by those attributes carries his approval, and one that differs by any other
-// character does not.
-//
-// Each test approves inside the window a live write opens, so each guards the race it could lose:
-// the review route pins the latest version, and a settlement that fires first repairs the block
-// and moves the latest on. The window is pastTheRun, longer than any run of this package's test
-// binary, and the test settles the document at once (docs.SettleNow) wherever it needs a
-// settlement, so no settlement fires between the write and the approval however slow the machine
-// is. The review's version must still be the one the test meant, and that version's markdown must
-// show what the test put there, or the test fails as setup rather than passing over a version that
-// never showed it.
-
-// approveVersion approves the document as login through the review route, which pins its latest
-// version, and fails t unless that is version number: the version the test meant.
 func approveVersion(t *testing.T, handler http.Handler, artifactID, login string, number int) {
 	t.Helper()
 	review := reviewDocument(t, handler, artifactID, login, "approved", "")
@@ -33,8 +15,6 @@ func approveVersion(t *testing.T, handler http.Handler, artifactID, login string
 	}
 }
 
-// attributeRemovalSentence is the reason a review carried by the attribute case records, naming
-// the approval it carries forward (docs' attributeRemovalCase).
 func attributeRemovalSentence(from int) string {
 	return fmt.Sprintf("Carried forward from the approval of version %d: the server-owned attributes of its ask blocks, which hold no answer, were the whole change since it.", from)
 }
@@ -57,7 +37,7 @@ func TestAnApprovedVersionShowingADecisionOtherThanItsRowsCarriesToTheVersionWit
 	for _, tc := range []struct {
 		attribute string
 		shown     any
-		rendered  string // what version 2's markdown shows for the attribute
+		rendered  string
 	}{
 		{"selected", []string{"West"}, `selected="[&#x22;West&#x22;]"`},
 		{"answer", "Pick West.", `answer="Pick West."`},
@@ -84,9 +64,6 @@ func TestAnApprovedVersionShowingADecisionOtherThanItsRowsCarriesToTheVersionWit
 			}
 			approveVersion(t, handler, issue.PrimaryArtifactID, "alice", 2)
 
-			// Settlement takes the attribute off and leaves what a version keeps of alice's answer on
-			// the block - its state, who answered and when (docs' keptAskState) - which version 2
-			// shows beside it.
 			settledVersion(t, handler, documents, issue.PrimaryArtifactID, 3)
 			restored := versionMarkdown(t, handler, issue.PrimaryArtifactID, 3)
 			if want := strings.Replace(shown, " "+tc.rendered, "", 1); restored != want || !strings.Contains(restored, ` state="answered" answered_by="alice" answered_at="`) {

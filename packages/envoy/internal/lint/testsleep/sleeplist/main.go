@@ -1,51 +1,52 @@
 // Command sleeplist judges the repository's Go tests by testsleep's rule: no real-clock sleep past
-// the list packages/envoy/internal/lint/testsleep/sleeps.txt, which only gets shorter.
+// the lines of its package's go_sleeps.txt, a list beside the package's BUILD file that only gets
+// shorter.
 //
 // Usage:
 //
-//	sleeplist check -root <dir> [-base <name> -base-list <file> [-base-seed <file>] [-moves <file>]]
+//	sleeplist check -root <dir> [-base <commit>] [-moves <file>]
+//	sleeplist prune -root <dir>
 //	sleeplist census -root <dir>
-//	sleeplist rows -dir <dir> [-subpackages <dir,...>] -list <file> -out <file>
 //	sleeplist, as a package's go_sleep_test
 //
-// check judges the checkout whose root is root as a whole (testsleep.Run): each file against the
-// list's lines for it, and the list and the seed by their form and, with -base-list, against the
-// list and the seed at a change's base, which -base-list and -base-seed give as files (no
-// -base-seed: the base holds no seed) and -base names in findings, through the maps since the base
-// that -moves gives in the order they apply, as @moves_since_base's moves.json holds them (no
-// -moves: no map); without -base-list, the list against the seed alone, which proves no
+// check judges the checkout whose root is root as a whole (testsleep.Run): each file against its
+// package's lines, where each list sits, and the lists and the seed by their form and, with -base,
+// against the lists and the seed that commit holds, read from the checkout's objects, through the
+// maps since the base that -moves gives in the order they apply, as @moves_since_base's moves.json
+// holds them (no -moves: no map); without -base, the lists against the seed alone, which proves no
 // shrink-only result.
 //
-// census prints each file the rule reads that holds a real-clock sleep, "<path> <count>", sorted by
-// path: the form of seed.txt. Run over a checkout of a change's base, it gives the census the
-// first seed was bound by.
+// prune rewrites each package's go_sleeps.txt in place to the checkout's census, lowering and
+// deleting lines alone (testsleep.Prune), and prints what it changed: a change that removes real-clock
+// sleeps runs it and commits the lists it rewrote. It adds no line and raises no count, so check
+// still reports each sleep past its file's allowance, and it follows no map.
 //
-// rows writes to -out the lines of the list -list whose file is in the Bazel package whose
-// directory is -dir ("." for the root package) and whose subpackages, the packages directly below
-// it, -subpackages names, comma-separated (testsleep.Rows): the slice a package's sleep test judges
-// its files against, which Bazel cuts for each package
-// (packages/envoy/internal/lint/testsleep/defs.bzl).
+// census prints each file the rule reads that holds a real-clock sleep, "<path> <count>", sorted by
+// path: the form of seed.txt.
 //
 // With no arguments, under bazel test, it is the sleep test of one package, which
-// packages/envoy/internal/lint/testsleep/defs.bzl declares in each package that holds a Go file, in
-// its own directory or in a subdirectory that no package of its own holds: TESTSLEEP_PACKAGE names
-// the package's directory, TESTSLEEP_ROWS its rows as a path of the test's runfiles,
-// TESTSLEEP_DIRS the directories of its Go files and TESTSLEEP_HELPERS those of them whose non-test
-// Go files the test took, each comma-separated (testsleep.JudgePackage).
+// packages/envoy/internal/lint/testsleep/defs.bzl declares in each package that holds a Go file or a
+// go_sleeps.txt: TESTSLEEP_PACKAGE names the package's directory, TESTSLEEP_LIST its list as a path
+// of the test's runfiles ("" where it holds none), TESTSLEEP_STRAYS each go_sleeps.txt below the
+// package's directory, which grants nothing, TESTSLEEP_DIRS the directories of its Go files,
+// TESTSLEEP_HELPERS those of them whose non-test Go files the test took and TESTSLEEP_SUBPACKAGES the
+// packages directly below it, each comma-separated (testsleep.JudgePackage).
 //
 // Each finding is one line, "<file>[:<line>[:<column>]]: testsleep: <detail>", on standard error.
-// It exits 0 with no finding, 1 with one, and 2 when it cannot read the tree, a map, the rows or
-// the base's list or seed, when the base's list is neither of the list's forms, or when it is used
-// wrongly.
+// It exits 0 with no finding, 1 with one, and 2 when it cannot read the tree, a map, a list or the
+// base's lists or seed, when the base holds both forms of the list, or when it is used wrongly.
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"flag"
 	"fmt"
 	"io"
 	"maps"
 	"os"
+	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -53,7 +54,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/testsleep"
 )
 
-const usage = "usage: sleeplist check -root <dir> [-base <name> -base-list <file> [-base-seed <file>] [-moves <file>]] | sleeplist census -root <dir> | sleeplist rows -dir <dir> [-subpackages <dir,...>] -list <file> -out <file>"
+const usage = "usage: sleeplist check -root <dir> [-base <commit>] [-moves <file>] | sleeplist prune -root <dir> | sleeplist census -root <dir>"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -65,44 +66,24 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return packageTest(dir, stderr)
 		}
 	}
-	if len(args) == 0 || args[0] != "check" && args[0] != "census" && args[0] != "rows" {
+	if len(args) == 0 || args[0] != "check" && args[0] != "prune" && args[0] != "census" {
 		fmt.Fprintln(stderr, usage)
 		return 2
 	}
 	flags := flag.NewFlagSet("sleeplist "+args[0], flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	if args[0] == "rows" {
-		dir := flags.String("dir", "", "the package's directory, relative to the repository root, . for the root package")
-		subpackages := flags.String("subpackages", "", "the packages directly below it, comma-separated")
-		list := flags.String("list", "", "the list, as a file")
-		out := flags.String("out", "", "the file it writes")
-		if err := flags.Parse(args[1:]); err != nil || *dir == "" || *list == "" || *out == "" || flags.NArg() > 0 {
-			fmt.Fprintln(stderr, usage)
-			return 2
-		}
-		content, err := os.ReadFile(*list)
-		if err == nil {
-			err = os.WriteFile(*out, []byte(testsleep.Rows(string(content), *dir, commaList(*subpackages))), 0o644)
-		}
-		if err != nil {
-			fmt.Fprintln(stderr, "sleeplist rows:", err)
-			return 2
-		}
-		return 0
-	}
 	root := flags.String("root", "", "the repository's root")
-	var base, baseList, baseSeed, baseMoves *string
+	var base, moves *string
 	if args[0] == "check" {
-		base = flags.String("base", "", "the change's base, as findings name it")
-		baseList = flags.String("base-list", "", "the list at the base, as a file")
-		baseSeed = flags.String("base-seed", "", "the seed at the base, as a file")
-		baseMoves = flags.String("moves", "", "the maps since the base in the order they apply, as a file")
+		base = flags.String("base", "", "the change's base, a commit of the checkout")
+		moves = flags.String("moves", "", "the maps since the base in the order they apply, as a file")
 	}
 	if err := flags.Parse(args[1:]); err != nil || *root == "" || flags.NArg() > 0 {
 		fmt.Fprintln(stderr, "sleeplist: -root names the repository's root")
 		return 2
 	}
-	if args[0] == "census" {
+	switch args[0] {
+	case "census":
 		tree, err := testsleep.ReadScope(*root)
 		if err != nil {
 			fmt.Fprintln(stderr, "sleeplist: cannot read the tree:", err)
@@ -117,38 +98,37 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stdout, "%s %d\n", file, len(census[file]))
 		}
 		return 0
+	case "prune":
+		changes, err := testsleep.Prune(*root)
+		for _, change := range changes {
+			fmt.Fprintln(stdout, change)
+		}
+		if err != nil {
+			fmt.Fprintln(stderr, "sleeplist prune:", err)
+			return 2
+		}
+		return 0
 	}
-	if (*base == "") != (*baseList == "") || (*baseSeed != "" || *baseMoves != "") && *baseList == "" {
-		fmt.Fprintln(stderr, "sleeplist check: give -base <name> with -base-list <file>, and -base-seed <file> and -moves <file> where the base holds a seed or maps came since, or none of them for a run with no base")
+	if *moves != "" && *base == "" {
+		fmt.Fprintln(stderr, "sleeplist check: -moves gives the maps since -base, which it needs")
 		return 2
 	}
 	judged := testsleep.Run{Root: *root}
-	if *baseMoves != "" {
-		content, err := os.ReadFile(*baseMoves)
+	if *moves != "" {
+		content, err := os.ReadFile(*moves)
 		if err != nil {
-			fmt.Fprintf(stderr, "sleeplist: cannot read -moves %s: %v\n", *baseMoves, err)
+			fmt.Fprintf(stderr, "sleeplist: cannot read -moves %s: %v\n", *moves, err)
 			return 2
 		}
 		judged.Moves = string(content)
 	}
-	if *baseList != "" {
-		at := testsleep.Base{Commit: *base}
-		for _, each := range []struct {
-			name, from string
-			text       *string
-			has        *bool
-		}{{"-base-list", *baseList, &at.List, &at.HasList}, {"-base-seed", *baseSeed, &at.Seed, &at.HasSeed}} {
-			if each.from == "" {
-				continue
-			}
-			content, err := os.ReadFile(each.from)
-			if err != nil {
-				fmt.Fprintf(stderr, "sleeplist: cannot read %s %s: %v\n", each.name, each.from, err)
-				return 2
-			}
-			*each.text, *each.has = string(content), true
+	if *base != "" {
+		at, err := baseOf(*root, *base)
+		if err != nil {
+			fmt.Fprintln(stderr, "sleeplist:", err)
+			return 2
 		}
-		judged.Base = &at
+		judged.Base = at
 	}
 	report, err := judged.Judge()
 	if err != nil {
@@ -158,21 +138,61 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return result(report, stderr)
 }
 
+// baseOf reads the lists and the seed that commit holds from the objects of the checkout at root:
+// each package's list, the repository's one list where commit holds it, and the seed.
+func baseOf(root, commit string) (*testsleep.Base, error) {
+	listing, err := git(root, "ls-tree", "-r", "-z", "--full-tree", commit)
+	if err != nil {
+		return nil, fmt.Errorf("cannot list the base %s: %w", commit, err)
+	}
+	at := &testsleep.Base{Commit: commit, Lists: map[string]string{}}
+	for _, entry := range strings.Split(strings.TrimSuffix(string(listing), "\x00"), "\x00") {
+		meta, file, ok := strings.Cut(entry, "\t")
+		fields := strings.Fields(meta)
+		if !ok || len(fields) != 3 || fields[1] != "blob" {
+			continue
+		}
+		listed := path.Base(file) == testsleep.ListName && !slices.Contains(strings.Split(file, "/"), "testdata")
+		if !listed && file != testsleep.CentralList && file != testsleep.SeedPath {
+			continue
+		}
+		content, err := git(root, "cat-file", "blob", fields[2])
+		if err != nil {
+			return nil, fmt.Errorf("cannot read %s at the base %s: %w", file, commit, err)
+		}
+		switch file {
+		case testsleep.CentralList:
+			at.Central, at.HasCentral = string(content), true
+		case testsleep.SeedPath:
+			at.Seed, at.HasSeed = string(content), true
+		default:
+			at.Lists[file] = string(content)
+		}
+	}
+	return at, nil
+}
+
+// git runs git in the checkout at root and answers its output; its error holds what git said.
+func git(root string, args ...string) ([]byte, error) {
+	var stderr bytes.Buffer
+	command := exec.Command("git", append([]string{"-C", root}, args...)...)
+	command.Stderr = &stderr
+	out, err := command.Output()
+	if err != nil {
+		return nil, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return out, nil
+}
+
 // packageTest is the sleep test of the package whose directory is dir, as Bazel runs it: it judges
-// the package's files in the test's runfiles against its rows (testsleep.JudgePackage).
+// the package's files in the test's runfiles against its list (testsleep.JudgePackage).
 func packageTest(dir string, stderr io.Writer) int {
 	srcdir, workspace := cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR")), os.Getenv("TEST_WORKSPACE")
 	if srcdir == "" || workspace == "" {
 		fmt.Fprintln(stderr, "sleeplist: TESTSLEEP_PACKAGE is set outside bazel test, which sets TEST_SRCDIR and TEST_WORKSPACE")
 		return 2
 	}
-	data := filepath.Join(srcdir, workspace)
-	rows, err := os.ReadFile(filepath.Join(data, filepath.FromSlash(os.Getenv("TESTSLEEP_ROWS"))))
-	if err != nil {
-		fmt.Fprintln(stderr, "sleeplist: cannot read the package's rows:", err)
-		return 2
-	}
-	report, err := testsleep.JudgePackage(data, dir, string(rows), commaList(os.Getenv("TESTSLEEP_DIRS")), commaList(os.Getenv("TESTSLEEP_HELPERS")))
+	report, err := testsleep.JudgePackage(filepath.Join(srcdir, workspace), dir, os.Getenv("TESTSLEEP_LIST"), commaList(os.Getenv("TESTSLEEP_STRAYS")), commaList(os.Getenv("TESTSLEEP_DIRS")), commaList(os.Getenv("TESTSLEEP_HELPERS")), commaList(os.Getenv("TESTSLEEP_SUBPACKAGES")))
 	if err != nil {
 		fmt.Fprintln(stderr, "sleeplist:", err)
 		return 2
@@ -201,6 +221,6 @@ func result(report testsleep.Report, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "sleeplist: %d findings\n", len(report.Findings))
 		return 1
 	}
-	fmt.Fprintf(stderr, "sleeplist: %d files hold %d real-clock sleeps, each on the list\n", report.Files, report.Sleeps)
+	fmt.Fprintf(stderr, "sleeplist: %d files hold %d real-clock sleeps, each on its package's list\n", report.Files, report.Sleeps)
 	return 0
 }

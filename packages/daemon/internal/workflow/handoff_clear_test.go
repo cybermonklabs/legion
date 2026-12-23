@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// handoffCompletionOf names each of row's handoff commit, handoff record and completion time that
-// row holds.
 func handoffCompletionOf(row record.PhaseRow) []string {
 	var held []string
 	if row.HandoffCommit != "" {

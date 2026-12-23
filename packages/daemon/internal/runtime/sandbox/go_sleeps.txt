@@ -1,0 +1,11 @@
+# Real-clock sleeps that stay in this package's Go tests, paths relative to this directory: packages/envoy/internal/lint/testsleep/testsleep.go says the form.
+launch_failing_cache_test.go 1 convertible INFRA-7828: launch observes failing cache: Wait for awaitRoleLauncher to read cacheFailing instead of sleeping two recheckInterval periods after failCache observes the store's cache state.
+launcher_wait_test.go 1 convertible INFRA-7828: TestALaunchGivesUpTheBootTimeoutAfterItsPodStopsProvisioning (fakeclock): awaitRoleLauncher takes its deadline from r.clock (relaunch.go:1190-1221) and r.await rechecks on it (sandbox.go:849-862); Runtime.clock is a clock.Clock, and the rig already has the fake and g.step/awaitArmedAt.
+live_lifecycle_test.go 2 pending
+live_pod_update_test.go 1 pending
+live_test.go 1 pending
+observe_test.go 1 convertible INFRA-7828: TestAFailingWatchMakesTheStoreUncertainUntilItRecovers (until): waitFor is a hand-rolled 10 s poll of g.r.Probe at 20 ms over in-process fake clientsets, a fact the test reads.
+probe_test.go 1 convertible INFRA-7828: TestProbeImageFindsAFailedMountOnTheRecheck (fakeclock): This negative window (""no read follows while the clock stands"") turns on mountRecheck against r.now(), the rig's fake present g.now (probe.go:680), and the wait loop's passes run on Runtime.clock (r.await, probe.go:400), so g.step acknowledges each pass.
+prober_test.go 1 convertible INFRA-7828: TestAProberRunsNoRefresherPastARefreshTick (synctest): This negative window turns on refreshGitHubCredentialsEvery's time.NewTicker (ghcredential.go:38-40), which does not use Runtime.clock; the probe rig is fake clientsets and net.Pipe with no outside I/O, so in a bubble any refresher would have ticked 40 times and finished its reads.
+relaunch_test.go 1 convertible INFRA-7828: TestSpawnOverAnExistingSandbox (until): The 150 ms stands for ""the spawn has seen the Sandbox deleting and is waiting"", which ensureSandbox logs before its r.await (relaunch.go:1401), a fact the test can read.
+rig_test.go 1 convertible INFRA-7828: withLaggingSandboxInformer (receive): In-process fake informer watch proxy; an explicit release channel makes sandbox-behind-pod lag deterministic and removes up to 2 s per watch event.

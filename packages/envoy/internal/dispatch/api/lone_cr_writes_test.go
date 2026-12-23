@@ -219,6 +219,7 @@ func TestBodyWritesStoreLineFeeds(t *testing.T) {
 // finding added to a lens, a risk's heading and a constraint's standard and measurement; and a
 // question's words. Each is written through /api/v1, and through /api/v2 where both serve it, whose
 // routes hand the text to one handler body.
+// If this test fails because it is brittle, delete it.
 func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -278,7 +279,6 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 			"description": again,
 		}, "alice"), http.StatusOK, "edit the description")
 		requireLineFeeds(t, "the edited description", readTestPriority(t, handler, id).Description, again)
-		// The writer's own write, named as the writer sent it, is the description an edit goes over.
 		answered(t, dispatchRequest(t, handler, http.MethodPatch, prefix+"/priorities/"+id, map[string]any{
 			"description": sent, "expected": map[string]any{"description": again},
 		}, "alice"), http.StatusOK, "edit the description over the writer's own")
@@ -340,7 +340,6 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 			t.Fatalf("read the summary of approval request %s: %v", askID, err)
 		}
 		requireLineFeeds(t, "the approval request's summary", summary, sent)
-		// The same summary sent again over the open request is a retry, which changes it in nothing.
 		request(http.StatusOK, "request approval again with the same summary")
 	}
 	resolveReason := func(t *testing.T, prefix string) {
@@ -359,8 +358,6 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 		answered(t, resolve(), http.StatusOK, "resolve the ask")
 		requireLineFeeds(t, "the resolution's reason", storedAskResolution(t, database, askID).Reason, sent)
 		if prefix == "/api/v2" {
-			// The same state from the writer who set it changes nothing: the reason is compared
-			// as it is stored.
 			answered(t, resolve(), http.StatusOK, "resolve the ask again with the same reason")
 		}
 	}
@@ -380,13 +377,9 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 		answered(t, decline(), http.StatusOK, "decline the ask")
 		requireLineFeeds(t, "the decline's note", storedAskResolution(t, database, askID).Reason, sent)
 		if prefix == "/api/v2" {
-			// The same state from the writer who set it changes nothing: the note is compared as
-			// it is stored.
 			answered(t, decline(), http.StatusOK, "decline the ask again with the same note")
 		}
 	}
-	// Seed the row and its authoritative node with the reason as an older write stored it.
-	// An identical retry must return 200 without another resolution event or a reason rewrite.
 	storedRawReason := func(t *testing.T, state string) {
 		key, _ := issue(t)
 		askID := openAskAs(t, handler, key, "session-asking", "Which transport ships next?")
@@ -529,8 +522,6 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 	}
 }
 
-// requireCRKept fails unless stored, a text a write copied out of a tree that holds withCR, holds
-// each CR of withCR as a line feed or as the character reference &#13;.
 func requireCRKept(t *testing.T, what, stored, withCR string) {
 	t.Helper()
 	if stored != strings.ReplaceAll(withCR, "\r", "\n") && stored != strings.ReplaceAll(withCR, "\r", "&#13;") {
@@ -538,8 +529,6 @@ func requireCRKept(t *testing.T, what, stored, withCR string) {
 	}
 }
 
-// requireLineFeeds fails unless stored, a text a write stored from sent, is sent with each lone
-// carriage return written as a line feed.
 func requireLineFeeds(t *testing.T, what, stored, sent string) {
 	t.Helper()
 	if want := strings.ReplaceAll(sent, "\r", "\n"); stored != want {

@@ -2,6 +2,9 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 
 exports_files([
     "bubblewrap.lock.json",
+    "envoy-intake.lock.json",
+    "envoy-listener.lock.json",
+    "envoy-merge-window.lock.json",
     "patch.lock.json",
     "postgresql.lock.json",
     "tar.lock.json",

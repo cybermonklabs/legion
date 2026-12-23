@@ -53,9 +53,6 @@ func TestSearchLinksAnAskBlockOnlyWhileTheBlockIsANode(t *testing.T) {
 	for index := range asks {
 		asks[index].id = blockAskID(t, handler, issue.Key, asks[index].block)
 	}
-	// A batch whose result drops a block an open ask points at is refused (R5 of
-	// dispatch://INFRA-1520), so the question is closed first and the block deleted after, which
-	// is the order a caller takes a decision out of a document in.
 	if resolved := sessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+asks[2].id+"/resolve", map[string]any{
 		"kind": "retracted", "reason": "asked elsewhere", "actor": sessionActor(),
 	}); resolved.Code != http.StatusOK {
@@ -79,13 +76,8 @@ func TestSearchLinksAnAskBlockOnlyWhileTheBlockIsANode(t *testing.T) {
 		t.Fatalf("the block id of %d bytes is a graph node, want none past the bound", len(long))
 	}
 
-	// The writes record the asks' parts; their windows are the tick's to write (INFRA-988),
-	// and the rows embedded below are the ones it writes.
 	windowOwedOwners(t, deps)
 
-	// Each ask is a meaning match for wibbleflorp, at a cosine above the floor, on an axis of
-	// its own, under the embedder's identity, which meaning search compares a query with alone;
-	// no other row has an embedding. Each short ask holds one window over its parts.
 	for index, ask := range asks {
 		tag, err := database.Pool.Exec(context.Background(),
 			`update embeddings set embedding = $2::vector, model = $3 where kind = 'ask_part' and split_part(id, '#', 1) = 'ask/' || $1`,

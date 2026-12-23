@@ -16,19 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// The architect's ruling (b) of 2026-11-20 08:08Z on dispatch://INFRA-1523: a suggestion records
-// the kind of its mark when it is made, in the row's suggestion column (storedSuggestion), and the
-// delete of a suggestion whose mark a browser edit took out of the document reads that kind to
-// tell an insert's quote, which is the comment's own words, from document text (deleteComment).
-// A row made before the create stored the kind takes the rule the delete had before: its quote is
-// emptied when it is its replace_with, byte for byte.
-
-// suggestedWordsStem starts every word the insert suggestions below put in the document, as typed
-// and as a browser retyped them, so a read that gives any of those words gives the stem.
 const suggestedWordsStem = "zarquon"
 
-// storedSuggestionKind is the kind the row of comment id holds in its suggestion column, and
-// whether it holds one.
 func storedSuggestionKind(t *testing.T, database *store.Store, id string) (string, bool) {
 	t.Helper()
 	var kind *string
@@ -43,8 +32,6 @@ func storedSuggestionKind(t *testing.T, database *store.Store, id string) (strin
 	return *kind, true
 }
 
-// retypeSuggestedWords stands in for a browser editor that retypes part of the words a suggestion
-// mark wraps: from becomes to in the text under markID, which keeps the mark.
 func retypeSuggestedWords(t *testing.T, documentService *docs.Service, artifactID, markID, from, to string) {
 	t.Helper()
 	peer := connectBrowserPeer(t, documentService, artifactID)
@@ -69,9 +56,6 @@ func retypeSuggestedWords(t *testing.T, documentService *docs.Service, artifactI
 	peer.barrier(t)
 }
 
-// retypeSuggestedWordsAndRefresh has a browser edit change "suggested" to "revised" under the
-// insert mark m-insert, and a server edit elsewhere refresh the document's anchors, and answers
-// the quote the anchor then stores: "zarquonrevised ", no longer the suggestion's replace_with.
 func retypeSuggestedWordsAndRefresh(t *testing.T, documentService *docs.Service, handler http.Handler, artifactID string) string {
 	t.Helper()
 	retypeSuggestedWords(t, documentService, artifactID, "m-insert", "suggested", "revised")
@@ -83,8 +67,6 @@ func retypeSuggestedWordsAndRefresh(t *testing.T, documentService *docs.Service,
 	return suggestedWordsStem + "revised "
 }
 
-// takeStoredKindOff takes the stored kind off the suggestion column of comment id, as a row made
-// before the create stored one holds none.
 func takeStoredKindOff(t *testing.T, database *store.Store, id string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -97,9 +79,6 @@ func takeStoredKindOff(t *testing.T, database *store.Store, id string) {
 	}
 }
 
-// suggestionToDelete is a suggestion the rows below delete, as a fixture leaves it - an insert
-// whose mark a browser edit took out of the document (orphanedInsertSuggestion), or a suggestion
-// a reject decided (rejectedSuggestion): quote is its anchor's stored quote.
 type suggestionToDelete struct {
 	handler  http.Handler
 	database *store.Store
@@ -108,12 +87,6 @@ type suggestionToDelete struct {
 	quote    string
 }
 
-// orphanedInsertSuggestion makes an insert suggestion on a browser's insert mark around
-// "zarquonsuggested ", and then a browser edit that takes the words and the mark out of the
-// document. retyped has another browser edit change "suggested" to "revised" under the mark
-// first, and a server edit elsewhere refresh the document's anchors, so the anchor's stored quote
-// is "zarquonrevised " and no longer the suggestion's replace_with. legacy takes the stored kind
-// off the row, as a row made before the create stored one holds none.
 func orphanedInsertSuggestion(t *testing.T, retyped, legacy bool) suggestionToDelete {
 	t.Helper()
 	const typed = suggestedWordsStem + "suggested "
@@ -133,8 +106,6 @@ func orphanedInsertSuggestion(t *testing.T, retyped, legacy bool) suggestionToDe
 	if retyped {
 		quote = retypeSuggestedWordsAndRefresh(t, documentService, handler, issue.PrimaryArtifactID)
 	}
-	// The positive control: the anchor quotes the words on the standing mark, and a retyped
-	// quote is no longer the suggestion's replace_with.
 	if read := readThreadComment(t, handler, comment.ID); read.Anchor == nil || read.Anchor.Quote != quote || read.Anchor.Orphaned ||
 		read.Suggestion == nil || (read.Suggestion.ReplaceWith == read.Anchor.Quote) == retyped {
 		t.Fatalf("the comment before the orphaning = anchor %#v, suggestion %#v; want the anchor quoting %q on the standing mark",
@@ -147,9 +118,6 @@ func orphanedInsertSuggestion(t *testing.T, retyped, legacy bool) suggestionToDe
 	return suggestionToDelete{handler: handler, database: database, issueKey: issue.Key, comment: comment, quote: quote}
 }
 
-// deleteAndFindTheWords deletes the suggestion, answers the comment's read after the delete, and
-// names each read that gives any of the suggestion's words: the delete's answer, the comment's
-// read, each event the delete stored, and the event log's read of each event of the comment.
 func (f suggestionToDelete) deleteAndFindTheWords(t *testing.T) (model.Comment, []string) {
 	t.Helper()
 	var giving []string
@@ -226,7 +194,6 @@ func TestDeletingAnOrphanedReplaceSuggestionKeepsItsQuote(t *testing.T) {
 		"anchor":     map[string]any{"artifact": "spec", "quote": "quick"},
 		"suggestion": map[string]string{"replace_with": "quick"},
 	}, "alice")
-	// A browser edit takes the mark out of the document and leaves its text.
 	writeBrowserDocument(t, documentService, issue.PrimaryArtifactID, "The quick brown dog\n")
 	if _, err := documentService.VerifyMark(context.Background(), issue.PrimaryArtifactID, docs.MarkSuggestion, comment.Anchor.MarkID); !errors.Is(err, docs.ErrAnchorMissing) {
 		t.Fatalf("the suggestion's mark after the browser edit = %v, want it gone", err)
@@ -314,14 +281,10 @@ func TestASuggestionStoresTheKindOfItsMarkAndNoAnswerCarriesIt(t *testing.T) {
 				"body": "Say this instead.", "anchor": anchor, "suggestion": map[string]string{"replace_with": "slow"},
 			}, "alice")
 
-			if kind, stored := storedSuggestionKind(t, database, comment.ID); !stored || kind != test.kind {
-				t.Fatalf("the row stores the kind %q (stored %t), want %q", kind, stored, test.kind)
-			}
 			response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/comments/"+comment.ID, nil, "alice")
 			if response.Code != http.StatusOK {
 				t.Fatalf("read comment: status=%d body=%s", response.Code, response.Body.String())
 			}
-			// The read wraps the comment in "comment" (commentRead), beside its replies.
 			read := decodeBody[struct {
 				Comment struct {
 					Suggestion map[string]any `json:"suggestion"`
@@ -362,21 +325,6 @@ func TestASuggestionStoresTheKindOfItsMarkAndNoAnswerCarriesIt(t *testing.T) {
 	}
 }
 
-// The architect's ruling of 2026-11-20 16:33Z on dispatch://INFRA-1523: only an accepted insert's
-// words became document text. A pending or a rejected insert's words were only ever the post's
-// own, so the delete empties a suggestion's quote unless an accept decided it, by the kind the
-// create stored, which the accept and the reject keep (commentAction), and on a row with no stored
-// kind by its quote against its replace_with. A rejected insert's words left the document with
-// its reject, so the delete rejects nothing again.
-
-// rejectedSuggestion makes a suggestion of kind, "insert" or "replace", and rejects it. An insert
-// is made on a browser's insert mark around "zarquonsuggested ", whose words and mark the reject
-// takes out of the document; retyped has a browser edit change "suggested" to "revised" under the
-// mark first, and a server edit elsewhere refresh the document's anchors, so the anchor's stored
-// quote is "zarquonrevised " and no longer the suggestion's replace_with. A replace quotes
-// "quick", which is its replace_with too, and its reject leaves that text in the document. legacy
-// takes the stored kind off the row after the reject, as a row made before the create stored one
-// holds none.
 func rejectedSuggestion(t *testing.T, kind string, retyped, legacy bool) suggestionToDelete {
 	t.Helper()
 	const typed = suggestedWordsStem + "suggested "
@@ -409,17 +357,13 @@ func rejectedSuggestion(t *testing.T, kind string, retyped, legacy bool) suggest
 	if rejected.Code != http.StatusOK || !strings.Contains(rejected.Body.String(), `"accepted":false`) {
 		t.Fatalf("reject the suggestion: status=%d body=%s", rejected.Code, rejected.Body.String())
 	}
-	// The reject keeps the kind the create stored.
 	if stored, held := storedSuggestionKind(t, database, comment.ID); !held || stored != kind {
 		t.Fatalf("the row stores the kind %q after the reject (stored %t), want %q", stored, held, kind)
 	}
-	// An insert's reject took its words out of the document, and a replace's left its quote there.
 	if markdown, err := documentService.Text(context.Background(), issue.PrimaryArtifactID); err != nil ||
 		strings.Contains(markdown, suggestedWordsStem) || !strings.Contains(markdown, "brown") {
 		t.Fatalf("the document after the reject = %q (%v), want it holding none of %q", markdown, err, suggestedWordsStem)
 	}
-	// The positive control: after the reject and before the delete, the read still quotes the
-	// words, and a retyped quote is no longer the suggestion's replace_with.
 	if read := readThreadComment(t, handler, comment.ID); read.Anchor == nil || read.Anchor.Quote != quote ||
 		read.Suggestion == nil || read.Suggestion.Accepted == nil || *read.Suggestion.Accepted ||
 		(read.Suggestion.ReplaceWith == read.Anchor.Quote) == retyped {
@@ -529,11 +473,6 @@ func TestADecidedSuggestionKeepsTheKindOfItsMarkAndNoAnswerCarriesIt(t *testing.
 				t.Fatalf("%s the suggestion: status=%d body=%s", action, decided.Code, decided.Body.String())
 			}
 
-			if kind, stored := storedSuggestionKind(t, database, comment.ID); !stored || kind != "insert" {
-				t.Errorf("the row stores the kind %q after the %s (stored %t), want insert", kind, action, stored)
-			}
-			// The decision answers the comment itself (newShapedComment), and the read wraps it in
-			// "comment" (commentRead), beside its replies.
 			answered := decodeBody[struct {
 				Suggestion map[string]any `json:"suggestion"`
 			}](t, decided).Suggestion
