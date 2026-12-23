@@ -3,7 +3,8 @@ import Engine.NativeDrainControls
 
 namespace Engine.V7.Proofs.R12b2
 
-open Engine.V6 Contracts TimedFleet RuleRunner
+open Engine.V6 Contracts TimedFleet
+open RuleRunner (grantLaunchState grantLaunchStep)
 
 private def parent : EscalationKey := ⟨0, 0⟩
 private def child : EscalationKey := ⟨1, 0⟩
@@ -59,8 +60,11 @@ private theorem core {s : TimedFleet.State} {p e engine}
   .base _ _ _ _ (.engine _ _ _ _ move allowed gate) regular guard
 
 private theorem enqueueDue (merge : OpaqueMerge.State) : NativeTiming.parentDue {} (cut merge).fleet key := by
-  refine ⟨⟨rfl, _, _, rfl, rfl, rfl, rfl, Or.inl rfl, fun _ => by decide⟩,
-    ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩, Or.inl rfl, ⟨0, rfl, by decide⟩⟩
+  have notHeld : key.child.issue ∉ (cut merge).fleet.fleet.engine.world.daemon.slots := by
+    change 1 ∉ ([0] : List IssueId)
+    decide
+  exact ⟨⟨rfl, _, _, rfl, rfl, rfl, rfl, Or.inl rfl, fun _ => notHeld⟩,
+    ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩, Or.inl rfl, ⟨0, rfl, Nat.le_refl 1⟩⟩
 
 private theorem createPrefix (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (grantLaunchState merge 4) .dispatch (.fleet (.base createChild)) (afterCreate merge) := by
@@ -73,7 +77,9 @@ private theorem createPrefix (merge : OpaqueMerge.State) :
       by_cases same : i = 1
       · subst i; cases found
       · refine ⟨x, ?_, rfl, rfl⟩
-        simpa [created, withEngine, createChild, State.afterBase, Dispatch.createIssue, put, same] using found
+        change put (world s).dispatch.issues 1 (some { row := childRow }) i = some x
+        rw [put, if_neg same]
+        exact found
     · rintro _ ⟨kind, _⟩ _ impossible; cases kind <;> cases impossible
     · rintro _ ⟨kind, _⟩ impossible; cases kind <;> cases impossible
   exact .fleet s (.native move) (by intro i h; cases h) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ drain
@@ -110,7 +116,8 @@ private theorem fork (merge : OpaqueMerge.State) :
   let s := cut merge
   have due := enqueueDue merge
   have move : TimedFleet.Step s.fleet .daemon (.base enqueue) (queued s) :=
-    core (.overdueChild _ key 0 1 1 2 rfl due.1 rfl (by decide) (by decide) (Or.inl rfl) rfl)
+    core (.overdueChild _ key 0 1 1 2 rfl due.1 rfl
+      (by change 1 ∉ ([0] : List IssueId); decide) (Nat.le_refl 1) (Or.inl rfl) rfl)
       trivial trivial trivial trivial
   have goodDrain : Original.permitsDrainFleet s (.base enqueue) (queued s) := by
     refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩

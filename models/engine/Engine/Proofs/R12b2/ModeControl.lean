@@ -16,7 +16,14 @@ private theorem capturedStartSend {f t : TimedFleet.State} {e : TimedFleet.Event
     | some a =>
       simp [found] at commit
       exact ⟨congrArg TimedFleet.Event.send commit.1.1, commit.1.2, a, rfl, commit.2.1⟩
-  all_goals expose_names; cases ‹Fleet.Action› <;> cases commit
+  case base action =>
+    cases action <;> try (cases commit)
+    all_goals
+      first
+      | (cases ‹Admission.Action› <;> cases commit)
+      | (cases ‹WorkAction› <;> cases commit)
+      | (cases ‹TerminalAction› <;> cases commit)
+      | (cases ‹V7.Action› <;> try (cases commit); cases ‹Engine.V6.Event› <;> cases commit)
 
 /-- An actual send also authors an execution-grant row from its start's stamp.
 If that queue uses the original active-mode check, the stale start cannot
@@ -53,11 +60,12 @@ theorem configuredStaleStartCannotCommit {rules : Rules} {r : Runner rules} {n i
   obtain ⟨⟨event, label, fired⟩, queued, _, _⟩ := receipt
   have valid := r.nativeStepAt n _ rfl (by intro a tag; rw [tag] at label; cases label)
   have gate := (valid.captureEdge configured label).1
-  apply staleStartBlockedByGrantQueue start _ current old fired
-  · rw [show NativeDrain.address effect = (.start, effect.id) from congrArg (fun k => (k, effect.id)) start] at queued
-    exact queued
-  · intro address entry capture
-    exact (gate.2.1 i address entry capture).2.2
+  have address : NativeDrain.address effect = (.start, effect.id) :=
+    congrArg (fun k => (k, effect.id)) start
+  change ((r.state n).native.drain.rows i).effects (NativeDrain.address effect) = some effect at queued
+  rw [address] at queued
+  exact staleStartBlockedByGrantQueue start queued current old fired
+    (fun address entry capture => (gate.2.1 i address entry capture).2.2)
 
 #print axioms staleStartBlockedByGrantQueue
 #print axioms configuredStaleStartCannotCommit
