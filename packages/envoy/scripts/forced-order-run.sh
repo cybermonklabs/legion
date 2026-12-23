@@ -43,11 +43,8 @@ run_case() {
     echo "FAIL $import_prefix/$path (test process exited $status)" >&2
     return "$status"
   fi
-  # This compatibility case already skips when the linked server has no applicable hold.
   if ! jq -es --arg name "$name" '
-    any(.[]; .Test == $name and
-      (.Action == "pass" or
-       (.Action == "skip" and $name == "TestForcedOrderACreateByStartSequenceWaitsForEveryCopyOfTheStream")))
+    any(.[]; .Test == $name and .Action == "pass")
   ' "$events" >/dev/null; then
     echo "FAIL $import_prefix/$path ($name did not pass)" >&2
     return 1
