@@ -62,7 +62,7 @@ _OMP_NATS = [
 
 _OMP_PARTS = {
     "extensions/card-answer-lists-omp.test.ts": {
-        "steering": "a person's Send that waits in the steering queue",
+        "steering": "a person.s Send that waits in the steering queue",
         "resume": "a (Send and a message on an issue whose frames have not reached|session the release before left)",
         "commands": "a (command Send is in no list|`/` command)",
         "compatibility": "a (list served without the targeted field|Send a host without typed input|plugin carries a response with the targeted field)",
@@ -70,16 +70,16 @@ _OMP_PARTS = {
     "extensions/card-delivery-omp.test.ts": {
         "subagent": "a task subagent",
         "interrupts": "an RPC abort",
-        "lifecycle": "a card that (arrives while the session starts|lands during a run)|a card sent while a prompt is set up",
+        "lifecycle": "a (card that (arrives while the session starts|lands during a run)|card sent while a prompt is set up)",
     },
     "extensions/session-surface-context-omp.test.ts": {
         "turn": "a (turn publishes its frame as it starts|replay after the turn carries)",
     },
     "extensions/session-surface-omp.test.ts": {
         "fresh_sessions": "a (switch to a model with no context window |Send reading .GIT_DIR. )",
-        "home_profile": "a Send of `!pwd -P` answers the session's directory",
+        "home_profile": "a Send of `!pwd -P`",
         "shell_limits": "a (Send of `!sleep 600`|second `!` sent while one runs|`!sleep` holds none)",
-        "replay": "the brief a role message brings|after omp (restarts|moves off the session)",
+        "replay": "(the brief a role message brings|after omp (restarts|moves off the session))",
     },
 }
 
@@ -88,7 +88,7 @@ def _omp_filters(src):
     if parts == None:
         return [("", [])]
     return [
-        ("_" + name, ["-t", "'^(?:%s)'" % pattern])
+        ("_" + name, ["-t", "'^%s'" % pattern])
         for name, pattern in parts.items()
     ] + [("", ["-t", "'^(?!%s)'" % "|".join(parts.values())])]
 
