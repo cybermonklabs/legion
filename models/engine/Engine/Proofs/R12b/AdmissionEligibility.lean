@@ -97,6 +97,7 @@ private theorem configuredCacheFrame {s t : RuleRunner.State} {p e limits}
   case drain =>
     cases ‹NativeDrain.Step _ _ _ _ _ _› <;> try rfl
     case fleet => cases ‹(NativeDrain.Event.fleet _).cutoverIssue = some _›
+    case cancelWorkerReservation => cases ‹Option Nat› <;> rfl
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> first
       | rfl
