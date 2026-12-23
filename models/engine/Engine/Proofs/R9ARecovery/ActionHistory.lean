@@ -69,7 +69,7 @@ private theorem coreHistory {s t : World} {p e} (move : Move s p e t) : ActionHi
     have scope := congrArg EscalationKey.issue answers
     intro missing
     have actual : (if d.key.issue = owed.key.issue then record else s.dispatch.work d.key.issue) d.request = none := missing
-    rw [if_pos scope.symm, bound] at actual
+    rw [ite_eq_left scope.symm, bound] at actual
     cases actual
 
 private theorem engineHistory {s t : Engine.V7.State} {p e} (step : Engine.V7.Step s p e t) :
@@ -149,7 +149,7 @@ private theorem runnerHistory {s t : RuleRunner.State} {p e} (move : RuleRunner.
       simp only [RuleRunner.Rules.afterWorkerClock] <;> exact unchanged rfl rfl rfl
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _› <;> exact unchanged rfl rfl rfl
   case drain =>
-    cases ‹NativeDrain.Step _ _ _ _ _ _ _› <;> first
+    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first
     | exact timedHistory (by assumption)
     | exact unchanged rfl rfl rfl
   case dutyInput =>
@@ -164,7 +164,9 @@ private theorem runnerHistory {s t : RuleRunner.State} {p e} (move : RuleRunner.
   case duties =>
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> try exact unchanged rfl rfl rfl
     case delivery => contradiction
-    case finalized => exact finalHistory (by assumption)
+    case finalized =>
+      have remembered := finalHistory (‹NativeFinalization.Step _ _ _ _ _ _›)
+      exact remembered
   case finalization => exact finalHistory (by assumption)
   case eligibility =>
     rcases ‹(_ ∧ _) ∨ (_ ∧ _)› with ⟨_, rfl⟩ | ⟨_, rfl⟩
@@ -178,7 +180,9 @@ private theorem historyAt (r : Runner Original) (n : Nat) : ActionHistory (world
   | none =>
     rw [tag] at step
     have original : r.policy n = Original := by simp [Runner.policy]
-    exact runnerHistory (original ▸ step.1)
+    have raw : RuleRunner.Step (r.policy n) (r.state n) (r.owner n) (r.event n) (r.state (n+1)) := step.1
+    rw [original] at raw
+    exact runnerHistory raw
   | some a =>
     rw [((r.senderMoveAt n a).mp tag).2.1]
     exact unchanged rfl rfl rfl
@@ -241,23 +245,23 @@ theorem decidedActionHasIntent (r : Runner Original) (input : InputTrace) (boot 
   | cancel => cases belongs
   | worker request =>
     obtain ⟨d, authored, scope, label⟩ := belongs
-    have empty : (world (r.state 0)).dispatch.decided id = none := by rw [initialWorld]; rfl
+    have empty : (world (r.state 0)).dispatch.decided id = none := by rw [initialWorld]
     obtain ⟨j', _, absent, appeared⟩ :=
       presentHasBirth (fun k => (world (r.state k)).dispatch.decided id) n empty decided
     obtain ⟨d', signed, work⟩ := (historyAt r j').2.2.2 id absent appeared
     have same : d = d' := authoredAtBoth (fun k => (historyAt r k).1) j j' id authored signed
     subst d'
     rw [scope, label] at work
-    have noWork : (world (r.state 0)).dispatch.work issue request = none := by rw [initialWorld]; rfl
+    have noWork : (world (r.state 0)).dispatch.work issue request = none := by rw [initialWorld]
     obtain ⟨m, _, absent, born⟩ := presentHasBirth
       (fun k => (world (r.state k)).dispatch.work issue request) (j'+1) noWork work
     exact ⟨m, absent, born⟩
   | ask askId =>
     obtain ⟨ask, authored, scope, _⟩ := belongs
-    have empty : (world (r.state 0)).agents.personAskIntents askId = none := by rw [initialWorld]; rfl
+    have empty : (world (r.state 0)).agents.personAskIntents askId = none := by rw [initialWorld]
     obtain ⟨m, _, absent, born⟩ := presentHasBirth
       (fun k => (world (r.state k)).agents.personAskIntents askId) j empty
-      (fun missing => Option.noConfusion (authored.symm.trans missing))
+      (by intro missing; rw [missing] at authored; cases authored)
     cases row : (world (r.state (m+1))).agents.personAskIntents askId with
     | none => exact (born row).elim
     | some actual =>
