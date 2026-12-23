@@ -2558,10 +2558,11 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 
 // readIssueDetails is getIssue's second batch: what only the first batch's answers name, filled
 // into the artifacts and asks read holds, by the one queue-and-apply each of them has: the
-// artifacts' versions and approvals (queueArtifactDetails), or their heads and approvals
-// (queueArtifactHeads) where artifacts names the heads, which it puts in read; and the asks'
-// details with their rewrites (queueAskReadDetails). An issue with no artifact and no open ask
-// names nothing, so it queues nothing and sends no batch.
+// artifacts' versions, read a slice at a time before the batch (readArtifactVersions), and their
+// approvals (queueArtifactApprovals), or their heads and approvals (queueArtifactHeads) where
+// artifacts names the heads, which it puts in read; and the asks' details with their rewrites
+// (queueAskReadDetails). An issue with no artifact and no open ask names nothing, so it reads no
+// slice and sends no batch.
 func (s *server) readIssueDetails(ctx context.Context, who model.Actor, read *issueRead, artifacts issueArtifactsRead) error {
 	batch := &pgx.Batch{}
 	listed := artifactPointers(read.artifacts)
@@ -2570,14 +2571,17 @@ func (s *server) readIssueDetails(ctx context.Context, who model.Actor, read *is
 		read.heads = make(map[string]artifactHead, len(listed))
 		applyArtifacts = queueArtifactHeads(ctx, batch, listed, read.heads)
 	} else {
-		applyArtifacts = queueArtifactDetails(ctx, batch, listed)
+		versions, err := readArtifactVersions(ctx, s.deps.Store.Pool, listed)
+		if err != nil {
+			return err
+		}
+		applyArtifacts = queueArtifactApprovals(ctx, batch, listed, versions)
 	}
 	applyAsks := queueAskReadDetails(ctx, batch, who, askReadPointers(read.asks))
-	if batch.Len() == 0 {
-		return nil
-	}
-	if err := s.deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
-		return err
+	if batch.Len() != 0 {
+		if err := s.deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
+			return err
+		}
 	}
 	applyArtifacts()
 	return applyAsks()

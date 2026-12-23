@@ -548,10 +548,12 @@ func bareIssue(t *testing.T, handler http.Handler, database *store.Store, deps D
 	return bareKey
 }
 
-// The issue read costs two round trips, and one for an issue with nothing the second batch is
-// for, where the sequential loaders spent a statement on each part of the answer. Neither counts
-// the sight gate's resolve of the caller's viewer (withoutViewerResolve).
-func TestIssueReadCostsTwoRoundTrips(t *testing.T) {
+// The issue read costs two batches and, between them, the one transaction of its documents'
+// versions, a slice of them (readArtifactVersions): its begin, its one statement and its
+// rollback. The project steps are batched before the artifact details, in the first batch. An
+// issue with nothing the second batch is for costs the first batch alone. Neither counts the
+// sight gate's resolve of the caller's viewer (withoutViewerResolve).
+func TestIssueReadCostsTwoBatchesAndOneSliceOfItsVersions(t *testing.T) {
 	t.Parallel()
 	counter := &roundTrips{}
 	options, database := tracedIssueReadOptions(t, counter)
@@ -564,12 +566,14 @@ func TestIssueReadCostsTwoRoundTrips(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the issue: status=%d body=%s", response.Code, response.Body.String())
 	}
-	if len(trips) != 2 {
-		t.Fatalf("the read made %d round trips, want 2: %v", len(trips), trips)
+	if len(trips) != 5 || !strings.HasPrefix(trips[0], "batch of ") || trips[1] != artifactVersionsSliceBegin ||
+		trips[2] != artifactVersionsStatement || trips[3] != "rollback" || !strings.HasPrefix(trips[4], "batch of ") {
+		t.Fatalf("the read made %d round trips, want the first batch, the slice's begin, its statement and its rollback, and the second batch: %v",
+			len(trips), issueReadStatementNames(trips))
 	}
-	steps, versions := slices.Index(batched, issueGatedStepsStatement), slices.Index(batched, artifactVersionsStatement)
-	if steps < 0 || versions < 0 || steps >= versions {
-		t.Errorf("the project steps must be batched before the artifact details: %v", issueReadStatementNames(batched))
+	if slices.Contains(batched, artifactVersionsStatement) || !slices.Contains(batched, issueGatedStepsStatement) {
+		t.Errorf("the batches hold the versions' statement, which reads in its slice's own transaction, or no project steps: %v",
+			issueReadStatementNames(batched))
 	}
 
 	bareKey := bareIssue(t, handler, database, deps)

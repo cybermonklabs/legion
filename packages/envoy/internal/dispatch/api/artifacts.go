@@ -12,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"math"
 	"mime"
 	"mime/multipart"
@@ -2715,20 +2716,21 @@ const issueArtifactsWithDeletedStatement = `
 
 // loadArtifacts is the issue's artifacts as its list answers them, every deleted document among
 // them where includeDeleted holds.
-func (s *server) loadArtifacts(ctx context.Context, q queryer, issueKey string, includeDeleted bool) ([]model.Artifact, error) {
+func (s *server) loadArtifacts(ctx context.Context, pool *store.Pool, issueKey string, includeDeleted bool) ([]model.Artifact, error) {
 	statement := issueArtifactsStatement
 	if includeDeleted {
 		statement = issueArtifactsWithDeletedStatement
 	}
-	return listedArtifacts(ctx, q, statement, issueKey)
+	return listedArtifacts(ctx, pool, statement, issueKey)
 }
 
 // listedArtifacts is the artifacts query names, as every list of them is read: the rows scanned
-// (collectArtifacts), then each given the versions and the rest of the detail a read carries
-// (loadArtifactDetails). An issue's list, a project's and an agent conversation's differ in the
-// statement alone, so each is that statement and this call.
-func listedArtifacts(ctx context.Context, q queryer, query string, args ...any) ([]model.Artifact, error) {
-	rows, err := q.Query(ctx, query, args...)
+// (collectArtifacts), then their versions, a slice of them at a time (readArtifactVersions), then
+// their approvals in a batch of their own (queueArtifactApprovals). An issue's list, a project's
+// and an agent conversation's differ in the statement alone, so each is that statement and this
+// call.
+func listedArtifacts(ctx context.Context, pool *store.Pool, query string, args ...any) ([]model.Artifact, error) {
+	rows, err := pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -2736,9 +2738,19 @@ func listedArtifacts(ctx context.Context, q queryer, query string, args ...any) 
 	if err != nil {
 		return nil, err
 	}
-	if err := loadArtifactDetails(ctx, q, artifactPointers(artifacts)); err != nil {
+	listed := artifactPointers(artifacts)
+	versions, err := readArtifactVersions(ctx, pool, listed)
+	if err != nil {
 		return nil, err
 	}
+	batch := &pgx.Batch{}
+	apply := queueArtifactApprovals(ctx, batch, listed, versions)
+	if batch.Len() != 0 {
+		if err := pool.SendBatch(ctx, batch).Close(); err != nil {
+			return nil, err
+		}
+	}
+	apply()
 	return artifacts, nil
 }
 
@@ -2794,17 +2806,15 @@ func artifactIDs(artifacts []*model.Artifact) []string {
 	return ids
 }
 
-// queueArtifactDetails queues in b what a list of artifacts carries beside its rows - every
-// artifact's versions in one statement rather than a query per artifact, and every document's
-// latest review and open approval request (queueApprovals) - and returns the apply that fills
-// them in once the batch is closed. The statements are queued in that order wherever artifacts
-// are read with their details: the issue read queues them beside its other reads
-// (readIssueDetails), and a read of its own sends them as a batch of its own (loadArtifactDetails).
-// The apply fills the versions first, since an approval's state is judged at the newest of them
-// (applyApprovals, newestListedVersion), and leaves an artifact with no version a non-nil empty
-// list (applyVersions). No artifact queues nothing and its apply fills nothing. ctx is the read's:
-// a read at a cut reads the open approval requests as they stood then (queueApprovals). A /api/v2
-// read queues each artifact's head in place of its versions (queueArtifactHeads).
+// queueArtifactDetails queues in b what an artifact read in its caller's transaction carries
+// beside its row - its versions (artifactVersionsStatement) and, for a document, its latest review
+// and open approval request (queueArtifactApprovals) - and returns the apply that fills them in
+// once the batch is closed. A read of its own sends them as a batch of its own
+// (loadArtifactDetails). A list's versions are read a slice at a time instead
+// (readArtifactVersions), which no transaction of its caller's can hold. No artifact queues
+// nothing and its apply fills nothing. ctx is the read's: a read at a cut reads the open approval
+// requests as they stood then (queueApprovals). A /api/v2 read queues each artifact's head in
+// place of its versions (queueArtifactHeads).
 func queueArtifactDetails(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifact) func() {
 	versions := map[string][]model.Version{}
 	if ids := artifactIDs(artifacts); len(ids) > 0 {
@@ -2812,6 +2822,15 @@ func queueArtifactDetails(ctx context.Context, b *pgx.Batch, artifacts []*model.
 			return scanVersionsByArtifact(rows, versions)
 		})
 	}
+	return queueArtifactApprovals(ctx, b, artifacts, versions)
+}
+
+// queueArtifactApprovals queues in b every document's latest review and open approval request
+// (queueApprovals), and returns the apply that fills each artifact's versions from versions, which
+// must hold them by then, and then each document's approval, judged at the newest of them
+// (applyApprovals, newestListedVersion). An artifact with no version keeps a non-nil empty list
+// (applyVersions).
+func queueArtifactApprovals(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifact, versions map[string][]model.Version) func() {
 	approvals := queueApprovals(ctx, b, artifacts, newestListedVersion)
 	return func() {
 		applyVersions(artifacts, versions)
@@ -2819,11 +2838,94 @@ func queueArtifactDetails(ctx context.Context, b *pgx.Batch, artifacts []*model.
 	}
 }
 
+// artifactVersionsSlice is how many artifacts one transaction of readArtifactVersions reads the
+// versions of. One statement over a list reads with the list: over the 30,430 artifacts of an
+// issue 2.4 times production's largest, on a copy of production's database at about 0.7 ms a page
+// read, it took 0.97 s cold by a scan of the whole table and 2.9 to 3.2 s by its index. 2,500
+// artifacts of one version each took 0.43 to 0.51 s cold, and 2,500 of the copy's documents of
+// 12.2 versions each, scattered over the heap, 1.73 to 1.89 s: the most a slice of such documents
+// takes within about 2.5 s.
+const artifactVersionsSlice = 2500
+
+// The bound of each slice's transaction: artifactVersionsSliceBound is its statement_timeout,
+// which PostgreSQL ends the slice at (SQLSTATE 57014), and artifactVersionsSliceDeadline the
+// client's, past it, so PostgreSQL's answer comes first.
+const (
+	artifactVersionsSliceBound    = 4 * time.Second
+	artifactVersionsSliceDeadline = artifactVersionsSliceBound + 500*time.Millisecond
+)
+
+// artifactVersionsSliceBegin begins a slice's transaction at the present
+// (pgx.TxOptions.BeginQuery): read only, with its bound and sequential scans off, in the one
+// message pgx sends for a statement with no argument, so both are in force when PostgreSQL plans
+// the slice. The planner's own estimate turns a slice into a scan of the whole table as the slice
+// grows: on the copy, 5,000 artifacts' custom plan read all 29,808 of its pages, 1.56 to 1.59 s
+// cold, where their bitmap scan of the (artifact_id, number) index read 0.65 to 0.69 s. With
+// sequential scans off every slice reads that index, whatever the table's statistics say.
+var artifactVersionsSliceBegin = "begin isolation level read committed read only; " +
+	store.StatementTimeoutSetting(artifactVersionsSliceBound) + "; set local enable_seqscan = off"
+
+// artifactVersionsSliceCutSettings is what a slice at a cut sends before its statement, in one
+// batch: its statement_timeout and sequential scans off, local to the batch's transaction. Under a
+// cut the pool refuses a begin query, and it sends a batch's statements one at a time in a
+// read-only transaction of its own, so both have run before the statement is planned.
+const artifactVersionsSliceCutSettings = `select set_config('statement_timeout', $1, true), set_config('enable_seqscan', 'off', true)`
+
+// readArtifactVersions reads the versions of every one of artifacts, a list read on pool, keyed by
+// artifact id, artifactVersionsSlice artifacts at a time, each slice its statement alone in a
+// read-only transaction of its own under its bound (readArtifactVersionsSlice), so no transaction
+// reads more than one slice's versions however long the list. The ids are taken in the
+// statement's own order, so the slices answer, one after another, the rows one statement over
+// every id answers, in its order. Each slice reads its own snapshot: a version written while the
+// list is read is in a slice read after it, as a read a moment later answers it.
+func readArtifactVersions(ctx context.Context, pool *store.Pool, artifacts []*model.Artifact) (map[string][]model.Version, error) {
+	ids := artifactIDs(artifacts)
+	slices.Sort(ids)
+	versions := make(map[string][]model.Version, len(ids))
+	for slice := range slices.Chunk(ids, artifactVersionsSlice) {
+		read, err := readArtifactVersionsSlice(ctx, pool, slice)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(versions, read)
+	}
+	return versions, nil
+}
+
+// readArtifactVersionsSlice reads the versions of ids in one statement under its bound: at the
+// present in the transaction artifactVersionsSliceBegin opens, which costs the begin and the
+// rollback beside the statement, and at a cut after artifactVersionsSliceCutSettings. A run the
+// pool reads again after a failover starts from an empty answer.
+func readArtifactVersionsSlice(ctx context.Context, pool *store.Pool, ids []string) (map[string][]model.Version, error) {
+	ctx, cancel := context.WithTimeout(ctx, artifactVersionsSliceDeadline)
+	defer cancel()
+	var versions map[string][]model.Version
+	if _, atCut := asof.CutFrom(ctx); !atCut {
+		err := pool.RunReadOnly(ctx, pgx.TxOptions{BeginQuery: artifactVersionsSliceBegin}, func(tx pgx.Tx) error {
+			versions = map[string][]model.Version{}
+			rows, err := tx.Query(ctx, artifactVersionsStatement, ids)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			return scanVersionsByArtifact(rows, versions)
+		})
+		return versions, err
+	}
+	versions = map[string][]model.Version{}
+	batch := &pgx.Batch{}
+	batch.Queue(artifactVersionsSliceCutSettings, strconv.FormatInt(store.StatementTimeout(artifactVersionsSliceBound).Milliseconds(), 10))
+	batch.Queue(artifactVersionsStatement, ids).Query(func(rows pgx.Rows) error {
+		return scanVersionsByArtifact(rows, versions)
+	})
+	return versions, pool.SendBatch(ctx, batch).Close()
+}
+
 // loadArtifactDetails sends queueArtifactDetails's statements as a batch of their own on q, for a
-// read that queues nothing else: an issue's artifacts (loadArtifacts), a project's
-// (listProjectArtifacts), one artifact read by id (loadArtifact) and one read by ref_key or as
-// an issue's spec (loadArtifactRow). The batch holds q's connection until its results close, so
-// nothing else reads the database in between.
+// read of one artifact that queues nothing else: one read by id (loadArtifact), one read by
+// ref_key or as an issue's spec (loadArtifactRow), and one a write reads back in its transaction.
+// The batch holds q's connection until its results close, so nothing else reads the database in
+// between.
 func loadArtifactDetails(ctx context.Context, q queryer, artifacts []*model.Artifact) error {
 	batch := &pgx.Batch{}
 	apply := queueArtifactDetails(ctx, batch, artifacts)
