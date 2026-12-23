@@ -52,7 +52,7 @@ func lostStreamRead(t *testing.T, options ...ConnectOption) (*SessionConsumers, 
 	}
 	t.Cleanup(owner.Close)
 	relay := testnats.StartUnansweredRelayOn(t, uri, streamInfoSubject)
-	consumers, err := ConnectSessionConsumers([]string{relay.URL()}, 0, nil, answered(t, append([]ConnectOption{WithStreamSubjectsRefresh(testwait.UntilGiveUp(t) + testwait.Margin)}, options...)...)...)
+	consumers, err := ConnectSessionConsumers([]string{relay.URL()}, 0, nil, answered(t, options...)...)
 	if err != nil {
 		t.Fatalf("connect session consumers through the relay: %v", err)
 	}
