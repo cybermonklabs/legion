@@ -12,16 +12,13 @@ theorem handoverKeepsEffect {s : NativeDrain.State} {f : TimedFleet.State} {owne
   by_cases same : issue = owner
   · subst issue
     classical
-    change (if addr.1 = .admissionGrant epoch ∧ s.canHandoverGrant f owner epoch addr.2 then
-      some (⟨addr.2, .admissionGrant epoch, target, epoch⟩ : OpaqueModeDrain.Effect)
-      else (s.rows owner).effects addr) = some effect
     have notSelected : ¬ (addr.1 = .admissionGrant epoch ∧ s.canHandoverGrant f owner epoch addr.2) := by
       intro eligible
       have exactAddr : addr = (.admissionGrant epoch, addr.2) := Prod.ext eligible.1 rfl
       have absent := eligible.2.2.2.2.2
       rw [← exactAddr, saved] at absent
       cases absent
-    simpa only [ite_eq_right notSelected] using saved
+    simp [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, notSelected, saved]
   · simpa only [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, ite_eq_right same] using saved
 
 theorem handoverKeepsOtherDisposition (s : NativeDrain.State) (f : TimedFleet.State)

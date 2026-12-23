@@ -26,8 +26,6 @@ private theorem tickDoesNotTouchDrain (d : NativeDrain.State) (before after : Ti
     unfold NativeDrain.State.afterFleet
     dsimp only
     rw [effects, receipts]
-    cases d.rows i
-    rfl
   calc
     d.afterFleet before .tick after = { d with rows := (d.afterFleet before .tick after).rows } := rfl
     _ = { d with rows := d.rows } := by rw [frames]
