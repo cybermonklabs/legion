@@ -836,12 +836,6 @@
     "headers": {},
     "body": "{\"code\":\"NUL_CHARACTER\",\"error\":\"query parameter search holds a NUL character (U+0000) at character 1, which Dispatch cannot store\"}\n"
   },
-  "v2/infra979/project-scope-deployment": {
-    "status": 403,
-    "content_type": "application/json",
-    "headers": {},
-    "body": "{\"code\":\"PROJECT_SCOPE_DEPLOYMENT\",\"error\":\"this request's credential names project BRK, and PUT /api/v2/settings/delivery belongs to the deployment rather than to a project\"}\n"
-  },
   "v2/infra979/request-too-large": {
     "status": 413,
     "content_type": "application/json",
@@ -858,11 +852,11 @@
       "pull_request": 6997
     }
   },
-  "v2/infra979/sign-in-required": {
+  "v2/infra979/settings-scope-required": {
     "status": 403,
     "content_type": "application/json",
     "headers": {},
-    "body": "{\"code\":\"SIGN_IN_REQUIRED\",\"error\":\"this request's credential acts for service example-fleet and no person, so there is nobody to record this write under; run `agent-secrets login` on this machine and try again\"}\n"
+    "body": "{\"code\":\"OAUTH_SCOPE_REQUIRED\",\"error\":\"this request's credential does not hold the settings scope, which this route requires\"}\n"
   },
   "v2/infra979/token-unknown": {
     "status": 401,

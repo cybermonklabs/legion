@@ -26,8 +26,8 @@ var (
 	LegionStateURLInvalid = Condition{"legion state url invalid"}
 	// LegionDaemonUnset is the removal of the Legion daemon of a project that names none.
 	LegionDaemonUnset = Condition{"legion daemon unset"}
-	// BearerNamesNoSession is a write from a bearer credential that proves no session, to a route
-	// whose request has no body to name one in: DELETE /api/v2/projects/{key}/legion/daemon.
+	// BearerNamesNoSession is a write from a bearer credential that proves no session and whose
+	// optional body names none: DELETE /api/v2/projects/{key}/legion/daemon.
 	BearerNamesNoSession = Condition{"bearer naming no session"}
 	// JSONBodyNotJSON is a body sent under a Content-Type that is not JSON, to a route whose
 	// handler reads its own JSON body.

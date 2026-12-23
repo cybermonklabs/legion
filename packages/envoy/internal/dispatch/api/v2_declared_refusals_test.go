@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -282,7 +283,7 @@ var heldRefusals = map[string][]tourRefusal{
 		tourRefusal{Name: "a project that names no daemon", Change: refusalBareProject, Code: apicode.LegionNotConfigured}),
 	"DELETE /api/v2/projects/{key}/legion/daemon": append(legionProjectRefusals(),
 		tourRefusal{Name: "a project that names no daemon", Change: refusalBareProject, Code: apicode.NotFound},
-		tourRefusal{Name: "the shared agent token, which proves no session", Change: refusalAsSharedAgentToken, Code: apicode.ActorKind}),
+		tourRefusal{Name: "a settings token, which proves no session and names none", Change: refusalAsSettingsToken, Code: apicode.ActorKind}),
 	"GET /api/v2/projects/{key}/legion/daemon": legionProjectRefusals(),
 	"PUT /api/v2/projects/{key}/legion/daemon": slices.Concat(legionProjectRefusals(), jsonBodyRefusals("state_url"), []tourRefusal{
 		{Name: "a state_url that is no URL", Change: refusalBody("state_url", "not-a-url"), Code: apicode.LegionSettingInput},
@@ -335,10 +336,11 @@ func refusalBareProject(t *testing.T, tour *routeTour, request tourRequest) tour
 	return request
 }
 
-// refusalAsSharedAgentToken is a tourRefusal's change that sends its step's request on the
-// deployment's shared agent token, a bearer that proves no session.
-func refusalAsSharedAgentToken(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
-	request.As = tourBearer("agent-token")
+// refusalAsSettingsToken is a tourRefusal's change that sends its step's request, with the body
+// it has, on a personal token of alice's holding the settings scope alone: a bearer that the
+// settings scope's gate admits and that proves no session.
+func refusalAsSettingsToken(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	request.As = tourBearer(personalTokenOwnedBy(t, tour.database, "alice", model.ScopeSettings))
 	return request
 }
 

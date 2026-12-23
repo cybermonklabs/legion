@@ -881,7 +881,10 @@ func apiINFRA979RefusalRows(t *testing.T, rows apiRefusalRows, handler http.Hand
 // apiINFRA979LayerRefusalRows are the refusals the layers of the /api/v2 rows OfINFRA979 marks
 // answer before a row's handler decides anything, each layer's once, on a row it runs in front of:
 // the caller's resolution, the parameter check, the as_of gate, the limited-token gate, the
-// checks of a write and the drain, and the JSON body's decode, which each row's handler runs first.
+// settings scope's gate, the checks of a write and the drain, and the JSON body's decode, which
+// each row's handler runs first. A write's SIGN_IN_REQUIRED and PROJECT_SCOPE_DEPLOYMENT have no
+// row: every write OfINFRA979 marks needs the settings scope, and the broker-issued tokens that
+// those checks refuse never hold it, so the scope's gate refuses them first.
 func apiINFRA979LayerRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler) {
 	t.Helper()
 	const measures, settings = "/api/v2/delivery/measures", "/api/v2/settings/delivery"
@@ -912,14 +915,11 @@ func apiINFRA979LayerRefusalRows(t *testing.T, rows apiRefusalRows, handler http
 	rows.record(t, "v2/infra979/nul-in-body", "NUL_CHARACTER", 400, send(http.MethodPut, settings, strings.NewReader(`{"deploy_repo":"a\u0000b"}`)), nil)
 
 	rig := newApproveOnlyRig(t, testServerOptions{})
-	const results, machine, named = "infra979-results-token", "infra979-machine-token", "infra979-project-token"
+	const results, machine = "infra979-results-token", "infra979-machine-token"
 	rig.broker.Says(results, resultsOnlyToken(rig.caller.jkt, resultsTokenProject))
 	rig.broker.Says(machine, serviceOnlyToken(rig.caller.jkt))
-	rig.broker.Says(named, liveNamedToken(rig.caller.jkt))
-	seedProject(t, rig.brokerTokenRig, brokerTestProject, "Broker")
 	rows.record(t, "v2/infra979/results-only-token", "RESULTS_ONLY_TOKEN", 403, rig.send(t, results, http.MethodGet, measures, nil), &limitedTokenRoutesNamed)
-	rows.record(t, "v2/infra979/sign-in-required", "SIGN_IN_REQUIRED", 403, rig.send(t, machine, http.MethodPut, settings, map[string]any{}), nil)
-	rows.record(t, "v2/infra979/project-scope-deployment", "PROJECT_SCOPE_DEPLOYMENT", 403, rig.send(t, named, http.MethodPut, settings, map[string]any{}), nil)
+	rows.record(t, "v2/infra979/settings-scope-required", "OAUTH_SCOPE_REQUIRED", 403, rig.send(t, machine, http.MethodPut, settings, map[string]any{}), nil)
 }
 
 // hookRefusalDocs injects a fixed document read error at the test hook's service
