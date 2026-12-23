@@ -492,7 +492,7 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 				side.logs["send_retry"] = rLog
 				out.retryStubbed[tc.name] = eph.ListenerProxy.StubbedInterestReads(callsBefore)
 				retryAttempt++
-				out.retryPlans[tc.name], out.retryPredicted[tc.name] = r4NativeOutageRetry(sendMsgID, cleanSid, retryAttempt, out.retryStubbed[tc.name])
+				out.retryPlans[tc.name], out.retryPredicted[tc.name] = r4NativeOutageRetry(sendMsgID, cleanSid, retryAttempt, !tc.malformed, out.retryStubbed[tc.name])
 				sendCalls := int(eph.Stack.Probes.ListenerProxy.sendRequests.Load() - sendsBefore)
 				var dbErr *string
 				_ = eph.Stack.Pool.QueryRow(context.Background(),
@@ -1208,7 +1208,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 					`SELECT state, error, created_at FROM message_deliveries WHERE message_id = $1 ORDER BY attempt DESC LIMIT 1`, outID.ID).Scan(&settledState, &errPtr, &settledCreatedAt) == nil && errPtr != nil && *errPtr != ""
 			})
 			r4NativeObserveWindowAnswer(&out.windows, tag, aObs, window.end(t))
-			out.plans["window:"+tag], out.predicted["window:"+tag] = r4NativeMessagePlanFor(outID.ID, target, holder, r4NativeListenerReasonRoleAttempt(roleNotKept))
+			out.plans["window:"+tag], out.predicted["window:"+tag] = r4NativeMessagePlanFor(outID.ID, target, holder, r4NativeListenerReasonRoleAttempt())
 			if roleNotKept {
 				if !settledCreatedAt.Equal(aged.agedAt) {
 					t.Errorf("%s %s settled created_at=%s, want aged %s", role, tag, settledCreatedAt.UTC().Format(time.RFC3339Nano), aged.agedAt.UTC().Format(time.RFC3339Nano))
@@ -1253,9 +1253,12 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 				resID.ID).Scan(&out.resumedState, &out.resumedPinnedSess) == nil && out.resumedState == "sent"
 		})
 		r4NativeObserveWindowAnswer(&out.windows, "resumed", resObs, resWindow.end(t))
-		// The stub refuses the first try as no live session; the take-over's next try reaches the
-		// listener, which sends it to the session: attempt 1 sent for resumedSid.
-		resumedPlan := identifierWToBPlannedAttempt{Attempt: 1, Delivery: "aside", State: "sent"}
+		// The stub refuses the first try as no live session, which B's relay tries again a second
+		// later inside the take-over window (intentShouldRetry, internal/dispatch/api/relay_intent.go:
+		// 345-352 at B d00d0711; retry.Delay, retry/retry.go:34-36), after the create's one-second
+		// wait for the relay ended (relayOutcomeBound, api/delivery_intent_wait.go:14,81): the answer
+		// names attempt 1 pending for resumedSid, and that later try sends it (the wait above).
+		resumedPlan := identifierWToBPlannedAttempt{Attempt: 1, Delivery: "aside", State: "pending"}
 		out.plans["window:resumed"] = []identifierWToBPlannedAttempt{resumedPlan}
 		out.predicted["window:resumed"] = r4NativeMessageWritePrediction(resID.ID, true, "session:"+resumedSid, resumedSid, resumedPlan)
 		out.resumedSendCalls = int(resumedCalls.Load())
@@ -1841,10 +1844,10 @@ func r4NativeCaseClientRefusalLogConsumers(t *testing.T, h *identifierRefusalsHa
 
 // planAnswered sets s's plans, predictions and nested answers to the answered-settlement case's:
 // the create of message msgID to the session sid the case registered, in mode delivery, whose send
-// the case holds until the session replies, so its attempt records sent (r4NativeAnsweredAttempt);
-// the session's reply, which appends message.answered and reaches the message's author, the
-// person, in the Inbox; and the reply as nested in the create's window, where B reads the
-// interests of the reply's message.answered (identifierWToBFixture.Nested).
+// the case holds until the session replies, so its answer names the attempt pending
+// (r4NativeAnsweredAttempt); the session's reply, which appends message.answered and reaches the
+// message's author, the person, in the Inbox; and the reply as nested in the create's window, where
+// B reads the interests of the reply's message.answered (identifierWToBFixture.Nested).
 func (s *r4NativeAttemptSet) planAnswered(msgID, sid, delivery string) {
 	plan := r4NativeAnsweredAttempt(1, delivery)
 	s.plans = map[string][]identifierWToBPlannedAttempt{"create": {plan}}
@@ -1856,13 +1859,13 @@ func (s *r4NativeAttemptSet) planAnswered(msgID, sid, delivery string) {
 }
 
 // r4NativeListenerReasonRoleAttempt is attempt 1 of a listener-reason message to a role whose
-// claim the case seeded, whose send the stub refuses: role_not_kept leaves it waiting for a
-// holder, pending and owing no receipt yet, and maybe_stored settles it failed.
-func r4NativeListenerReasonRoleAttempt(roleNotKept bool) identifierWToBPlannedAttempt {
-	if roleNotKept {
-		return identifierWToBPlannedAttempt{Attempt: 1, Delivery: "aside", State: "pending"}
-	}
-	return identifierWToBPlannedAttempt{Attempt: 1, Delivery: "aside", State: "failed"}
+// claim the case seeded, whose send the stub refuses, as B's answer names it: role_not_kept leaves
+// it waiting for a holder for an hour, and maybe_stored is a failure B's relay tries again until the
+// intent's bound, so either way it is pending and owes no receipt (intentMayRetry and
+// intentShouldRetry, internal/dispatch/api/relay_intent.go:336-359 at B d00d0711;
+// retryableDeliveryFailure, api/envoy_resolve.go:144-156).
+func r4NativeListenerReasonRoleAttempt() identifierWToBPlannedAttempt {
+	return identifierWToBPlannedAttempt{Attempt: 1, Delivery: "aside", State: "pending"}
 }
 
 // r4NativeListenerReasonWindowsWToB is cfg, the listener-reason windows' W-to-B comparison, with
@@ -1885,20 +1888,25 @@ func r4NativeListenerReasonAgedRetry(msgID, target, holder string) identifierWTo
 }
 
 // r4NativeListenerReasonPlans is, by answer, the attempts a listener-reason tag's message to its
-// session and that message's Retry make B record. The stub answers the session's registry and
-// interests reads with the tag's reason, so B resolves no session and each attempt fails: the
-// message's attempt 1 and the Retry's attempt 2.
+// session and that message's Retry make B record. The stub answers the session's registry read with
+// the tag's reason under a 503, a listener outage, so B resolves no session, and its relay takes the
+// failure as unreachable and tries each attempt again until the intent's bound (deliveryErrorText
+// and retryableDeliveryFailure, internal/dispatch/api/envoy_resolve.go:129-135,144-156;
+// intentShouldRetry, api/relay_intent.go:336-355 at B d00d0711): the message's attempt 1 and the
+// Retry's attempt 2, which the Retry opens beside the relay's still claimed attempt 1
+// (recordPendingMessageDelivery, api/message_delivery.go:410-465), are pending when each answer
+// names them.
 func r4NativeListenerReasonPlans() map[string][]identifierWToBPlannedAttempt {
 	return map[string][]identifierWToBPlannedAttempt{
-		"message": {{Attempt: 1, Delivery: "aside", State: "failed"}},
-		"retry":   {{Attempt: 2, Delivery: "aside", State: "failed"}},
+		"message": {{Attempt: 1, Delivery: "aside", State: "pending"}},
+		"retry":   {{Attempt: 2, Delivery: "aside", State: "pending"}},
 	}
 }
 
 // r4NativeListenerReasonPredictions is the write_recipients B's answers to a listener-reason tag's
 // message messageID to session and to its Retry name for their plans (r4NativeListenerReasonPlans),
-// each attempt naming no session: the message's with its message.created event and its attempt's
-// receipt, and the Retry's with its own receipt.
+// each attempt naming no session and owing no receipt: the message's with its message.created
+// event, and the Retry's with none.
 func r4NativeListenerReasonPredictions(messageID, session string) map[string]identifierWToBPrediction {
 	target, plans := "session:"+session, r4NativeListenerReasonPlans()
 	return map[string]identifierWToBPrediction{
@@ -1916,12 +1924,18 @@ func r4NativeListenerReasonWToB(cfg r4ComparisonConfig, predicted map[string]ide
 }
 
 // r4NativeOutageRetry is the plan and write_recipients of the outage case's send_retry of message
-// msgID, its attempt-th: B resolves session, whose registry the stub leaves to the listener, and
-// the stub answers the send with the outage status, so the attempt fails for session and its
-// receipt is the one event; where the stub answered every interest read (stubbed), the audience is
-// unknown.
-func r4NativeOutageRetry(msgID, session string, attempt int64, stubbed bool) ([]identifierWToBPlannedAttempt, identifierWToBPrediction) {
+// msgID, its attempt-th: B resolves session, whose registry the stub leaves to the listener, and the
+// stub answers the send with the case's status. An outage status is unreachable, which B's relay
+// tries again until the intent's bound, so the answer names the attempt pending for session and no
+// receipt; the malformed 200 is the listener's own answer, which settles the attempt failed with its
+// receipt the one event (retryableDeliveryFailure, internal/dispatch/api/envoy_resolve.go:144-156;
+// unavailableStatus, envoy/client.go:62-67 at B d00d0711). Where the stub answered every interest
+// read (stubbed), the audience is unknown.
+func r4NativeOutageRetry(msgID, session string, attempt int64, outage, stubbed bool) ([]identifierWToBPlannedAttempt, identifierWToBPrediction) {
 	plan := identifierWToBPlannedAttempt{Attempt: attempt, Delivery: "aside", State: "failed"}
+	if outage {
+		plan.State = "pending"
+	}
 	retry := r4NativeMessageWritePrediction(msgID, false, "session:"+session, session, plan)
 	if stubbed {
 		retry = retry.Unknown()

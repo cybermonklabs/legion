@@ -103,11 +103,13 @@ func r4NativeSupersededAttempt(attempt int64, delivery string) identifierWToBPla
 	return identifierWToBPlannedAttempt{Attempt: attempt, Delivery: delivery, State: "failed"}
 }
 
-// r4NativeAnsweredAttempt is a send in mode delivery that the case holds at the listener until
-// the session has replied: the reply settles the message, and the send's answer records it sent,
-// not kept.
+// r4NativeAnsweredAttempt is a send in mode delivery that the case holds at the listener until the
+// session has replied, as the create's answer names it: B's relay sends after the commit, and the
+// create waits one second for its outcome before it answers the attempt as it stands
+// (awaitRelayOutcome, internal/dispatch/api/delivery_intent_wait.go:14,70-107 at B d00d0711), so the
+// held send leaves it pending; the reply later settles it sent.
 func r4NativeAnsweredAttempt(attempt int64, delivery string) identifierWToBPlannedAttempt {
-	return identifierWToBPlannedAttempt{Attempt: attempt, Delivery: delivery, State: "sent"}
+	return identifierWToBPlannedAttempt{Attempt: attempt, Delivery: delivery, State: "pending"}
 }
 
 // r4NativeAttemptOf is plan as B's answer names it: an attempt of the comment or message itemID to
@@ -5572,8 +5574,12 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 					attempts := r4NativeCaptureAttemptSet(t, eph.Stack, "", mOut.ID, start, sendsBefore)
 					attempts.obs.Answers = map[string]identifierObservedAnswer{"message": mObs}
 					// The stub names cleanSid the role's live holder, and the try the case observes is the
-					// one the cut hit, whose send the listener refused: attempt 1 failed for cleanSid.
-					attempts.planMessage("message", mOut.ID, "role:"+roleName, cleanSid, identifierWToBPlannedAttempt{Attempt: 1, Delivery: "aside", State: "failed"})
+					// one the cut hit, whose send the listener answered 503: an outage, which B's relay tries
+					// again until the intent's bound (retryableDeliveryFailure,
+					// internal/dispatch/api/envoy_resolve.go:144-156; intentShouldRetry,
+					// api/relay_intent.go:336-355 at B d00d0711), so the answer names attempt 1 pending for
+					// cleanSid.
+					attempts.planMessage("message", mOut.ID, "role:"+roleName, cleanSid, identifierWToBPlannedAttempt{Attempt: 1, Delivery: "aside", State: "pending"})
 					r4ObserveWindow(&attempts.obs, "message", window.end(t))
 					return d06DispObs{
 						msgErr:        *mPtr,

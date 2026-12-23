@@ -181,7 +181,6 @@ var identifierWToBList = []identifierWToBEntry{
 	{"WB-34", wtobWB34Answer, wtobWB34Observation},
 	{"WB-35", wtobWB35Answer, wtobWB35Observation},
 	{"WB-36", wtobWB36Answer, wtobWB36Observation},
-	{"WB-37", wtobWB37Answer, wtobWB37Observation},
 	{"WB-38", wtobWB38Answer, wtobWB38Observation},
 	{"WB-39", wtobWB39Answer, wtobWB39Observation},
 	{"WB-40", wtobWB40Answer, wtobWB40Observation},
@@ -221,9 +220,18 @@ var identifierWToBList = []identifierWToBEntry{
 	{"WB-76", wtobWB76Answer, wtobWB76Observation},
 	{"WB-77", wtobWB77Answer, wtobWB77Observation},
 	{"WB-79", wtobWB79Answer, wtobWB79Observation},
+	{"WB-80", wtobWB80Answer, wtobWB80Observation},
 	{"WB-81", wtobWB81Answer, wtobWB81Observation},
+	{"WB-82", wtobWB82Answer, wtobWB82Observation},
+	{"WB-83", wtobWB83Answer, wtobWB83Observation},
+	{"WB-84", wtobWB84Answer, wtobWB84Observation},
 	{"WB-85", wtobWB85Answer, wtobWB85Observation},
 	{"WB-86", wtobWB86Answer, wtobWB86Observation},
+	{"WB-87", wtobWB87Answer, wtobWB87Observation},
+	{"WB-88", wtobWB88Answer, wtobWB88Observation},
+	{"WB-89", wtobWB89Answer, wtobWB89Observation},
+	{"WB-90", wtobWB90Answer, wtobWB90Observation},
+	{"WB-91", wtobWB91Answer, wtobWB91Observation},
 }
 
 // identifierWToBAfterTables are the tables whose rows after a request the list's builders bind

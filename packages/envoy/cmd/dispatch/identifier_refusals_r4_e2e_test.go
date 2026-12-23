@@ -1446,7 +1446,7 @@ func TestIdentifierR4WB1PredictionsHoldBToTheCaseInputs(t *testing.T) {
 			wtobTestEvent(10, "message.answered", map[string]any{"id": "m-2"}, subjects("message.answered")...),
 		}
 		const value = `{"known":true,"items":[{"kind":"session","id":"` + sid + `","state":"attempted","attempts":[{"item_id":"m-1","target":"session:` + sid +
-			`","session_id":"` + sid + `","state":"sent","kept":false,"attempt":1,"delivery":"aside"}]}],"event_ids":[8,9]}`
+			`","session_id":"` + sid + `","state":"pending","kept":false,"attempt":1,"delivery":"aside"}]}],"event_ids":[8]}`
 		// side is side n's create answer, its window reading the interests of each of reads.
 		side := func(n int, reads ...string) r4NativeAttemptSet {
 			body := `{"id":"m-1"}` + "\n"
@@ -1462,16 +1462,22 @@ func TestIdentifierR4WB1PredictionsHoldBToTheCaseInputs(t *testing.T) {
 			answer.RequestEffects.Probes["listener_requests"] = int64(len(calls))
 			return r4NativeAttemptSet{obs: r4WB1RuleSide(n, map[string]identifierObservedAnswer{"create": answer})}
 		}
-		judge := func(nested bool, reads ...string) identifierComparisonResult {
+		judgeUnder := func(state string, nested bool, reads ...string) identifierComparisonResult {
 			w, b := side(0), side(1, reads...)
 			b.planAnswered("m-1", sid, "aside")
+			if state != "" {
+				plan := identifierWToBPlannedAttempt{Attempt: 1, Delivery: "aside", State: state}
+				b.plans["create"], b.predicted["create"] = []identifierWToBPlannedAttempt{plan}, r4NativeMessageWritePrediction("m-1", true, "session:"+sid, sid, plan)
+			}
 			if !nested {
 				b.nested = nil
 			}
 			return r4WB1RuleJudge(t, r4WToBForCase("r4/delivery-title/receipt/ordinary/answered", r4NativeAttemptWToB(t, w, b)), "create", w.obs, b.obs)
 		}
-		reads := append(subjects("message.answered"), append(subjects("message.created"), subjects("message.delivery")...)...)
+		judge := func(nested bool, reads ...string) identifierComparisonResult { return judgeUnder("", nested, reads...) }
+		reads := append(subjects("message.answered"), subjects("message.created")...)
 		r4WB1RuleExpect(t, "the create's own reads and the nested reply's two", true, judge(true, reads...))
+		wtobV3ExpectNamed(t, "B's pending attempt under the plan of a sent one", "event_ids len=1 want=2", judgeUnder("sent", true, reads...))
 		unpaired := func(what string, res identifierComparisonResult) {
 			t.Helper()
 			if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool {
@@ -1515,7 +1521,7 @@ func TestIdentifierR4WB1PredictionsHoldBToTheCaseInputs(t *testing.T) {
 			return r4WB1RuleSide(n, map[string]identifierObservedAnswer{name: answer})
 		}
 		judge := func(nested bool, reads ...string) identifierComparisonResult {
-			planned, predicted := r4NativeMessagePlanFor("m-1", target, holder, r4NativeListenerReasonRoleAttempt(true))
+			planned, predicted := r4NativeMessagePlanFor("m-1", target, holder, r4NativeListenerReasonRoleAttempt())
 			predictions := map[string]identifierWToBPrediction{name: predicted, retry: r4NativeListenerReasonAgedRetry("m-1", target, holder)}
 			var nest map[string][]string
 			if nested {
@@ -1645,7 +1651,7 @@ func TestIdentifierR4WB1PredictionsHoldBToTheCaseInputs(t *testing.T) {
 		}
 		t.Run("moved-role-send", func(t *testing.T) {
 			message(t, "r4/target-read/moved-role-send/dispatch-message-attempt/ordinary", "message", r4NativeAttemptWToB,
-				identifierWToBPlannedAttempt{Attempt: 1, Delivery: "aside", State: "failed"})
+				identifierWToBPlannedAttempt{Attempt: 1, Delivery: "aside", State: "pending"})
 		})
 		t.Run("slot-d-send", func(t *testing.T) {
 			message(t, "r4/native/slot-d/send/ordinary/dispatch-role-marked-send", "create", r4NativeAttemptWToB,
@@ -1654,9 +1660,9 @@ func TestIdentifierR4WB1PredictionsHoldBToTheCaseInputs(t *testing.T) {
 		windows := func(_ *testing.T, _, b r4NativeAttemptSet) r4ComparisonConfig {
 			return r4NativeListenerReasonWindowsWToB(r4ComparisonConfig{}, b.plans, b.predicted, b.nested)
 		}
-		for name, roleNotKept := range map[string]bool{"d27-rnk-pref": true, "d27-rnk-bare": true, "d27-ms": false} {
+		for _, name := range []string{"d27-rnk-pref", "d27-rnk-bare", "d27-ms"} {
 			t.Run(name, func(t *testing.T) {
-				message(t, "r4/listener-reason/recognized-prefixes-and-opaque", "window:"+name, windows, r4NativeListenerReasonRoleAttempt(roleNotKept))
+				message(t, "r4/listener-reason/recognized-prefixes-and-opaque", "window:"+name, windows, r4NativeListenerReasonRoleAttempt())
 			})
 		}
 	})
@@ -1796,18 +1802,33 @@ func TestIdentifierR4WB1PredictionsHoldBToTheCaseInputs(t *testing.T) {
 			return fmt.Sprintf(`{"kind":"session","id":%q,"state":"attempted","attempts":[{"item_id":"m-1","target":%q,"state":%q,"kept":false,"attempt":%d,"delivery":"aside"}]}`,
 				session, "session:"+session, state, attempt)
 		}
-		judge := func(name, value string, events ...r4TableRow) identifierComparisonResult {
+		judgeUnder := func(plans map[string][]identifierWToBPlannedAttempt, name, value string, events ...r4TableRow) identifierComparisonResult {
 			b := r4WB1RuleSide(1, map[string]identifierObservedAnswer{name: r4WB1RuleAnswer(1, sends[name], http.StatusCreated, recipients(`{"id":"m-1"`, value), events...)})
-			cfg := r4NativeListenerReasonWToB(r4ComparisonConfig{}, r4NativeListenerReasonPredictions("m-1", session))
+			cfg := r4WithWToB(r4ComparisonConfig{}, func(c *identifierWToBObservationCase) {
+				c.Fixture.AttemptPlans = plans
+				c.Fixture.Predicted = map[string]identifierWToBPrediction{
+					"message": r4NativeMessageWritePrediction("m-1", true, "session:"+session, "", plans["message"]...),
+					"retry":   r4NativeMessageWritePrediction("m-1", false, "session:"+session, "", plans["retry"]...),
+				}
+			})
 			return r4WB1RuleJudge(t, r4WToBForCase("r4/listener-reason/rule", cfg), name, w, b)
 		}
-		r4WB1RuleExpect(t, "the message's failed attempt 1", true, judge("message", `{"known":true,"items":[`+item(1, "failed")+`],"event_ids":[7,8]}`, created, receipt(8, "1")))
-		r4WB1RuleExpect(t, "the Retry's failed attempt 2", true, judge("retry", `{"known":true,"items":[`+item(2, "failed")+`],"event_ids":[9]}`, receipt(9, "2")))
+		judge := func(name, value string, events ...r4TableRow) identifierComparisonResult {
+			return judgeUnder(r4NativeListenerReasonPlans(), name, value, events...)
+		}
+		r4WB1RuleExpect(t, "the message's attempt 1 the relay tries again", true, judge("message", `{"known":true,"items":[`+item(1, "pending")+`],"event_ids":[7]}`, created))
+		r4WB1RuleExpect(t, "the Retry's attempt 2 the relay tries again", true, judge("retry", `{"known":true,"items":[`+item(2, "pending")+`],"event_ids":[]}`))
+		failed := map[string][]identifierWToBPlannedAttempt{"message": {{Attempt: 1, Delivery: "aside", State: "failed"}}, "retry": {{Attempt: 2, Delivery: "aside", State: "failed"}}}
+		wtobV3ExpectNamed(t, "B's pending attempt 1 under the plan of a failed one", "B's window appended 0 events of message.delivery{attempt=1,message_id=m-1}, where the case predicts 1",
+			judgeUnder(failed, "message", `{"known":true,"items":[`+item(1, "pending")+`],"event_ids":[7]}`, created))
+		wtobV3ExpectNamed(t, "B's pending attempt 2 under the plan of a failed one", "B's window appended 0 events of message.delivery{attempt=2,message_id=m-1}, where the case predicts 1",
+			judgeUnder(failed, "retry", `{"known":true,"items":[`+item(2, "pending")+`],"event_ids":[]}`))
+		r4WB1RuleExpect(t, "the message's attempt failed with its receipt", false, judge("message", `{"known":true,"items":[`+item(1, "failed")+`],"event_ids":[7,8]}`, created, receipt(8, "1")))
 		r4WB1RuleExpect(t, "a message queued where the reason refuses it", false,
 			judge("message", `{"known":true,"items":[`+item(1, "queued")+`],"event_ids":[7,8]}`, created, receipt(8, "1")))
-		r4WB1RuleExpect(t, "the Retry's session missing", false, judge("retry", `{"known":true,"items":[],"event_ids":[9]}`, receipt(9, "2")))
+		r4WB1RuleExpect(t, "the Retry's session missing", false, judge("retry", `{"known":true,"items":[],"event_ids":[]}`))
 		r4WB1RuleExpect(t, "an extra event of a kind the prediction does not name", false,
-			judge("message", `{"known":true,"items":[`+item(1, "failed")+`],"event_ids":[7,8,9]}`, created, receipt(8, "1"), wtobTestEvent(9, "comment.created", map[string]any{"id": "c-9"})))
+			judge("message", `{"known":true,"items":[`+item(1, "pending")+`],"event_ids":[7,9]}`, created, wtobTestEvent(9, "comment.created", map[string]any{"id": "c-9"})))
 	})
 
 	t.Run("outage-retry", func(t *testing.T) {
@@ -1820,19 +1841,23 @@ func TestIdentifierR4WB1PredictionsHoldBToTheCaseInputs(t *testing.T) {
 			return fmt.Sprintf(`{"kind":"session","id":%q,"state":"attempted","attempts":[{"item_id":"m-1","target":%q,"session_id":%q,"state":%q,"kept":false,"attempt":2,"delivery":"aside"}]}`,
 				session, "session:"+session, session, state)
 		}
-		judge := func(stubbed bool, value string, events ...r4TableRow) identifierComparisonResult {
-			plans, retry := r4NativeOutageRetry("m-1", session, 2, stubbed)
+		judge := func(outage, stubbed bool, value string, events ...r4TableRow) identifierComparisonResult {
+			plans, retry := r4NativeOutageRetry("m-1", session, 2, outage, stubbed)
 			cfg := r4NativeOutageWToB(r4ComparisonConfig{}, map[string][]identifierWToBPlannedAttempt{"send_retry": plans},
 				map[string]identifierWToBPrediction{"send_retry": retry}, stubbed)
 			b := r4WB1RuleSide(1, map[string]identifierObservedAnswer{"send_retry": r4WB1RuleAnswer(1, sent, http.StatusCreated, recipients(`{"id":"m-1"`, value), events...)})
 			return r4WB1RuleJudge(t, r4WToBForCase("r4/client-target/outage-503", cfg), "send_retry", w, b)
 		}
-		r4WB1RuleExpect(t, "a stubbed status's unknown audience", true, judge(true, `{"known":false,"items":[`+item("failed")+`],"event_ids":[8]}`, receipt))
-		r4WB1RuleExpect(t, "the listener's failed attempt", true, judge(false, `{"known":true,"items":[`+item("failed")+`],"event_ids":[8]}`, receipt))
-		r4WB1RuleExpect(t, "the attempt sent where the stub fails it", false, judge(false, `{"known":true,"items":[`+item("sent")+`],"event_ids":[8]}`, receipt))
-		r4WB1RuleExpect(t, "the session missing", false, judge(true, `{"known":false,"items":[],"event_ids":[8]}`, receipt))
+		r4WB1RuleExpect(t, "a stubbed status's unknown audience", true, judge(false, true, `{"known":false,"items":[`+item("failed")+`],"event_ids":[8]}`, receipt))
+		r4WB1RuleExpect(t, "the outage's attempt the relay tries again", true, judge(true, false, `{"known":true,"items":[`+item("pending")+`],"event_ids":[]}`))
+		r4WB1RuleExpect(t, "the malformed answer's failed attempt", true, judge(false, false, `{"known":true,"items":[`+item("failed")+`],"event_ids":[8]}`, receipt))
+		wtobV3ExpectNamed(t, "B's pending outage attempt under the plan of a failed one", "B's window appended 0 events of message.delivery{attempt=2,message_id=m-1}, where the case predicts 1",
+			judge(false, false, `{"known":true,"items":[`+item("pending")+`],"event_ids":[]}`))
+		r4WB1RuleExpect(t, "the outage's attempt failed with its receipt", false, judge(true, false, `{"known":true,"items":[`+item("failed")+`],"event_ids":[8]}`, receipt))
+		r4WB1RuleExpect(t, "the attempt sent where the stub fails it", false, judge(false, false, `{"known":true,"items":[`+item("sent")+`],"event_ids":[8]}`, receipt))
+		r4WB1RuleExpect(t, "the session missing", false, judge(true, false, `{"known":true,"items":[],"event_ids":[]}`))
 		r4WB1RuleExpect(t, "an extra event of a kind the prediction does not name", false,
-			judge(true, `{"known":false,"items":[`+item("failed")+`],"event_ids":[8,9]}`, receipt, wtobTestEvent(9, "message.created", map[string]any{"id": "m-1"})))
+			judge(true, false, `{"known":true,"items":[`+item("pending")+`],"event_ids":[9]}`, wtobTestEvent(9, "message.created", map[string]any{"id": "m-1"})))
 	})
 }
 

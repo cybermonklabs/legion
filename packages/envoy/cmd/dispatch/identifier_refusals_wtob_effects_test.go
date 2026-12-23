@@ -52,6 +52,9 @@ var identifierWToBListedMembers = []identifierWToBListedMember{
 	// B's migration copies each partner into the rows that stand when it runs (wtobWB62Legacy).
 	{Entry: "WB-62", Table: "project_controllers", Member: "status_session", Legacy: wtobWB62Legacy},
 	{Entry: "WB-62", Table: "project_controllers", Member: "published_status_session", Legacy: wtobWB62Legacy},
+	// A settings write's event records the fixture token's act with its whole scope set, which B's
+	// mint widens (wtobWB84Answer).
+	{Entry: "WB-84", Table: "events", Member: "actor.act.scopes"},
 }
 
 const (
