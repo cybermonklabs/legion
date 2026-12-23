@@ -252,7 +252,6 @@ func Read(ctx context.Context, r *gitx.Repo, rev, id string) (Loaded, error) {
 	return Loaded{Manifest: m, Dir: dir}, nil
 }
 
-// badMap refuses the map at file for err, a fault of the map itself.
 func badMap(file string, err error) error {
 	return &refuse.Refusal{Kind: "bad-move-map", Subject: refuse.Path(file), Reason: err.Error(), Next: "fix " + refuse.Path(file) + " and run the command again"}
 }

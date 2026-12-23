@@ -185,7 +185,6 @@ func (r gitRepo) patchesBase(m addedMap, main string) (string, error) {
 	return m.PatchesBase, nil
 }
 
-// fileAt is the file at path in rev.
 type fileAt struct{ rev, path string }
 
 // moduleMergeSums adds to sums, by the SHA-256 of its bytes, each go.sum and go.work.sum that names

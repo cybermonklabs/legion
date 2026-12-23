@@ -84,7 +84,6 @@ func readPatches(ctx context.Context, r *gitx.Repo, m Manifest) error {
 	return nil
 }
 
-// onMain refuses a map whose patches_base main does not reach.
 func onMain(ctx context.Context, r *gitx.Repo, m Loaded, main string) error {
 	if len(m.Patches) == 0 {
 		return nil
@@ -99,8 +98,6 @@ func onMain(ctx context.Context, r *gitx.Repo, m Loaded, main string) error {
 	return nil
 }
 
-// notOnMain is why a map is refused whose patches_base main does not reach: a commit of the move's
-// own branch passes the branch's map test and is gone from main once a squash merge lands it.
 func notOnMain(patchesBase string) error {
 	return fmt.Errorf("patches_base %s is not a commit of main: a squash merge leaves a commit of the move's own branch out of main", patchesBase)
 }
