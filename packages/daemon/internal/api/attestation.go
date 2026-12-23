@@ -45,10 +45,17 @@ const attestationCaller = "attestation"
 // would otherwise send a read no core accepts (INFRA-9239). That run is the completion's own where
 // it is the step's, whatever its start raised (readEntry), else role's run where the task stands
 // (roleEntry).
-func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p completionPosition, req HandoffCompleteRequest, role claim.Role) (*intake.AttestationRead, bool) {
+func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p completionPosition, req HandoffCompleteRequest, role claim.Role, entry int64) (*intake.AttestationRead, bool) {
 	head := req.Commit
 	if p.plan == nil || !p.plan.TaskAttestations || p.at.Kind != record.PlaceStep {
 		return nil, true
+	}
+	// An ended run can receive a late report, not a new attestation. Its successor's wait
+	// and input heads cannot tell what that run read.
+	if run := p.run; run.Mark == record.RunEnded && run.Role == role && run.Entry.Entry == entry {
+		if at := run.Ref.Place(); at.Kind == record.PlaceStep && at.Task == p.task {
+			return nil, true
+		}
 	}
 	// The task stands at the first step of a join, while each member reports the step its run
 	// names. Keep p.at for the standing fence and use the run's place for the proof.

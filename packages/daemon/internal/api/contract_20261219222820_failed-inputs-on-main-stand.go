@@ -10,9 +10,10 @@ package api
 // text names that task and holds the completion's record and summary; the owning architect is told
 // (`defect-reported`), and the issue's next change carries it. For a current completion whose
 // failed tasks are all on main, the step goes on as after a pass. A current failure that also names
-// tasks not on main returns those tasks as before. A first report of an ended run is attached to
-// that run with its failure kept and defects recorded, without moving any step. A task whose own
-// work is on main never returns. No request or answer shape changes, and no value table widens.
+// tasks not on main returns those tasks as before. An ended run's first late report stays on that
+// run, without attesting again or moving a step. The route does not reject an ended run on its
+// task's current wait or input heads. A task whose own work is on main never returns.
+// No request or answer shape changes, and no value table widens.
 const failedInputsOnMainStandContract = 20261219222820
 
 func init() {
