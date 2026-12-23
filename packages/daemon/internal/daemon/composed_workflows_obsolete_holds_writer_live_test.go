@@ -433,6 +433,8 @@ func obsoleteHoldsWriterStore(t *testing.T, nats string, board *scratchDispatch,
 
 // This is compiled in the integrated predecessor, separately from the historical writer.
 // It boots the unchanged daemon against the same paused database the candidate just migrated.
+// The candidate stages it for every fixture the writer left paused (proveObsoleteHoldsForm):
+// paused-failed and both textless forms, each held to its own shape below.
 func TestComposedWorkflowsObsoleteHoldsWayBackBoot(t *testing.T) {
 	// Not parallel: the candidate has stopped, and this process owns the shared paused database.
 	revision := os.Getenv("LEGION_E2E_COMPOSED_WAY_BACK_REVISION")
@@ -449,8 +451,8 @@ func TestComposedWorkflowsObsoleteHoldsWayBackBoot(t *testing.T) {
 	}
 	var f obsoleteHoldsFixture
 	data, err := os.ReadFile(os.Getenv("LEGION_E2E_COMPOSED_WAY_BACK_FIXTURE"))
-	if err != nil || json.Unmarshal(data, &f) != nil || f.Form != "paused-failed" || !f.Complete {
-		t.Fatal("obsolete-holds way back needs the complete paused fixture")
+	if err != nil || json.Unmarshal(data, &f) != nil || f.Pause <= 0 || !f.Complete {
+		t.Fatal("obsolete-holds way back needs a complete paused fixture")
 	}
 	validateObsoleteHoldsFixture(t, f)
 	cfg := workflowConfig(t, os.Getenv(liveNATSURLEnv))

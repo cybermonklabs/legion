@@ -78,7 +78,7 @@ func stageObsoleteHoldsWayBack(t *testing.T, pins obsoleteHoldsPins, proof liveP
 		"LEGION_E2E_COMPOSED_WAY_BACK_MACHINE_TOKEN_FILE=" + broker.machineTokenFile,
 		"LEGION_E2E_COMPOSED_WAY_BACK_FIXTURE=" + filepath.Join(composedEvidence(t), f.Form+"-operations.json"),
 		"LEGION_E2E_COMPOSED_TRANSFER_DAEMON=" + proof.cfg.PostgresDSN,
-	}, "obsolete-holds-way-back-test.log", func() string {
+	}, f.Form+"-way-back-test.log", func() string {
 		for line := range strings.Lines(board.output.String()) {
 			if strings.Contains(line, " route=/api/v1/whoami ") && strings.Contains(line, " status=401 ") {
 				return strings.TrimSpace(line)
