@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"strconv"
 	"testing"
 )
 
@@ -39,7 +40,8 @@ func TestStateSeparatesDaemonRunFromDispatchFacts(t *testing.T) {
 	}}}
 	encode := func(contract int) map[string]json.RawMessage {
 		t.Helper()
-		wire, err := json.Marshal(stateFor(s, contract, contract, nil).Issues[key])
+		shaped, _ := shapeAnswer(AnswerState, s, contract, contract)
+		wire, err := json.Marshal(shaped.(State).Issues[key])
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -50,7 +52,7 @@ func TestStateSeparatesDaemonRunFromDispatchFacts(t *testing.T) {
 		return issue
 	}
 	version := entryNumber(engineRunStateContract)
-	current, legacy := encode(version), encode(version-1)
+	current, legacy := encode(DaemonAPIVersion()), encode(version-1)
 	if string(current["runEpoch"]) != "3" || legacy["runEpoch"] != nil {
 		t.Errorf("current epoch %s and legacy epoch %s, want 3 and absent", current["runEpoch"], legacy["runEpoch"])
 	}
@@ -58,5 +60,30 @@ func TestStateSeparatesDaemonRunFromDispatchFacts(t *testing.T) {
 		if current[key] != nil || legacy[key] == nil {
 			t.Errorf("%s: current %s, legacy %s; want absence only for the current contract", key, current[key], legacy[key])
 		}
+	}
+}
+
+func TestCurrentStateShapingDoesNotAllocateAnIssueMap(t *testing.T) {
+	state := State{Issues: make(map[string]Issue, 24)}
+	for n := range 24 {
+		key := "LEGION-" + strconv.Itoa(n+1)
+		state.Issues[key] = Issue{Key: key, Generation: 8, RunEpoch: new(int64(3))}
+	}
+	version := DaemonAPIVersion()
+	allocations := func(input State) float64 {
+		var shaped State
+		got := testing.AllocsPerRun(20, func() {
+			var took tookOff
+			shaped = stateFor(input, version, version, &took)
+		})
+		if len(shaped.Issues) != len(input.Issues) {
+			t.Fatalf("current shaping returned %d issues, want %d", len(shaped.Issues), len(input.Issues))
+		}
+		return got
+	}
+	withoutIssues, withIssues := allocations(State{}), allocations(state)
+	if withIssues != withoutIssues {
+		t.Fatalf("current shaping allocated %.0f times for %d issues, want %.0f as for no issues",
+			withIssues, len(state.Issues), withoutIssues)
 	}
 }

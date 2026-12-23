@@ -21,6 +21,20 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_live_rig_engine_verdict",
+    size = "small",
+    srcs = ["live-rig-engine-verdict.test.ts"],
+    bun_args = ["scripts/e2e/lib/live-rig-engine-verdict.test.ts"],
+    data = [
+        "live-rig.sh",
+        "script-functions.ts",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
     name = "bun_test_github_relay",
     size = "small",
     srcs = ["github-relay.test.ts"],

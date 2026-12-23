@@ -81,6 +81,33 @@ live_rig_pin() {
   awk -F'"' -v name="$1" '$0 ~ "^\t" name " +=" {print $2; exit}' "$root/packages/daemon/internal/testenvoy/pinned.go"
 }
 
+live_rig_engine_verdict() {
+  local driver_status=$1 subtest=$2 omission=$3 line proved=no failed=no passed=no
+  while IFS= read -r line; do
+    if [[ $line =~ ^[[:space:]]+[^[:space:]]+:[0-9]+:\ UNKNOWN: ]]; then
+      return 3
+    fi
+    if [[ -n $omission && $line =~ ^[[:space:]]+[^[:space:]]+:[0-9]+:\ (.*)$ &&
+        ${BASH_REMATCH[1]} = "$omission"* ]]; then
+      proved=yes
+    fi
+    if [[ $line = "    --- FAIL: $subtest ("* ]]; then
+      failed=yes
+    fi
+    if [[ $line = "    --- PASS: $subtest ("* ]]; then
+      passed=yes
+    fi
+  done
+  if [[ -z $omission ]]; then
+    [[ $passed = yes || $failed = yes ]] && return 0
+    return 3
+  fi
+  if [[ $driver_status = 1 && $proved = yes && $failed = yes ]]; then
+    return 1
+  fi
+  return 3
+}
+
 live_rig_cleanup() {
   local status=$?
   trap '' HUP
@@ -93,9 +120,17 @@ live_rig_cleanup() {
   if [ -n "$work" ]; then
     rm -rf -- "$work" || echo "the run could not remove its work directory $work" >&2
   fi
+  if [[ -n ${live_rig_engine_omission:-} && $status = 1 &&
+      ( $check != proof || ${live_rig_engine_status:-0} != 1 ) ]]; then
+    status=3
+  fi
+  local failure="$proof_label e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"
+  if [[ $status = 3 ]]; then
+    failure="$proof_label e2e: UNKNOWN at $check after $((SECONDS - started))s (evidence: $evidence)"
+  fi
   run_verdict "$status" \
     "$proof_label e2e: ${live_rig_verdict:-PASS} in $((SECONDS - started))s (evidence: $evidence)" \
-    "$proof_label e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"
+    "$failure"
 }
 
 live_rig_prepare_driver() {
@@ -155,6 +190,7 @@ live_rig_proof() {
   local -A pins=()
   proof_label=$1
   live_rig_verdict=PASS
+  live_rig_engine_status=0
   evidence=${4:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug-evidence.XXXXXXXX")}
   mkdir -p "$evidence"
   if [ -n "$live_rig_dispatch_case" ]; then
@@ -365,8 +401,19 @@ EOF
       live_rig_proof_failed="the driver did not pass $test_name/$live_rig_dispatch_case; see $evidence/proof.log"
     fi
   fi
+  if [[ ${live_rig_engine_case:-no} = yes ]]; then
+    live_rig_engine_verdict "$live_rig_status" "$test_name/$live_rig_dispatch_case" \
+      "${live_rig_engine_omission:-}" <"$evidence/proof.log" || live_rig_engine_status=$?
+    if [[ $live_rig_engine_status = 3 ]]; then
+      live_rig_proof_failed="no verdict for $test_name/$live_rig_dispatch_case; see $evidence/proof.log"
+    fi
+  fi
   if [ -n "$live_rig_proof_failed" ]; then
-    echo "FAIL $check: $live_rig_proof_failed" >&2
+    if [[ $live_rig_engine_status = 3 ]]; then
+      echo "UNKNOWN: $live_rig_proof_failed" >&2
+    else
+      echo "FAIL $check: $live_rig_proof_failed" >&2
+    fi
   else
     pass
   fi
@@ -392,7 +439,7 @@ EOF
   pass
   if [ -n "$live_rig_proof_failed" ]; then
     check=proof
-    exit 1
+    exit "$((live_rig_engine_status == 3 ? 3 : 1))"
   fi
   run_end
 }
