@@ -41,6 +41,11 @@ func startFromScript(t *testing.T, script, configPath string, serverArgs []strin
 
 	fs := flag.NewFlagSet("nats-server", flag.ContinueOnError)
 	opts, err := natsserver.ConfigureOptions(fs, append([]string{"--config", configPath}, serverArgs...), nil, nil, nil)
+	// ConfigureOptions leaves its parse in natsserver.FlagSnapshot, which every later Reload in this
+	// process merges over the configuration it reloads, whatever server it belongs to, so a server
+	// started with no monitoring would take serverArgs' --http_port and refuse its reload. This
+	// server never reloads.
+	natsserver.FlagSnapshot = nil
 	require.NoError(t, err)
 	opts.NoSigs, opts.Port = true, natsserver.RANDOM_PORT
 	s, err := natsserver.NewServer(opts)
