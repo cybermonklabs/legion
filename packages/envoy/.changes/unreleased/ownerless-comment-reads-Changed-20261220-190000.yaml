@@ -2,14 +2,15 @@ kind: Changed
 body: |-
   Dispatch answers no request of a comment that has no issue and no document. Every route whose
   `{id}` names a comment, each method on `/api/v1` and `/api/v2`, refuses such a comment with 403
-  `THREAD_FORBIDDEN` after the request's own credential, scope, session and project checks, and
-  before the delegated-write check or the run check runs or its body, its idempotency key or its
-  handler is read. The reference reads skip the comment's node, its blocks and their texts: `GET
-  /api/v1/references` and `GET /api/v2/references` answer a reference to it or to one of its blocks
-  404 and list no edge at it, `reference-targets` answers it gone, and an id a comment route is given
-  short names no such comment. No write of this build makes such a comment, so no answer changes
-  today: a later build that writes a post to one session as such a comment can serve beside this one
-  without this one giving the post's text to any reader.
+  `THREAD_FORBIDDEN` for every caller, also once a project is private, after the request's own
+  credential, scope and session checks (and the project check, for a write under a credential that
+  names a project), and before the sight check, the delegated-write check or the run check runs or
+  its body, its idempotency key or its handler is read. The reference reads skip the comment's
+  node, its blocks and their texts: `GET /api/v1/references` and `GET /api/v2/references` answer a
+  reference to it or to one of its blocks 404 and list no edge at it, `reference-targets` answers it
+  gone, and an id a comment route is given short names no such comment. No write of this build makes
+  such a comment, so no answer changes today: a later build that writes a post to one session as
+  such a comment can serve beside this one without this one giving the post's text to any reader.
 
   Dispatch's no-route 404 closes its connection, so a client that sends again during a rollout does
   so on a new connection, which can reach a process of the other build.

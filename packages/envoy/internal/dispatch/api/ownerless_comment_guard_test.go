@@ -15,8 +15,10 @@ import (
 	"unicode/utf16"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -641,6 +643,51 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 				}
 			}
 			requireNoOwnerlessText(t, route.Method+" "+route.Pattern+" of "+id, tour.send(t, route, tourRequest{Path: path, Body: body, As: as}, ""))
+		}
+	}
+
+	// Once a project is private, the sight gate holds every caller but the server to the rows it
+	// sees, and a comment with no issue and no document is none of them: such a comment still
+	// answers 403 THREAD_FORBIDDEN, never the 404 of a comment nobody holds, which a client would
+	// read as a deleted post while release 1 answers it 200.
+	private := tour.project(t)
+	owner := model.Actor{Kind: "user", ID: "alice"}
+	accessWrite(t, tour.database, "make "+private+" private", func(tx pgx.Tx) error {
+		if _, _, err := access.SetOwner(t.Context(), tx, tour.served.deps.Events, private, owner.ID, owner); err != nil {
+			return err
+		}
+		_, _, err := access.SetVisibility(t.Context(), tx, tour.served.deps.Events, private, model.ProjectPrivate, owner)
+		return err
+	})
+	for _, step := range walk {
+		person := tourPerson("alice")
+		if step.route.Auth == authBearer {
+			person = tourBearer(tour.personToken)
+		}
+		// The sight gate leaves a project-scoped credential's write to the project check, which
+		// answers it first, as without a private project.
+		scopedCode := "THREAD_FORBIDDEN"
+		key := func() string { return "" }
+		if step.route.Method != http.MethodGet {
+			scopedCode = "PROJECT_SCOPE"
+			key = func() string { return "ownerless-guard-private-" + uuid.NewString() }
+		}
+		for _, id := range []string{post, reply} {
+			for _, send := range []struct {
+				under string
+				as    tourCaller
+				code  string
+			}{
+				{"its own credential", step.request.As, "THREAD_FORBIDDEN"},
+				{"a person's credential", person, "THREAD_FORBIDDEN"},
+				{"the mentioned session's token, which names no project", agent, "THREAD_FORBIDDEN"},
+				{"a session's token that names a project", scoped, scopedCode},
+			} {
+				request := step.request.withID(id)
+				request.As = send.as
+				requireOwnerlessRefused(t, step.name+" of "+id+" under "+send.under+", beside a private project",
+					tour.send(t, step.route, request, key()), http.StatusForbidden, send.code)
+			}
 		}
 	}
 }

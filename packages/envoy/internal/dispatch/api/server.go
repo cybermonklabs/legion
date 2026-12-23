@@ -1647,10 +1647,12 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// (gateControllerRule).
 		handler = s.gateControllerRule(route, handler)
 	}
-	// Inside the prefix layer and a write's checks below, outside the controller rule, the
-	// delegated-write gate, the run check, the body's decoder, the authority gates, the keyed layer
-	// and the handler: a comment with no issue and no document is refused before any of the route
-	// reads it, its body or its Idempotency-Key (refuseOwnerlessComment).
+	// Inside the project check, outside the controller rule, the delegated-write gate, the run
+	// check, the body's decoder, the authority gates, the keyed layer and the handler: a
+	// project-scoped credential's write of a comment with no issue and no document, which the
+	// project check answers first, is refused before any of the route reads the comment, its body
+	// or its Idempotency-Key (refuseOwnerlessComment). Every other request of such a comment is
+	// refused just outside the sight gate below.
 	handler = s.refuseOwnerlessComment(route, handler)
 	if route.Method != http.MethodGet {
 		// Outside the keyed layer and the upload's spool, so a write to another project's
@@ -1666,6 +1668,9 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// check outside holds is that check's alone (withinSeenTarget): the gate carries its viewer,
 		// and both writes get the route's own answer of a missing row.
 		handler = s.holdToSight(route, handler)
+		// Just outside the sight gate, for each write that gate holds to its class, so such a
+		// comment answers 403 THREAD_FORBIDDEN, not the gate's 404 (refuseOwnerlessCommentBeforeSight).
+		handler = s.refuseOwnerlessCommentBeforeSight(route, handler)
 		handler = s.withinSessionScope(route, handler)
 		// Outermost of the three, so a machine's credential that names a service and no person,
 		// and that no job entry and no personless account entry minted, is told it may make no
@@ -1683,6 +1688,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// The sight gate of a read, just inside the prefix layer, so the row it reads is the
 		// whole id the handler reads (sight.go).
 		handler = s.holdToSight(route, handler)
+		handler = s.refuseOwnerlessCommentBeforeSight(route, handler)
 	}
 	// Just inside the prefix layer and outside every other, so a request for an ask, or for a
 	// comment's create an issue, of a project its caller does not read is marked before any layer
