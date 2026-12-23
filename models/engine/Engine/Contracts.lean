@@ -508,12 +508,47 @@ def DeliveryOutcome {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
   ∃ m ≥ n, (∃ attempt, DutyOpen (r.state m) key duty ∧ ReadDuty r b m duty key attempt) ∨
     IssueReplaced r m key ∨ ¬ DutyOpen (r.state m) key duty
 
+def CurrentWait (s : RuleRunner.State) (key : EscalationKey) (askId : Nat) : Prop :=
+  ∃ ask, (world s).dispatch.personAsks askId = some ask ∧ ask.key = key ∧
+    (world s).agents.personAskIntents askId = some ask ∧
+    (world s).daemon.personWaits key.issue = some askId ∧
+    (world s).agents.personWaitIntents key.issue = some askId ∧ (timed s).current key
+
+def DutyClock (s : RuleRunner.State) : DutyId → Option (Nat × Nat)
+  | .work id => ((world s).dispatch.obligations id).map fun d => (d.since, d.deadline)
+  | .parent id => ((fleet s).engine.owed id).map fun d => (d.owedSince, d.deadline)
+  | .refusal id => ((timed s).refusalDuties id).map fun d => (0, d.nextBy)
+
+def DeliveryOpportunity {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKey)
+    (duty : DutyId) (attempt : SessionId) : Prop :=
+  DutyExecutable (r.state n) key duty ∧ (world (r.state n)).currentArchitect key attempt ∧
+    NativeDuties.Intake (r.state n).native.duties (timed (r.state n)) duty.native attempt ∧
+    RuleRunner.NativeUrgency.permits (r.policy n) (r.state n) (.dutyInput duty.native attempt)
+
+/-- A permitted wait delegates the next outside act, not the duty or its clock.
+Each matching answer owes its own wake, even if another wait follows. -/
+def WaitDeliveryDebt {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
+    (key : EscalationKey) (duty : DutyId) : Prop :=
+  (∀ m ≥ n, DutyOpen (r.state m) key duty →
+      DutyClock (r.state m) duty = DutyClock (r.state n) duty) ∧
+  (∀ m ≥ n, ∀ ask, DutyOpen (r.state m) key duty → CurrentWait (r.state m) key ask →
+      (world (r.state m)).dispatch.personAnswers ask = some () →
+      ∃ w ≥ m, IssueReplaced r w key ∨
+        (Seen r w (.base (.engine (.engine (.wakePersonWait key.issue)))) ∧
+          (world (r.state w)).daemon.personWaits key.issue = some ask ∧
+          (world (r.state (w + 1))).daemon.personWaits key.issue = none ∧
+          (fleet (r.state (w + 1))).hasAdmittedSlot key)) ∧
+  ∀ m ≥ n, ∀ attempt,
+    (∀ k ≥ m, ∃ j ≥ k, DeliveryOpportunity r j key duty attempt) → DeliveryOutcome r b m key duty
+
 def LiveDelivery {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   ∀ n key duty attempt, FirstExecutable r n key duty → (world (r.state n)).currentArchitect key attempt →
     DeliveryOutcome r b n key duty
     ∨ ∃ m ≥ n, ¬ (world (r.state m)).currentArchitect key attempt ∧
       (DutyOpen (r.state m) key duty → ArchitectOwed (r.state m) key ∨
-        ∃ fresh, fresh ≠ attempt ∧ (world (r.state m)).currentArchitect key fresh)
+        (∃ fresh, fresh ≠ attempt ∧ (world (r.state m)).currentArchitect key fresh) ∨
+        ∃ ask, CurrentWait (r.state m) key ask ∧ (world (r.state m)).dispatch.personAnswers ask = none ∧
+          (fleet (r.state m)).hasAdmittedSlot key ∧ WaitDeliveryDebt r b m key duty)
 
 def RuntimeAvailable {rules : Rules} (r : Runner rules) (b : Boundary) (send : Nat)
     (id : SessionId) (ticket : StartClock) : Prop :=
@@ -578,12 +613,6 @@ def r9A {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
 
 def Enabled {rules : Rules} (s : RuleRunner.State) (p : Part) (e : TimedFleet.Event) : Prop :=
   ∃ output, RuleRunner.Step rules s p (.fleet e) output ∨ RuleRunner.Step rules s p (.gap (.fleet e)) output
-
-def CurrentWait (s : RuleRunner.State) (key : EscalationKey) (askId : Nat) : Prop :=
-  ∃ ask, (world s).dispatch.personAsks askId = some ask ∧ ask.key = key ∧
-    (world s).agents.personAskIntents askId = some ask ∧
-    (world s).daemon.personWaits key.issue = some askId ∧
-    (world s).agents.personWaitIntents key.issue = some askId ∧ (timed s).current key
 
 def LiveRelease {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKey) : Prop :=
   (ArchitectOwed (r.state n) key ∨ (∃ id, WorkerOwed (r.state n) key id) ∨
