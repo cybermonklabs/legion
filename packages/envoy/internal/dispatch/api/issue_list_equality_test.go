@@ -348,10 +348,10 @@ func listingWithPerRowResolution(t *testing.T, sent speedStatement) speedStateme
 // open issues, and the three a priority's page sends, the page of 50 by its own statement
 // (priorityPageQuery) against main's paged text of the same request.
 //
-// The same connection also counts each request with per-row shared-resolution joins
+// Each shape also counts the query with per-row shared-resolution joins
 // (listingWithPerRowResolution). No shape may read more shared buffers than that text either;
-// the priority's whole and open lists must read strictly fewer on both plans. Both comparisons
-// use the same database with its component attachments, not separate seeds.
+// the priority's whole and open lists must read strictly fewer on both plans. The shapes use
+// the same complete corpus and can measure independently on separate connections.
 func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 	t.Parallel()
 	corpus := seedListCorpus(t)
@@ -360,11 +360,6 @@ func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: corpus.database, tracer: trace, identity: headerIdentity(corpus.database)})
 	custom := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_custom_plan", 4)}}
 	genericPlan := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_generic_plan", 4)}}
-	connection, err := corpus.database.Pool.Acquire(context.Background())
-	if err != nil {
-		t.Fatalf("take a connection of the corpus: %v", err)
-	}
-	defer connection.Release()
 	largest := corpus.priorities[0]
 	for _, shape := range []struct {
 		name, target string
@@ -381,31 +376,39 @@ func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 		_, listing := compareWithMergeBase(t, handler, trace, custom, genericPlan, shape.target)
 		main := mainListing(t, listing)
 		perRow := listingWithPerRowResolution(t, listing)
-		for _, generic := range []bool{false, true} {
-			plan := "the plan made for its arguments"
-			if generic {
-				plan = "the generic plan"
+		t.Run(shape.name, func(t *testing.T) {
+			t.Parallel()
+			connection, err := corpus.database.Pool.Acquire(t.Context())
+			if err != nil {
+				t.Fatalf("take a connection of the corpus: %v", err)
 			}
-			today := countSpeedStatement(t, connection.Conn(), shape.name+" under "+plan, listing.sql, listing.arguments, generic)
-			then := countSpeedStatement(t, connection.Conn(), shape.name+" in main's text under "+plan, main.sql, main.arguments, generic)
-			t.Logf("%s (%s) under %s answers main's bytes and reads %.0f shared buffers against %.0f in main's text, %.2fx, at most 1.00x",
-				shape.name, shape.target, plan, today.buffers, then.buffers, today.buffers/then.buffers)
-			if today.buffers > then.buffers {
-				t.Errorf("%s (%s) under %s reads %.0f shared buffers against %.0f in main's text (%.2fx), want no more",
-					shape.name, shape.target, plan, today.buffers, then.buffers, today.buffers/then.buffers)
-			}
-			previous := countSpeedStatement(t, connection.Conn(), shape.name+" with per-row shared-resolution joins under "+plan, perRow.sql, perRow.arguments, generic)
-			t.Logf("%s (%s) under %s reads %.0f shared buffers against %.0f with per-row shared-resolution joins, %.2fx",
-				shape.name, shape.target, plan, today.buffers, previous.buffers, today.buffers/previous.buffers)
-			if today.buffers > previous.buffers || (shape.cheaper && today.buffers == previous.buffers) {
-				want := "no more"
-				if shape.cheaper {
-					want = "strictly fewer"
+			defer connection.Release()
+			for _, generic := range []bool{false, true} {
+				plan := "the plan made for its arguments"
+				if generic {
+					plan = "the generic plan"
 				}
-				t.Errorf("%s (%s) under %s reads %.0f shared buffers against %.0f with per-row shared-resolution joins, want %s",
-					shape.name, shape.target, plan, today.buffers, previous.buffers, want)
+				today := countSpeedStatement(t, connection.Conn(), shape.name+" under "+plan, listing.sql, listing.arguments, generic)
+				then := countSpeedStatement(t, connection.Conn(), shape.name+" in main's text under "+plan, main.sql, main.arguments, generic)
+				t.Logf("%s (%s) under %s answers main's bytes and reads %.0f shared buffers against %.0f in main's text, %.2fx, at most 1.00x",
+					shape.name, shape.target, plan, today.buffers, then.buffers, today.buffers/then.buffers)
+				if today.buffers > then.buffers {
+					t.Errorf("%s (%s) under %s reads %.0f shared buffers against %.0f in main's text (%.2fx), want no more",
+						shape.name, shape.target, plan, today.buffers, then.buffers, today.buffers/then.buffers)
+				}
+				previous := countSpeedStatement(t, connection.Conn(), shape.name+" with per-row shared-resolution joins under "+plan, perRow.sql, perRow.arguments, generic)
+				t.Logf("%s (%s) under %s reads %.0f shared buffers against %.0f with per-row shared-resolution joins, %.2fx",
+					shape.name, shape.target, plan, today.buffers, previous.buffers, today.buffers/previous.buffers)
+				if today.buffers > previous.buffers || (shape.cheaper && today.buffers == previous.buffers) {
+					want := "no more"
+					if shape.cheaper {
+						want = "strictly fewer"
+					}
+					t.Errorf("%s (%s) under %s reads %.0f shared buffers against %.0f with per-row shared-resolution joins, want %s",
+						shape.name, shape.target, plan, today.buffers, previous.buffers, want)
+				}
 			}
-		}
+		})
 	}
 }
 

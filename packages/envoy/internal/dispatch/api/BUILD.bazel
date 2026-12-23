@@ -233,18 +233,16 @@ _API_ENV = {
     "GIT_CONFIG_NOSYSTEM": "1",
 }
 
-# The package's race binary, compiled and linked once: its eight shards (api_test and
-# api_test_shard_2 to api_test_shard_8) and the race parts below that are shared run it.
+# The 48 shards and shared race parts below run one compiled race binary.
 go_test(
     name = "api_test",
+    size = "medium",  # keep
     # Every _test.go file of the directory: a test file added, renamed or removed later is in
     # api_test with no edit here. Gazelle keeps the glob (keep) and still writes deps.
     srcs = glob(["*_test.go"]),  # keep
-    # Every test of the package but the tests that need no database, the dispatch command's test,
-    # the access-plan check and the corpus measurements, each a part of its own below, dealt over
-    # the shards by rules_go's test main (shards): a test added later lands in a shard with no
-    # edit, and api_test_shards_test holds each test to exactly one shard. APPEND_COST says why it
-    # is here; BOARD_TELEMETRY's tests start the event store's containers.
+    # Tests with dedicated parts, including the board telemetry tests that start
+    # containers, are excluded before rules_go distributes the rest. The partition
+    # test checks that each remaining test runs in exactly one shard.
     args = [
         "-test.skip",
         anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + CORPUS_MEASUREMENTS + APPEND_COST + BOARD_TELEMETRY),
@@ -275,9 +273,6 @@ go_test(
         "//packages/contracts:fixtures/dispatch-openapi-v2-cli-members.json",  # keep
         "//packages/contracts:fixtures/live/event.json",  # keep
         "//packages/contracts:fixtures/priority-ids.json",  # keep
-        # check_states_publish_test.go imports src/index.ts under Bun; srcs also holds the
-        # contracts manifest and tsconfig. bun_install_inputs holds the install's inputs (lock,
-        # manifests, Bun version, patches); the bun_checkout tool publishes node_modules.
         "//packages/contracts:srcs",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/dispatch:web/src/features/refs/ReferencedBy.tsx",  # keep
@@ -296,7 +291,7 @@ go_test(
         "//packages/envoy/internal/explaintest:testdata/bitmap_recheck.json",  # keep
         "//packages/envoy/internal/explaintest:testdata/verbose_buffers.json",  # keep
     ],
-    deadline = 900,  # keep
+    deadline = 300,  # keep
     embed = [":api"],
     embedsrcs = [
         "testdata/listing-main-8d354c25-paged.sql",
@@ -314,21 +309,15 @@ go_test(
     # Its tests open their databases on a Postgres of their own (bazel/postgres:server) and read the
     # repository's files from their runfiles, so its result is reused until an input changes.
     services = ["postgres"],  # keep
-    # Eight shards, each a target CI places in a leg of its own: in #10241's CI run 50191670816
-    # they took 195 to 459 s, each under 600 s, so none is slow. Each reserves 9,600 MB, the whole
-    # of CI's local memory (.bazelrc, build:ci --local_resources=memory=9600), so a leg runs
-    # nothing else with a memory reservation beside a shard: one shard's race binary reached
-    # 7,756 MB and its Postgres 476 MB (ci-leg's machine lines), and which shard holds the test
-    # that needs it moves as tests are added, since a test's shard is its place in the binary's
-    # list.
-    shards = 8,  # keep
+    # The shards each reserve the local memory budget because a test that needs
+    # a large database can move to a different shard when tests are added.
+    shards = 48,  # keep
     tags = ["resources:memory:9600"],  # keep
-    # bun and the install bun_checkout publishes, which check_states_publish_test.go runs over
-    # packages/contracts' schema in the tree of the declared files (source_tree); and the
-    # PostgreSQL client tools, whose pg_dump and pg_restore a past-time search test runs.
+    # The state-event schema checks publish the Bun install only on the shards that run them.
+    # The PostgreSQL client tools run the dump and restore for a past-time search test.
     tools = [
         "bun",
-        "bun_checkout",
+        "bun_checkout_lazy",
         "postgresql",
         "source_tree",
     ],  # keep
