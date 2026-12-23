@@ -639,16 +639,7 @@ export async function seedDecisionState(
       .poll(async () => (await getInbox()).some((listed) => listed.id === askId))
       .toBe(true);
   }
-  const decoy = await createIssue({ project: "DECIDE", title: "A small decoy" });
-  const decoyRoot = await createComment(decoy.key, { body: "A decoy thread." });
-  await createComment(decoy.key, { body: "A decoy reply.", reply_to: decoyRoot.id }, asSession());
-  await expect
-    .poll(async () =>
-      ((await listMyReplies({ state: "inbox", kind: ["reply"] })).rows ?? []).some(
-        (listed) => listed.thread_id === decoyRoot.id
-      )
-    )
-    .toBe(true);
+  await writeDecoy();
   return {
     document: artifactId,
     seed: { aliases },
@@ -665,6 +656,103 @@ export async function seedDecisionState(
       blocks: [],
       block: STATE_BLOCK,
     },
+  };
+}
+
+/** A thread of alice's on another issue than the decisions', so a press can first take the
+ *  selection off a decision's row, or the page open at it; answers its row. */
+async function writeDecoy(): Promise<{ row: string; root: string }> {
+  const decoy = await createIssue({ project: "DECIDE", title: "A small decoy" });
+  const decoyRoot = await createComment(decoy.key, { body: "A decoy thread." });
+  await createComment(decoy.key, { body: "A decoy reply.", reply_to: decoyRoot.id }, asSession());
+  await expect
+    .poll(async () =>
+      ((await listMyReplies({ state: "inbox", kind: ["reply"] })).rows ?? []).some(
+        (listed) => listed.thread_id === decoyRoot.id
+      )
+    )
+    .toBe(true);
+  return { row: replyRowId(decoyRoot.id), root: decoyRoot.id };
+}
+
+const PAIR_BLOCKS = ["pair-decision-first", "pair-decision-second"] as const;
+
+/** An issue whose spec holds two open decisions, each a row of alice's, the threads those rows
+ *  open in the spec's order, and the spec's artifact id, which both blocks' readiness reads name.
+ *  Alice also has a decoy thread on another issue (`writeDecoy`), which the page can open at, so
+ *  neither decision is drawn before its press. */
+export async function seedDecisionPair(): Promise<{
+  seed: ParityAliases;
+  threads: readonly [ParityThread, ParityThread];
+  document: string;
+  decoy: { row: string; root: string };
+}> {
+  await createProject({ key: "DECIDE", name: "Decisions" });
+  const issue = await createIssue({
+    project: "DECIDE",
+    spec: [
+      "# Rollout",
+      "",
+      "## Rollout order",
+      "",
+      "The ledger and the mirrors move in turn.",
+      "",
+      ...decisionBlock(PAIR_BLOCKS[0], STATE_QUESTION, STATE_OPTIONS),
+      "## Reads after the move",
+      "",
+      "Reads go to one store once both have moved.",
+      "",
+      ...decisionBlock(PAIR_BLOCKS[1], "Which store answers reads after the move?", [
+        "The ledger",
+        "The mirrors",
+      ]),
+    ].join("\n"),
+    title: "Rollout order",
+  });
+  const listed = new Map<string, { ask: string; artifact: string }>();
+  await expect
+    .poll(async () => {
+      for (const row of await getInbox()) {
+        const artifact = row.block_artifact?.id;
+        if (row.block_id !== null && artifact !== undefined)
+          listed.set(row.block_id, { ask: row.id, artifact });
+      }
+      return PAIR_BLOCKS.every((block) => listed.has(block));
+    })
+    .toBe(true);
+  const thread = (block: string): ParityThread => {
+    const ask = listed.get(block)?.ask;
+    if (ask === undefined) throw new Error(`the decision block ${block} opened no ask`);
+    return {
+      kind: "decision",
+      row: ask,
+      id: ask,
+      issue: issue.key,
+      artifact: null,
+      storage: "ask",
+      members: [],
+      selected: ask,
+      subtree: [],
+      blocks: [],
+      block,
+    };
+  };
+  const first = thread(PAIR_BLOCKS[0]);
+  const second = thread(PAIR_BLOCKS[1]);
+  const document = listed.get(PAIR_BLOCKS[0])?.artifact;
+  if (document === undefined) throw new Error("the decision blocks name no document");
+  const decoy = await writeDecoy();
+  return {
+    decoy,
+    document,
+    seed: {
+      aliases: {
+        [first.id]: "decision/pair/first",
+        [second.id]: "decision/pair/second",
+        [document]: "decision/pair/document",
+      },
+    },
+    threads: [first, second],
   };
 }
 
