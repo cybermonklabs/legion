@@ -133,7 +133,6 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/contracts:daemon_api_fixtures",  # keep
         "//packages/daemon:docker/git",  # keep
-        "//packages/daemon:docker/worker.Dockerfile",  # keep
         "@bubblewrap//:bwrap",  # keep
     ],
     deadline = 900,  # keep
