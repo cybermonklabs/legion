@@ -408,7 +408,8 @@ private theorem activitySettled (fault : Bool) (merge : OpaqueMerge.State) :
     have profile : Contracts.Proofs.R12b2.SettledProfile { fleet := activityVariant fault } := by
       cases fault
       · exact ⟨Or.inl rfl, rfl, rfl⟩
-      · exact ⟨Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr rfl)))))), rfl, rfl⟩
+      · refine ⟨?_, rfl, rfl⟩
+        repeat first | exact Or.inl rfl | apply Or.inr
     have free : (fleet (activityTail fault merge n).state).occupied = [] := by cases fault <;> rfl
     exact Contracts.Proofs.R12b2.noNeededNativeWithProfile profile _ frame
       (Contracts.Proofs.R12b2.noSettledLaunchWithNoSlot profile frame.toNoQueuedFleetWork free)
@@ -615,7 +616,7 @@ theorem matchedDeadlineActivity (merge : OpaqueMerge.State) :
       (world (good.state 8)).dispatch.obligations 9 = some owed ∧
       (world (bad.state 8)).dispatch.obligations 9 = some extended ∧ owed.deadline < extended.deadline ∧
       ¬ Deadlines bad (project bad activityScript) := by
-  obtain ⟨a, b, fairA, fairB, _, fixed, states, before, after⟩ :=
+  obtain ⟨a, b, fairA, fairB, _, fixed, states, before, after, _⟩ :=
     Contracts.Proofs.R12b2.joinSettledPair (settledActivityPrefix false merge) (settledActivityPrefix true merge)
       (activitySettled false merge) (activitySettled true merge) ⟨rfl, rfl⟩ ⟨rfl, rfl⟩
       (activityCarry false merge) (activityCarry true merge)

@@ -283,11 +283,8 @@ theorem workSettledTail (kind : Case) (fault : Bool) (merge : OpaqueMerge.State)
     have empty : (fleet (view kind fault merge n).state).occupied = [] := by cases kind <;> cases fault <;> rfl
     let frame := noNativeWork kind fault merge n
     have profile : SettledProfile (kind.rules fault) := by
-      cases kind <;> cases fault <;>
-        first | exact ⟨Or.inl rfl, rfl, rfl⟩ | exact ⟨Or.inr (Or.inl rfl), rfl, rfl⟩ |
-          exact ⟨Or.inr (Or.inr (Or.inl rfl)), rfl, rfl⟩ |
-          exact ⟨Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl))))), rfl, rfl⟩ |
-          exact ⟨Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl)))))))), rfl, rfl⟩
+      cases kind <;> cases fault <;> refine ⟨?_, rfl, rfl⟩ <;>
+        repeat first | exact Or.inl rfl | apply Or.inr
     exact noNeededNativeWithProfile profile _ frame
       (noSettledLaunchWithNoSlot profile frame.toNoQueuedFleetWork empty)
       (by intro id; cases kind <;> cases fault <;> rfl) need _

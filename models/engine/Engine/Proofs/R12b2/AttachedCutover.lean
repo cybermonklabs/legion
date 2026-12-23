@@ -745,7 +745,7 @@ theorem exactOpaqueStaleStart (merge : OpaqueMerge.State)
     change (fleet (opaqueStaleState true merge n)).release = .active ep at active
     rw [noActiveReleaseBeforeOpaqueStale true merge n early] at active
     cases active
-  obtain ⟨a, b, fairA, fairB, _, mutantFixed, states, before, after⟩ :=
+  obtain ⟨a, b, fairA, fairB, _, mutantFixed, states, before, after, _⟩ :=
     Contracts.Proofs.R12b2.joinSettledPair pa pb
       (settledStaleTail .original false merge) (settledStaleTail .uncheckedEpoch true merge)
       ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ carryA carryB
@@ -932,7 +932,7 @@ theorem exactOpaqueCrashDrain (merge : OpaqueMerge.State) : r12_26_crashSkipsDra
     all_goals first | omega | (cases fault <;> intro h <;> cases h)
   have carryA : pa.ReleaseCarry := fun n early ep active _ => (inactive false n ep early active).elim
   have carryB : pb.ReleaseCarry := fun n early ep active _ => (inactive true n ep early active).elim
-  obtain ⟨a, b, fairA, fairB, _, fixed, states, before, after⟩ :=
+  obtain ⟨a, b, fairA, fairB, _, fixed, states, before, after, _⟩ :=
     Contracts.Proofs.R12b2.joinSettledPair pa pb
       (settledStaleTail .original false merge true) (settledStaleTail .uncheckedRecoveryDrain true merge true)
       ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ carryA carryB
@@ -1480,7 +1480,7 @@ theorem exactNativeCrashDrain (merge : OpaqueMerge.State) : r12_26_nativeDrain r
     all_goals first | omega | (cases fault <;> intro h <;> cases h)
   have ca : pa.ReleaseCarry := fun n early ep active _ => (inactive false n ep early active).elim
   have cb : pb.ReleaseCarry := fun n early ep active _ => (inactive true n ep early active).elim
-  obtain ⟨a, b, fairA, fairB, _, fixed, states, labels, tail⟩ :=
+  obtain ⟨a, b, fairA, fairB, _, fixed, states, labels, tail, _⟩ :=
     Contracts.Proofs.R12b2.joinSettledPair pa pb
       (terminalSettledTail .original false merge) (terminalSettledTail .uncheckedRecoveryDrain true merge)
       ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ ca cb
