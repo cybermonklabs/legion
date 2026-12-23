@@ -209,6 +209,10 @@ func (s *Postgres) RoleClaims(ctx context.Context, tx pgx.Tx, tokens []claim.Tok
 // (serving_retro_run, serving_check_look, serving_check_opened_at): their one reader is the
 // close's notice to a kept turn, which tells no turn of a retro or of an open look that its phase
 // work stops (workflow's phaseTurn).
+// So is the run of the owner step the task carries (supervise.Delivery.OwnerStep, owner_step,
+// read only under the task's own delivery id): the owner-step rule passes over an owner holding,
+// unconfirmed, the boot's task of that run (workflow's ownerHoldsAcceptanceTask), so the catch-up
+// at its relaunch's ready does not tell the step a second time.
 //
 // The task is read as the entry it is of, the two moments of its handshake — queued when the
 // delivery was written, confirmed when a turn of the claim's worker took it — and whether a let-go
@@ -232,7 +236,7 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 		d.claim_token is not null, coalesce(d.delivery_id, ''), coalesce(d.generation, 0), coalesce(d.phase, ''), coalesce(d.entry, 0),
 		coalesce(d.role, ''), d.queued_at, d.confirmed_at,
 		coalesce(d.interrupted, false), coalesce(d.news_only, false), coalesce(d.check_look, 0), d.check_opened_at, coalesce(d.look_id, ''),
-		coalesce(d.retro_run, 0)
+		coalesce(d.retro_run, 0), d.owner_step
 		from claims c left join pending_task_deliveries d on d.claim_token = c.token where c.token = any($1)`, tokens)
 	if err != nil {
 		return fmt.Errorf("read the claims of %d role runs: %w", len(tokens), err)
@@ -245,6 +249,10 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 		var pending bool
 		var task supervise.Delivery
 		var queued, confirmed, lookOpened *time.Time
+		// owner_step is nullable (migration 20261223015237_delivery_plugin_contract_floor): only the
+		// boot's start of an owner step for an architect on an older plugin writes it, under its
+		// delivery's id (supervise.OwnerStepOf).
+		var ownerStep []byte
 		// last_ready is nullable (migration 20261029121000_claim_death_and_start_causes): a claim
 		// whose agent has never said it was ready has none, and the zero time is what says so.
 		var ready *time.Time
@@ -274,7 +282,7 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 			&held.Session, &held.CompletedPhase.Session, &held.CompletedPhase.Generation, &held.CompletedPhase.Phase, &held.CompletedPhase.PlanTask, &held.CompletedPhase.Entry,
 			&held.WorkRevision, &held.CompletedPhase.Revision,
 			&pending, &task.ID, &task.Generation, &task.Phase, &task.Entry, &task.Role, &queued, &confirmed, &task.Interrupted, &task.NewsOnly,
-			&task.CheckLook.Look, &lookOpened, &task.LookID, &taskRetro); err != nil {
+			&task.CheckLook.Look, &lookOpened, &task.LookID, &taskRetro, &ownerStep); err != nil {
 			return fmt.Errorf("read the claims of %d role runs: %w", len(tokens), err)
 		}
 		roles, err := supervise.DecodeRoleEntries(roleEntries)
@@ -321,6 +329,9 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 				task.CheckLook.OpenedAt = *lookOpened
 			}
 			task.RetroRun = supervise.RetroRun(taskRetro)
+			if task.OwnerStep, err = supervise.OwnerStepOf(ownerStep, task.ID); err != nil {
+				return fmt.Errorf("read the claim %s of a role run: %w", token, err)
+			}
 			held.Pending = &task
 		}
 		found(claim.Token(token), &held)
