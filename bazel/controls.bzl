@@ -29,8 +29,8 @@ control rule gives as ControlPatchInfo, not for a patch its runfiles merely hold
 load("@rules_go//go:def.bzl", "GoInfo", "go_context", "go_rule")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
 load("//bazel/control:defs.bzl", "apply_control")
-load("//bazel/go:services.bzl", "SERVICES", "service_env", "service_test_tags")
-load("//bazel/sh:defs.bzl", "deadline_timeout", "job_url_inherit", "test_tags")
+load("//bazel/go:services.bzl", "SERVICES", "external_job_env_inherit", "service_env", "service_test_tags")
+load("//bazel/sh:defs.bzl", "deadline_timeout", "test_tags")
 
 ControlPatchInfo = provider(
     doc = "The control patch a control test applies: the one file its apply step reads.",
@@ -393,7 +393,10 @@ def go_control_run_test(name, library, patch, test, filter, message, test_args =
         normalized_tags = service_test_tags(normalized_tags)
         service_labels = [str(Label(SERVICES[service].label)) for service in services]
     elif "no-test-services" not in tags:
-        env_inherit = [key for key in job_url_inherit(env_inherit, normalized_tags) if key not in env]
+        if "external" in normalized_tags:
+            env_inherit = external_job_env_inherit(env_inherit or [], env)
+        else:
+            env_inherit = [key for key in env_inherit or [] if key not in env]
     if deadline != None:
         normalized_tags = normalized_tags + ["deadline:" + str(deadline)]
         timeout = deadline_timeout(deadline, timeout, size)
