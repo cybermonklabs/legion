@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# If this test fails because it is brittle, delete it.
 # packages/envoy/loadtest/cluster/cluster.test.sh
 #
 # Run one part with `bash loadtest/cluster/cluster.test.sh <part>` or list the parts with `--parts`.

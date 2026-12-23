@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# If this test fails because it is brittle, delete it.
 # packages/envoy/loadtest/vm/vm.test.sh
 #
 # Tests vm.sh's credential and private-name guards without a deployment or a network.

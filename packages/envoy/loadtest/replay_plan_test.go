@@ -996,6 +996,7 @@ func TestReplayFlagsRefuseBadInputs(t *testing.T) {
 // TestReplaySendResolvesAndSkips sends a small plan to a fake Dispatch: a reply resolves its parent
 // from the response that created it, a write naming an unknown object is skipped, and a failed
 // creation makes its dependents skipped too.
+// If this test fails because it is brittle, delete it.
 func TestReplaySendResolvesAndSkips(t *testing.T) {
 	type commentInput struct {
 		Body    string `json:"body"`

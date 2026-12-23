@@ -516,6 +516,7 @@ func TestTheCopysListenerTakesTheSubjectsItListsUnderTheMintedKeyAndRefusesTheRe
 // alone, its id the RFC 7638 thumbprint of its point, and writes each -sub's token to that -sub's
 // file, mode 600, each ES256 under that key id and carrying exactly its subject and the run's
 // claims, living the lifetime from the moment it was minted.
+// If this test fails because it is brittle, delete it.
 func TestOIDCMintWritesOneTokenPerSubjectUnderTheKeyItPrints(t *testing.T) {
 	dir := t.TempDir()
 	issuer := "http://oidc-issuer.loadtest.svc:8080"

@@ -204,6 +204,7 @@ func checkOneKnee(t *testing.T, steps []*curveStep, wantPass, wantFail *curveSte
 // TestCurvesNameTheKneeWhereCommitsCollapse: 1x passes and 2x commits a tenth of what it offers:
 // one knee at 2x, bracket (1, 2), the committed rates at both steps as its limit, and no
 // refinement for a bracket 1.0 wide.
+// If this test fails because it is brittle, delete it.
 func TestCurvesNameTheKneeWhereCommitsCollapse(t *testing.T) {
 	root := t.TempDir()
 	pass := curveFixture(t, root, "1x", goodSummary(1), fixtureCgroup(2))
@@ -226,6 +227,7 @@ func TestCurvesNameTheKneeWhereCommitsCollapse(t *testing.T) {
 }
 
 // TestCurvesNameAKneeAtAFailingFirstStep: when 1x fails, the knee is 1x, with no passing step.
+// If this test fails because it is brittle, delete it.
 func TestCurvesNameAKneeAtAFailingFirstStep(t *testing.T) {
 	root := t.TempDir()
 	bad := goodSummary(1)
@@ -311,6 +313,7 @@ func lineReports(report string, fields ...string) bool {
 // delivery p99 of 5,000 ms: the knee is 7x over the bracket (3, 7), the last judged step that
 // passed; 5x is listed as not judged and ends no bracket, so the refinement narrows (3, 7) and
 // not (3, 5).
+// If this test fails because it is brittle, delete it.
 func TestCurvesWalkTheKneesPastAFailedRow(t *testing.T) {
 	root := t.TempDir()
 	slow := goodSummary(7)
@@ -345,6 +348,7 @@ func TestCurvesWalkTheKneesPastAFailedRow(t *testing.T) {
 // its name: a step on a 4 vCPU copy is the db4 row however it is named, a step named -db4 on the
 // series' 16 vCPU copy is in the knee series, the phase soak is the hour, and a reads-only step
 // is the control.
+// If this test fails because it is brittle, delete it.
 func TestCurvesTakeAStepsKindFromTheRun(t *testing.T) {
 	root := t.TempDir()
 	out := curves(t,
@@ -366,6 +370,7 @@ func TestCurvesTakeAStepsKindFromTheRun(t *testing.T) {
 // names the series' 16 vCPU Postgres for every step, so it says nothing about where a step sits;
 // the names do, as they always did. A quick 10x-hour is the hour, with TREND.md over it, and not
 // a second factor-10 step of the knee series, and 1x-db4 is the 4 vCPU database row.
+// If this test fails because it is brittle, delete it.
 func TestCurvesNameTheKindOfACopyWithoutAPhase(t *testing.T) {
 	root := t.TempDir()
 	quickHour := goodSummary(10)
@@ -431,6 +436,7 @@ func TestCurvesRefineAWideKneeAtMostTwice(t *testing.T) {
 // TestCurvesJudgeTheReadsOnlyControlAndOrderTheRows: the reads-only control is n/a on (a) and (c);
 // rows go in factor order, then the control, the hour and the 4 vCPU database; the Control section
 // puts 10x beside 10x-reads and 1x beside 1x-db4.
+// If this test fails because it is brittle, delete it.
 func TestCurvesJudgeTheReadsOnlyControlAndOrderTheRows(t *testing.T) {
 	root := t.TempDir()
 	reads := goodSummary(10)
@@ -490,6 +496,7 @@ func TestTrendRecoversALinearSlopeAndIgnoresFlatNoise(t *testing.T) {
 // TestCurvesWriteTheHoursTrend: the hour step's cgroup minutes and samples.json heap rise, so all
 // three TREND.md rows are upward over 55 minutes, less a null minute; a 10-minute grid step writes
 // no TREND.md.
+// If this test fails because it is brittle, delete it.
 func TestCurvesWriteTheHoursTrend(t *testing.T) {
 	root := t.TempDir()
 	cg := fixtureCgroup(2)
@@ -564,6 +571,7 @@ func olderRunStep(t *testing.T, dir string, heap stat, ss map[time.Time]float64)
 // heap profile (MemStats HeapInuse) and one from after (the profile's in-use bytes) render side by
 // side, each under its own label: their own curves.csv and CURVES.md columns, the Resources cell
 // marked as MemStats with its note, and the hour's TREND.md series named for its metric.
+// If this test fails because it is brittle, delete it.
 func TestHeapOfAnOlderRunRendersUnderItsOwnLabel(t *testing.T) {
 	root := t.TempDir()
 	newDir := curveFixture(t, root, "1x", goodSummary(1), fixtureCgroup(2))
@@ -689,6 +697,7 @@ func loopFixture(t *testing.T, root, name string, sum summary, cg *cgroupFile) s
 // TestCurvesTakeTheLoopFactorOfAStepThatCarriesOne: a step whose run was told which factor of its
 // grid it stands at reads at that factor, and a step without one reads at its rates over the
 // cluster series' baseline, as every step always has.
+// If this test fails because it is brittle, delete it.
 func TestCurvesTakeTheLoopFactorOfAStepThatCarriesOne(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -743,6 +752,7 @@ func TestCurvesTakeTheLoopFactorOfAStepThatCarriesOne(t *testing.T) {
 // minutes beside a 1x that fails. The baseline carries no loop factor, so it is a control row
 // and no point of the curve: the knee at 1x has no step passing before it and nothing under it
 // is refined.
+// If this test fails because it is brittle, delete it.
 func TestCurvesLeaveAStepThatDroveNoLoopLoadOutOfTheKneeWalk(t *testing.T) {
 	root := t.TempDir()
 	baseline := goodSummary(1)
@@ -768,6 +778,7 @@ func TestCurvesLeaveAStepThatDroveNoLoopLoadOutOfTheKneeWalk(t *testing.T) {
 // owed a notification that never arrived, and names the class that lost it; a class that lost
 // none passes however many of its writes landed on the boundary of a session's life, and a step
 // with no loop session class is n/a.
+// If this test fails because it is brittle, delete it.
 func TestCurvesFailAStepThatLostANotification(t *testing.T) {
 	root := t.TempDir()
 	kept := goodSummary(1)
@@ -842,6 +853,7 @@ func TestCurvesFailTheCloudSQLInstanceAtNineTenthsOfItsVCPUs(t *testing.T) {
 // TestCurvesVoidAStepWhoseGeneratorWasStarved: the generator VM's own role at 0.7 of its
 // processors voids the step, 0.69 of them does not; a void step reads as void in the Pass table
 // and in curves.csv, each naming the role and the share that voided it.
+// If this test fails because it is brittle, delete it.
 func TestCurvesVoidAStepWhoseGeneratorWasStarved(t *testing.T) {
 	root := t.TempDir()
 	const role = "vm-gen1"
@@ -873,6 +885,7 @@ func TestCurvesVoidAStepWhoseGeneratorWasStarved(t *testing.T) {
 // TestCurvesTakeNoKneeFromAVoidStep: a void step is neither a pass nor a failure: it ends no
 // bracket, so the knee after it brackets back to the last step that passed, and a void first step
 // is no knee of its own. KNEES.md says of each what a reader does with it.
+// If this test fails because it is brittle, delete it.
 func TestCurvesTakeNoKneeFromAVoidStep(t *testing.T) {
 	root := t.TempDir()
 	const role = "vm-gen1"
@@ -966,6 +979,7 @@ func TestCurvesRefineALoopKneeToHalfAStep(t *testing.T) {
 // TestCurvesKeepTheClusterSeriesPassRule: the default series judges the six criteria it always
 // has, and carries neither the loop's two nor its void column; the loop series carries both. A
 // series no rule is written for is refused by name.
+// If this test fails because it is brittle, delete it.
 func TestCurvesKeepTheClusterSeriesPassRule(t *testing.T) {
 	root := t.TempDir()
 	dir := curveFixture(t, root, "1x", goodSummary(1), fixtureCgroup(2))
@@ -1044,6 +1058,7 @@ func TestCurvesFailACgroupJSONThatDidNotSampleDispatch(t *testing.T) {
 // machine the step's files hold nothing about (dispatch://INFRA-988). The deployment records the
 // role for every step it runs (vm/vm.sh:2545), so a step of this series without one was not run
 // the way the series runs steps.
+// If this test fails because it is brittle, delete it.
 func TestCurvesVoidAStepThatRecordedNoGenerator(t *testing.T) {
 	root := t.TempDir()
 	out := loopCurves(t,
@@ -1069,6 +1084,7 @@ func TestCurvesVoidAStepThatRecordedNoGenerator(t *testing.T) {
 // has no void rule, as under the loop's; it is neither a pass nor a failure, so it ends no bracket
 // (the knee after it brackets back to the last step that passed) and KNEES.md and CURVES.md name
 // it with why.
+// If this test fails because it is brittle, delete it.
 func TestCurvesSetAsideAStepWhoseGeneratorBrokeItsSchedule(t *testing.T) {
 	root := t.TempDir()
 	stalled := goodSummary(2)

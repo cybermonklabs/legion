@@ -79,22 +79,23 @@ func readSent(t *testing.T, path string) []sentLine {
 	return lines
 }
 
-// Sixty seconds at 10 a second: 600 deliveries in the rates file's shares (workflow_job 4,
-// check_run 3, workflow_run 2, check_suite 1 a second), each kind at its rate in every 10-second
+// Fifteen seconds at 40 a second: 600 deliveries in the rates file's shares (workflow_job 16,
+// check_run 12, workflow_run 8, check_suite 4 a second), each kind at its rate in every 2.5-second
 // window rather than in a burst, each under a GUID of its own, each signed with the secret over
 // the bytes sent, and each in sent.jsonl with the answer it got. A replay that reuses a GUID, signs
 // other bytes or with another secret, sends a burst, or misses its rates fails here.
 func TestTheReplaySendsEachKindAtItsRateAndSignsEachDelivery(t *testing.T) {
 	dir := t.TempDir()
 	const secret = "replay-test-secret"
+	const span = 2500 * time.Millisecond
 	writeFile(t, filepath.Join(dir, "secret"), secret+"\n")
-	rates := map[string]int{"workflow_job": 4, "check_run": 3, "workflow_run": 2, "check_suite": 1}
+	rates := map[string]int{"workflow_job": 16, "check_run": 12, "workflow_run": 8, "check_suite": 4}
 	var classes []string
 	for kind, rate := range rates {
 		writeFile(t, filepath.Join(dir, "bodies", kind+"-completed.json"), fmt.Sprintf("{\n  \"action\": \"completed\",\n  %q: {\"id\": 7}\n}\n", kind))
 		classes = append(classes, fmt.Sprintf(`{"name": %q, "event": %q, "dir": %q, "glob": %q, "rate": %d}`, kind, kind, filepath.Join(dir, "bodies"), kind+"-*.json", rate))
 	}
-	writeFile(t, filepath.Join(dir, "rates.json"), `{"concurrency": 32, "phases": [{"name": "test", "duration": "60s", "classes": [`+strings.Join(classes, ",")+`]}]}`)
+	writeFile(t, filepath.Join(dir, "rates.json"), `{"concurrency": 32, "phases": [{"name": "test", "duration": "15s", "classes": [`+strings.Join(classes, ",")+`]}]}`)
 	listener := &fakeListener{secret: secret}
 	server := httptest.NewServer(listener)
 	defer server.Close()
@@ -105,8 +106,8 @@ func TestTheReplaySendsEachKindAtItsRateAndSignsEachDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("replay: %v", err)
 	}
-	if took := time.Since(began); took < 59*time.Second || took > 65*time.Second {
-		t.Errorf("the replay took %s, want about 60 s", took)
+	if took := time.Since(began); took < 14*time.Second || took > 20*time.Second {
+		t.Errorf("the replay took %s, want about 15 s", took)
 	}
 	listener.mu.Lock()
 	defer listener.mu.Unlock()
@@ -142,14 +143,15 @@ func TestTheReplaySendsEachKindAtItsRateAndSignsEachDelivery(t *testing.T) {
 		if !ok {
 			t.Fatalf("a request of event %q, which no class sends", r.event)
 		}
-		if i := int(r.at.Sub(first) / (10 * time.Second)); i < 6 {
+		if i := int(r.at.Sub(first) / span); i < 6 {
 			window[i]++
 		}
 	}
 	for kind, rate := range rates {
+		want := int(span.Seconds() * float64(rate))
 		for i, n := range windows[kind] {
-			if n < 10*rate-1 || n > 10*rate+1 {
-				t.Errorf("%s: %d requests in seconds %d-%d, want %d", kind, n, 10*i, 10*(i+1), 10*rate)
+			if n < want-1 || n > want+1 {
+				t.Errorf("%s: %d requests in window %d of %s, want %d", kind, n, i, span, want)
 			}
 		}
 	}
