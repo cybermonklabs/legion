@@ -130,13 +130,7 @@ interface Sent {
   readonly init: RequestInit;
 }
 
-/** One fake for both ends: Dispatch at dispatch.test and the model at its two hosts. `model`
- * answers a model request, given the comment text in its state and the try's number. `byIssue`
- * is the comments Dispatch serves for each issue. */
-function world(
-  model: (comment: string, attempt: number) => Response = answerWith,
-  byIssue: Record<string, CommentFixture[]> = COMMENTS
-) {
+function world(model: (comment: string, attempt: number) => Response = answerWith) {
   const sent: Sent[] = [];
   const attempts = new Map<string, number>();
   const fetch = async (input: string, init: RequestInit): Promise<Response> => {
@@ -145,7 +139,7 @@ function world(
     if (url.host === "dispatch.test") {
       if (url.pathname === "/api/v1/issues") return json(ISSUES);
       const match = /^\/api\/v1\/issues\/([^/]+)\/comments$/.exec(url.pathname);
-      const comments = match?.[1] === undefined ? undefined : byIssue[match[1]];
+      const comments = match?.[1] === undefined ? undefined : COMMENTS[match[1]];
       if (comments === undefined) return json({ error: "not found", code: "NOT_FOUND" }, 404);
       return json(
         comments.map((comment) => ({
