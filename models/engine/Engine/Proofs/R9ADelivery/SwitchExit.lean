@@ -398,26 +398,20 @@ theorem historicalLegacyCarryAtExactConclusion (r : Runner Original) (boot : Boo
     (resolution : (r.state settled).native.dutyDrain.resolve (timed (r.state settled)) key.issue old duty.native =
       some ⟨debt, .carry⟩)
     (source : NativeDutyDrain.source (timed (r.state settled)) duty.native = some debt)
-    (installed : CutoverRunAt (r.state (settled + 1)) key (old + 1) res)
-    (initialCurrent : (timed (r.state (settled + 1))).current key)
-    (initialAdmitted : (fleet (r.state (settled + 1))).hasAdmittedSlot key)
-    (current : (timed (r.state n)).current key)
-    (noResume : ∀ k, settled < k → k ≤ n →
+    (sameLegacyEra : ∀ k, settled < k → k ≤ n →
+      res ∈ (fleet (r.state k)).occupied ∧ (timed (r.state k)).current key ∧
       ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).phase ≠ .active .a2)
-    (sameSource : NativeDutyDrain.source (timed (r.state n)) duty.native = some debt)
     (legacy : LegacyDeciderOwns r n key) :
     LegacyCarriedDuty r n key duty := by
   obtain ⟨final, successor⟩ := checkedResolutionWritesExactRows r configured cutover unwritten uninstalled resolution
   have sourceAtInstall := (conclusionKeepsDutySource r cutover duty.native).trans source
-  have sameRun := currentBetweenExactCuts r (settled + 1) n key initialCurrent current
-  have sameSlot := admittedReservationThroughCurrentInterval r boot (settled + 1) n key res initialAdmitted
-    installed.2.1 installed.2.2 initialCurrent current
+  obtain ⟨preserved, stored, _, since, deadline⟩ :=
+    dutySourceKeepsKeyAndClock r boot (settled + 1) n duty debt sourceAtInstall (by omega)
   have clock := dutyClockReadsSource (r.state n) duty
-  rw [sameSource] at clock
+  rw [stored, Option.map_some, since, deadline] at clock
   exact ⟨fence, settled, old, res, snapshot, debt, fencedBefore, settledBefore, fenced, before, captured,
     snapshotKey, debtKey, sameSince, sameDeadline, keepsNudge, scope, cutover, final, successor, sourceAtInstall,
-    fun k later upper => ⟨sameSlot k (Nat.succ_le_of_lt later) upper, sameRun k (Nat.succ_le_of_lt later) upper,
-      noResume k later upper⟩, clock.symm, legacy⟩
+    sameLegacyEra, clock.symm, legacy⟩
 
 #print axioms historicalLegacyCarryAtExactConclusion
 

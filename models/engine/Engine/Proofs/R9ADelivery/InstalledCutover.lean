@@ -1,6 +1,8 @@
 import Engine.Proofs.R9ADelivery.InstalledGeneration
 import Engine.Proofs.R9.CutoverAttachedFrame
 import Engine.Proofs.R9ADelivery.SwitchExit
+import Engine.Proofs.R9ADelivery.CoveredTypedDuty
+import Engine.Proofs.R9ADelivery.FrozenHistory
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -269,5 +271,45 @@ theorem runningLegacyArchHasLastNativeHandoff (r : Runner Original) (b : Boundar
     exact ⟨held k (by omega) z, remains k (by omega) z, noNative k (by omega) z⟩
 
 #print axioms runningLegacyArchHasLastNativeHandoff
+
+/-- Follow the incumbent's actual last native handoff, recover its
+frozen source at the installing edge, and verify the exact final carry. -/
+theorem historicalCarryFromLastNativeHandoff (r : Runner Original) (b : Boundary) (boot : Boots r)
+    {limits : Limits} (configured : (r.state 0).native.limits = some limits)
+    {n : Nat} {key : EscalationKey} {id : SessionId} {duty : DutyId}
+    (running : (world (r.state n)).currentArchitect key id) (current : (timed (r.state n)).current key)
+    (legacyMode : ((r.state n).native.drain.ledger (timed (r.state n)) key.issue).phase = .active .a1)
+    (atPastSwitch : ∀ fence settled old, fence < settled → settled < n →
+      IssueFenceAt r key.issue old fence .a2 .a1 → CutoverConclusion r settled key.issue (old + 1) .a2 .a1 false →
+      (timed (r.state fence)).current key ∧ DutyOpen (r.state fence) key duty ∧
+      DutyOpen (r.state settled) key duty ∧ ¬ IssueReplaced r settled key ∧
+      (r.state settled).native.dutyDrain.dispositions (key.issue, old, duty.native) = none ∧
+      (r.state settled).native.dutyDrain.successors (key.issue, old, duty.native) = none) :
+    LegacyCarriedDuty r n key duty := by
+  obtain ⟨fence, settled, old, res, ordered, earlier, fenced, before, draining, cutover, _, sameLegacyEra⟩ :=
+    runningLegacyArchHasLastNativeHandoff r b boot configured n key id running current legacyMode
+  obtain ⟨wasCurrent, wasOpen, openAtExit, sameRun, unwritten, uninstalled⟩ :=
+    atPastSwitch fence settled old ordered earlier fenced cutover
+  have thisFence : DutyFenceAt r key.issue old fence := ⟨fenced.1, fenced.2.1, .a1, fenced.2.2⟩
+  let cfg (k : Nat) := (r.configurationIsImmutable k).trans configured
+  obtain ⟨snapshot, snapshotKey, _, captured⟩ :=
+    nativeFenceSnapshotsExactDuty r (cfg fence) thisFence wasCurrent wasOpen
+  have frame (k : Nat) (lo : fence < k) (hi : k ≤ settled) :
+      (r.state k).native.dutyDrain.growingCuts (key.issue, old) = none ∧
+      (r.state k).native.dutyDrain.snapshots (key.issue, old, duty.native) = some snapshot := by
+    exact ⟨R9BSilent.bootedTypedCutIsFrozen r boot k key.issue old,
+      (typedSnapshotStaysInBoundedDrain r configured (fence + 1) k key.issue old .a2 .a1 duty.native
+        (by omega) (fun j low high => (draining j (by omega) (by omega)).2)).trans captured⟩
+  obtain ⟨_, _, debt, _, _, _, _, _, plannedKey, plannedSince, plannedDeadline, plannedNudge,
+    resolution, source, exactKey, since, deadline, nudge⟩ :=
+    coveredOpenDutyHasExactCarry r boot configured thisFence ordered frame snapshotKey cutover unwritten openAtExit sameRun
+  have legacy := (runningArchitectHasLegacyDecider r b boot configured n key id running current legacyMode).1
+  exact historicalLegacyCarryAtExactConclusion r boot (cfg settled) ordered earlier fenced before captured
+    snapshotKey (exactKey.trans (plannedKey.symm.trans snapshotKey))
+    (since.trans plannedSince.symm) (deadline.trans plannedDeadline.symm)
+    (fun stamp h => nudge stamp (plannedNudge stamp h)) draining cutover unwritten uninstalled
+    resolution source sameLegacyEra legacy
+
+#print axioms historicalCarryFromLastNativeHandoff
 
 end Engine.V7.Contracts.Proofs.R9ADelivery
