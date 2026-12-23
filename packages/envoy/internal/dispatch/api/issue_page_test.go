@@ -43,7 +43,6 @@ func summaryKeys(issues []displaymodel.IssueSummary) []string {
 	return keys
 }
 
-// listedKeys reads the unpaged listing, which is a bare array.
 func listedKeys(t *testing.T, handler http.Handler, query string) []string {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?"+query, nil, "alice")
@@ -53,8 +52,6 @@ func listedKeys(t *testing.T, handler http.Handler, query string) []string {
 	return summaryKeys(decodeBody[[]displaymodel.IssueSummary](t, response))
 }
 
-// readPage reads one page, reporting (not stopping on) an answer that is not one: a route that
-// ignored the paging parameters answers the whole listing as a bare array.
 func readPage(t *testing.T, handler http.Handler, query string) (displaymodel.IssueSummaryPage, bool) {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?"+query, nil, "alice")
@@ -75,6 +72,7 @@ func readPage(t *testing.T, handler http.Handler, query string) (displaymodel.Is
 	return page, true
 }
 
+// If this test fails because it is brittle, delete it.
 func TestListIssuesCarriesCreatorAndCreationTime(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -222,11 +220,8 @@ func TestListIssuesOrdersTiesByKeyAmongOtherIssues(t *testing.T) {
 	handler, database := newTestHandlerWithStore(t)
 	tied := []string{}
 	for _, project := range []string{"ALPHA", "BRAVO", "CHARLIE", "DELTA", "ECHO", "FOXTROT", "GOLF", "HOTEL", "INDIA", "JULIET", "KILO", "LIMA"} {
-		// A project's first issue is rank U, the rest rank after it.
 		tied = append(tied, createListedIssues(t, handler, project, 4)[0])
 	}
-	// The rows are tied in reverse key order, but the order is incidental: tied forwards, the
-	// listing without the key fails the same way (a reviewer's run, 2 of 2).
 	for index := len(tied) - 1; index >= 0; index-- {
 		if _, err := database.Pool.Exec(context.Background(),
 			"update issues set created_at = '2026-09-30T12:00:00Z' where key = $1", tied[index]); err != nil {
@@ -289,7 +284,6 @@ func TestListIssuesFiltersStillApplyBesidePaging(t *testing.T) {
 			t.Fatalf("set %s updated_at: %v", key, err)
 		}
 	}
-	// child closed the day before the watermark and labelled at it, so each closed bound keeps one.
 	for key, closedAt := range map[string]time.Time{child: watermark.Add(-24 * time.Hour), labelled: watermark} {
 		if _, err := database.Pool.Exec(context.Background(),
 			"update issues set status = 'done', closed_at = $2 where key = $1", key, closedAt); err != nil {

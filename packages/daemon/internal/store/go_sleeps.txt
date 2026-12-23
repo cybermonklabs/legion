@@ -1,0 +1,11 @@
+# Real-clock sleeps that stay in this package's Go tests, paths relative to this directory: packages/envoy/internal/lint/testsleep/testsleep.go says the form.
+bound_outage_test.go 2 pending
+claim_sessions_test.go 2 pending
+commit_join_test.go 1 pending
+design_news_told_test.go 1 pending
+idle_test.go 1 pending
+kept_decisions_test.go 1 pending
+pod_replacement_test.go 1 pending
+pool_bounds_test.go 1 pending
+project_lock_test.go 2 pending
+tree_fence_migration_test.go 1 convertible INFRA-7828: the migration's first refused try: TestTheTreeFenceMigrationWaitsOutAWriterWithinItsBudget commits the holding writer after a fixed 2 s; commit it once pg_locks shows the migration's first try waiting on the writer's lock (lockwaittest.Waiting), so the retry and not the clock ends the hold.

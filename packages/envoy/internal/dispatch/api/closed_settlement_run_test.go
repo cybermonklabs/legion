@@ -19,13 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// runCloseSpec is the spec of TestACloseMadeForARunSettlesTheIssuesDocumentsForNoRun: a paragraph
-// a browser rewords, and a decision whose block it deletes.
 const runCloseSpec = "Context\n\n" +
 	":::ask{#deleted-decision urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
 
-// changedByRunInto is the `<kind>/<id>` of the node each changed_by_run tuple to the run's
-// interaction goes out of, as the store holds them, one for each tuple, sorted.
 func changedByRunInto(t *testing.T, database *store.Store, run string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -52,9 +48,6 @@ func changedByRunInto(t *testing.T, database *store.Store, run string) []string 
 	return from
 }
 
-// changedByRunOutOf is each changed_by_run alice reads out of the node kind/id, its ?from= as
-// GET /api/v1/references reads it (refs.Edges), as the `<kind>/<id>` it ends at, sorted;
-// runDocumentRig.outOfDocument reads a document's through it.
 func changedByRunOutOf(t *testing.T, database *store.Store, kind, id string) []string {
 	t.Helper()
 	edges, err := refs.Edges(context.Background(), database.Pool, runDocumentAuthor, refs.Query{Direction: "out", Kind: kind, ID: id})
@@ -71,8 +64,6 @@ func changedByRunOutOf(t *testing.T, database *store.Store, kind, id string) []s
 	return to
 }
 
-// storedBlockNodes is the state of each block node the store holds of the document at refKey, by
-// its address (the document's ref_key, '#', the block's id).
 func storedBlockNodes(t *testing.T, database *store.Store, refKey string) map[string]string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -113,7 +104,6 @@ func storedBlockNodes(t *testing.T, database *store.Store, refKey string) map[st
 // holds the one the close's own write appends, and nothing else does.
 func TestACloseMadeForARunSettlesTheIssuesDocumentsForNoRun(t *testing.T) {
 	t.Parallel()
-	// An hour, so the only settlement of the browser's update is the one the close runs.
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true})
 	documentService := deps.Docs.(*docs.Service)
 	ctx := context.Background()
@@ -162,8 +152,6 @@ func TestACloseMadeForARunSettlesTheIssuesDocumentsForNoRun(t *testing.T) {
 		t.Fatalf("the close under run %s left %s %s, want done", run.ID, issue.Key, status)
 	}
 
-	// The close's settlement saved the browser's update: it retracted the decision in its own name
-	// and indexed the blocks the update moved.
 	retracted := readBlockAsk(t, handler, ask)
 	if resolution := retracted.Resolution; retracted.State != "resolved" || resolution == nil || resolution.Kind != "retracted" ||
 		!resolution.Actor.SameAs(docs.SettlementActor) || !strings.HasPrefix(resolution.Reason, docs.SettlementRetractionReason) {
@@ -190,8 +178,6 @@ func TestACloseMadeForARunSettlesTheIssuesDocumentsForNoRun(t *testing.T) {
 		}
 	}
 
-	// Nothing the settlement wrote holds a changed_by_run to the run: not the retracted ask's node,
-	// not any block node of the spec, in the store or in what alice reads out of them.
 	if held := changedByRunCount(t, database, graphstore.KindAsk, ask, run.ID); held != 0 {
 		t.Errorf("the node ask/%s, which the close's settlement retracted, holds %d changed_by_run tuples to run %s, want none: the settlement is made for no run",
 			ask, held, run.ID)
@@ -211,7 +197,6 @@ func TestACloseMadeForARunSettlesTheIssuesDocumentsForNoRun(t *testing.T) {
 		}
 	}
 
-	// The close's own write of the issue's status holds the run's one tuple, and nothing else does.
 	if held := changedByRunCount(t, database, graphstore.KindIssue, issue.Key, run.ID); held != 1 {
 		t.Errorf("the node issue/%s holds %d changed_by_run tuples to run %s after the close made for it, want the one the close's own write appends",
 			issue.Key, held, run.ID)

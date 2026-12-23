@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// personalTokenActorBody is the body a person's own token sends on a route that takes an actor:
-// the acting session, which the credential proves nowhere else.
 func personalTokenActorBody(fields map[string]any) map[string]any {
 	body := map[string]any{"actor": map[string]any{"kind": "session", "id": actingSession}}
 	for name, value := range fields {
@@ -50,8 +48,6 @@ func TestAPersonsTokenForcesAndReleasesAClaimAsThePersonDoes(t *testing.T) {
 			forced.Key, took.Code, took.Body.String())
 	}
 
-	// A project of its own: createInteractionIssue creates the project it names and fails on one
-	// that already exists, so the second issue of a test cannot share the first's key.
 	released := createInteractionIssue(t, handler, "KNR", "Releasing a claim", "A spec")
 	if claimed := dispatchRequest(t, handler, http.MethodPost,
 		"/api/v1/issues/"+released.Key+"/claim", map[string]any{}, "bob"); claimed.Code != http.StatusOK {

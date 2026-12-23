@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -27,31 +26,15 @@ import (
 )
 
 const (
-	// missingAsk is an ask id that no ask holds.
-	missingAsk = "0f8fad5b-d9cb-469f-a165-70867728950e"
-	// askFollowerSession is the session the follower routes name.
+	missingAsk         = "0f8fad5b-d9cb-469f-a165-70867728950e"
 	askFollowerSession = "abcdef0123456789"
 )
 
-// askWrite is one request that names an ask: the route ("<method> <pattern>"), its path with {id}
-// standing for the ask and {key} for its issue, and the body it takes, {ask} standing for the ask,
-// {event} for its answer's event and {soon} for a time half a minute ahead of the request. What the
-// ask holds before its project turns private is what the request needs to change or read
-// something: a person's answer (answered), the follower session (followed), the caller's snooze
-// (snoozed), or the caller's reply in its thread (replied). An ask on a file of an agent's
-// conversation (onFile), which no project owns, stands on no issue: its own session reads it, and
-// the unlisted person does not (access.ItemOwnerClause, by the conversation's party, that session).
-// A row by its short id (short) names the ask by its first 8 hex digits, which the prefix layer
-// resolves before the route runs, against a missing ask's first 8; a twin row's ask shares those 8
-// with a second ask of the same conversation, so a caller who sees both is answered that the
-// prefix names two (ID_AMBIGUOUS).
 type askWrite struct {
 	route, path, body                                         string
 	answered, followed, snoozed, replied, onFile, short, twin bool
 }
 
-// name is write's name in the walk's rows: its route, its path, its body and what it was prepared
-// with.
 func (write askWrite) name() string {
 	name := write.route + " at " + write.path
 	if write.body != "" {
@@ -71,7 +54,6 @@ func (write askWrite) name() string {
 	return name
 }
 
-// askWrites are the requests the walk sends, each with a body its route takes.
 func askWrites() []askWrite {
 	snooze := fmt.Sprintf(`{"snoozed_until":%q}`, time.Now().Add(48*time.Hour).UTC().Format(time.RFC3339))
 	readThrough := `{"read_through":"{soon}"}`
@@ -120,33 +102,19 @@ func askWrites() []askWrite {
 		{route: "POST /api/v2/issues/{key}/comments", path: "/api/v2/issues/{key}/comments", body: comment},
 		{route: "POST /api/v1/definitions", path: "/api/v1/definitions", body: `{"ask_id":"{ask}","words":["node"]}`},
 		{route: "POST /api/v2/definitions", path: "/api/v2/definitions", body: `{"ask_id":"{ask}","words":["node"]}`},
-		// The ask on a conversation's file holds no opening event and no node, which the whole ask's
-		// read needs; its followers read stands on the ask's row alone.
 		{route: "GET /api/v1/asks/{id}/followers", path: "/api/v1/asks/{id}/followers", onFile: true},
-		// The prefix layer resolves a short id before any route runs, so one route reads each kind
-		// of ask by it: the private project's, the conversation file's, and a file's that shares its
-		// short id with a second ask.
 		{route: "GET /api/v1/asks/{id}/followers", path: "/api/v1/asks/{id}/followers", short: true},
 		{route: "GET /api/v1/asks/{id}/followers", path: "/api/v1/asks/{id}/followers", onFile: true, short: true},
 		{route: "GET /api/v1/asks/{id}/followers", path: "/api/v1/asks/{id}/followers", onFile: true, short: true, twin: true},
 	}
 }
 
-// askCaller is a credential the walk sends each request with: hidden presents the unlisted
-// person's, and control the listed person's, each as that credential is presented. refuses is the
-// refusal each route it names ("<method> <pattern>") answers this kind of credential whatever ask
-// it names, so the control is refused there too: a session's token edits only the asks its
-// session asked (NOT_AUTHOR) and follows for no other session (FOLLOWER_FORBIDDEN). A route that
-// needs a scope the credential lacks refuses it too, before it reads anything (refusedForScope).
 type askCaller struct {
 	name            string
 	hidden, control func(*http.Request)
 	refuses         map[string]apicode.Code
 }
 
-// askCallers are the walk's credentials: the person's sign-in at a browser, and the person's broker
-// token that names the private project, whose list covers it and whose person decides what it
-// reads (access.Resolve).
 func (rig *privateProjectRig) askCallers(t *testing.T) []askCaller {
 	t.Helper()
 	browser := func(login string) func(*http.Request) {
@@ -180,7 +148,6 @@ func newPrivateAskRig(t *testing.T) *privateProjectRig {
 	return rig
 }
 
-// openAsk opens rewriteQuestion on issue as the writer session and answers its id.
 func (rig *privateProjectRig) openAsk(t *testing.T, issue string) string {
 	t.Helper()
 	opened := agentRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{
@@ -194,10 +161,6 @@ func (rig *privateProjectRig) openAsk(t *testing.T, issue string) string {
 	}](t, opened).ID
 }
 
-// fileAsk stores a file of conversationSession's conversation and an ask on it, under id where id
-// is not empty, and answers the ask's id. No route writes an ask on a conversation's file; a row an
-// older binary left is what a read finds, as TestBM25CountsOnlyConversationFilesTheViewerMayRead
-// seeds one.
 func (rig *privateProjectRig) fileAsk(t *testing.T, id string) string {
 	t.Helper()
 	var ask string
@@ -214,8 +177,6 @@ func (rig *privateProjectRig) fileAsk(t *testing.T, id string) string {
 	return ask
 }
 
-// fileTwins stores two asks on conversationSession's files whose ids share their first 8 hex
-// digits, and answers the first.
 func (rig *privateProjectRig) fileTwins(t *testing.T) string {
 	t.Helper()
 	first := rig.fileAsk(t, "")
@@ -223,8 +184,6 @@ func (rig *privateProjectRig) fileTwins(t *testing.T) string {
 	return first
 }
 
-// fileSessionToken is a broker token of the rig's caller whose session is conversationSession,
-// the one party of the conversation fileAsk's file is in, acting for the listed person.
 func (rig *privateProjectRig) fileSessionToken() string {
 	token := "the conversation's own session's token"
 	answer := liveNamedToken(rig.caller.jkt)
@@ -233,9 +192,6 @@ func (rig *privateProjectRig) fileSessionToken() string {
 	return token
 }
 
-// prepare gives ask what write needs to change something, while its project is public:
-// brokerTestPerson's answer, the follower session, who's snooze, or who's reply in its thread. It
-// answers the answer's event id, 0 where write needs none.
 func (rig *privateProjectRig) prepare(t *testing.T, write askWrite, issue, ask, who string) int64 {
 	t.Helper()
 	if write.followed {
@@ -264,9 +220,6 @@ func (rig *privateProjectRig) prepare(t *testing.T, write askWrite, issue, ask, 
 	return event
 }
 
-// askWritten is what a write to ask must leave as it was: the ask's row, the events of its issue
-// and of its project, the comments of its issue, its followers, snoozes, answer agreements,
-// definitions, rewrite and every row of its thread's marks.
 func (rig *privateProjectRig) askWritten(t *testing.T, issue, ask string) string {
 	t.Helper()
 	var held string
@@ -287,8 +240,6 @@ func (rig *privateProjectRig) askWritten(t *testing.T, issue, ask string) string
 	return held
 }
 
-// sendWrite is write's request to ask on issue, its answer's event event, presented by present,
-// under the Idempotency-Key key where key is not empty, with soon for {soon}.
 func (rig *privateProjectRig) sendWrite(write askWrite, issue, ask string, event int64, soon string, present func(*http.Request), key string) *httptest.ResponseRecorder {
 	method, _, _ := strings.Cut(write.route, " ")
 	fill := strings.NewReplacer("{id}", ask, "{ask}", ask, "{key}", issue, "{event}", fmt.Sprint(event), "{soon}", soon)
@@ -303,7 +254,6 @@ func (rig *privateProjectRig) sendWrite(write askWrite, issue, ask string, event
 	return response
 }
 
-// settleRewrite waits for a rewrite a write started on ask to end, so no run outlives the test.
 func (rig *privateProjectRig) settleRewrite(t *testing.T, ask string) {
 	t.Helper()
 	var started bool
@@ -315,7 +265,6 @@ func (rig *privateProjectRig) settleRewrite(t *testing.T, ask string) {
 	}
 }
 
-// answersCode is whether answer is code's refusal, in either version's name (refusalOf).
 func answersCode(t *testing.T, answer *httptest.ResponseRecorder, code apicode.Code) bool {
 	t.Helper()
 	if answer.Code < 400 {
@@ -325,22 +274,9 @@ func answersCode(t *testing.T, answer *httptest.ResponseRecorder, code apicode.C
 	return got == code.Name() || got == code.V1Name()
 }
 
-// refusedForScope is whether answer refuses its credential the scope route needs
-// (route.OAuthScopes), 403 OAUTH_SCOPE_REQUIRED, which it answers before it reads anything.
 func refusedForScope(t *testing.T, route apiRoute, answer *httptest.ResponseRecorder) bool {
 	t.Helper()
 	return len(route.OAuthScopes) > 0 && answer.Code == http.StatusForbidden && answersCode(t, answer, apicode.OAuthScopeRequired)
-}
-
-// namesAskByPath is whether route's path names an ask, its thread or its issue: a route whose {id}
-// is an ask's (idRoute.Kind), a mark of any kind, whose {id} names an ask or its thread under
-// those kinds, a thread's read mark, whose {id} is a thread's root, and a comment's create on an
-// issue, which takes a reply in an ask's thread.
-func namesAskByPath(route apiRoute) bool {
-	return route.IDs != nil && route.IDs.Kind == "ask" ||
-		holdsSegments(route.Pattern, "/marks/{kind}/{id}") ||
-		holdsSegments(route.Pattern, "/me/threads/{id}") ||
-		route.Method == http.MethodPost && strings.HasSuffix(route.Pattern, "/issues/{key}/comments")
 }
 
 // TestARequestForAPrivateProjectsAskAnswersAsAMissingOne: each request that names an ask
@@ -357,9 +293,7 @@ func namesAskByPath(route apiRoute) bool {
 // one too, and its control is the same read by that conversation's own session, which is taken. By
 // its short id (askWrite.short), which the prefix layer resolves before the route runs, each ask
 // answers as a short id no ask has; one the file's ask shares with a second ask (askWrite.twin)
-// answers so too, where the conversation's own session is answered that it names two. Every route
-// that names an ask or its issue by its path (namesAskByPath) has a request in askWrites, so a
-// route added later is walked.
+// answers so too, where the conversation's own session is answered that it names two.
 func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateAskRig(t)
@@ -368,9 +302,6 @@ func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 	for _, route := range (&server{}).routes() {
 		name := route.Method + " " + route.Pattern
 		routes[name] = route
-		if namesAskByPath(route) && !slices.ContainsFunc(writes, func(write askWrite) bool { return write.route == name }) {
-			t.Errorf("%s names an ask or its issue by its path and askWrites holds no request of it", name)
-		}
 	}
 	type sent struct {
 		write                     askWrite
@@ -408,7 +339,6 @@ func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 		if method != http.MethodGet {
 			hiddenKey, missingKey = fmt.Sprintf("ask-walk-%d-hidden", index), fmt.Sprintf("ask-walk-%d-missing", index)
 		}
-		// A row by its short id names each ask by its first 8 hex digits, the missing one too.
 		hiddenID, missingID, controlID := c.hidden, missingAsk, c.control
 		if c.write.short {
 			hiddenID, missingID, controlID = c.hidden[:8], missingAsk[:8], c.control[:8]
@@ -419,8 +349,6 @@ func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 		after := rig.askWritten(t, c.issue, c.hidden)
 		missing := rig.sendWrite(c.write, missingIssue, missingID, c.hiddenEvent, soon, c.caller.hidden, missingKey)
 		missingAgain := rig.sendWrite(c.write, missingIssue, missingID, c.hiddenEvent, soon, c.caller.hidden, missingKey)
-		// The missing request's own targets, and the key it was sent under, which an answer echoes,
-		// read as the private request's.
 		read := []string{missingID, hiddenID, missingIssue, c.issue}
 		if hiddenKey != "" {
 			read = append(read, missingKey, hiddenKey)

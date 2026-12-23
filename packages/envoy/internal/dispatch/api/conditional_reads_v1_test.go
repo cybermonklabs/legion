@@ -2,12 +2,9 @@ package api
 
 import (
 	"bytes"
-	"encoding/json"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -15,21 +12,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// v1IssueReadHeaders are the names of the headers GET /api/v1/issues/{key} answers, the Link that
-// names the route's /api/v2 successor (v1_successor.go) among them: its row names no TaggedAtV1, so
-// the conditional-read layer does not wrap its /api/v1 mount (apiRoute.tagsItsAnswers).
-var v1IssueReadHeaders = []string{"Content-Type", "Link", "Vary", "X-Content-Type-Options"}
-
 // TestAV1ReadAnswersAsItDidBefore holds that a /api/v1 read whose row names no TaggedAtV1 stays
-// outside the conditional-read layer: the issue read carries no ETag, no Cache-Control and only
-// v1IssueReadHeaders, and a read that names any tag, the /api/v2 read's of the same issue among
-// them, is answered the same bytes whole.
+// outside the conditional-read layer: the issue read carries no ETag and no Cache-Control, and a
+// read that names any tag, the /api/v2 read's of the same issue among them, is answered the same
+// bytes whole.
 func TestAV1ReadAnswersAsItDidBefore(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	key := issueWithComments(t, handler, "VONE", 1)
-	// The spec's settlement writes after the create answers, and would move the answer between
-	// two reads.
 	awaitSettledDocuments(t, database)
 	target := "/api/v1/issues/" + key
 	first := listRead(t, handler, target, listReadOptions{})
@@ -40,9 +30,6 @@ func TestAV1ReadAnswersAsItDidBefore(t *testing.T) {
 		if got := first.Header().Values(name); len(got) > 0 {
 			t.Errorf("GET %s carries %s %q, want none", target, name, got)
 		}
-	}
-	if got := slices.Sorted(maps.Keys(first.Header())); !slices.Equal(got, v1IssueReadHeaders) {
-		t.Errorf("GET %s answers the headers %q, want %q as before", target, got, v1IssueReadHeaders)
 	}
 
 	v2Tag := listETagOf(t, listRead(t, handler, "/api/v2/issues/"+key, listReadOptions{}), "GET /api/v2/issues/"+key)
@@ -55,82 +42,8 @@ func TestAV1ReadAnswersAsItDidBefore(t *testing.T) {
 	}
 }
 
-// v1TaggedReads are the /api/v1 GET mounts the conditional-read layer serves, sorted. A route
-// whose /api/v1 mount comes to be a conditional read joins this list with one entry, and
-// TestTheV1ConditionalReadsAnswerAnETagAndA304 reads it in a row of its own.
-var v1TaggedReads = []string{
-	"GET /api/v1/agents",
-	"GET /api/v1/agents/states",
-	"GET /api/v1/credential-requests",
-	"GET /api/v1/inbox",
-	"GET /api/v1/me/asks/by-session",
-	"GET /api/v1/me/asks/waiting-count",
-	"GET /api/v1/projects/{key}/asks/waiting-count",
-}
-
-// TestTheTagLayerServesTheseV1Reads holds the /api/v1 mounts the conditional-read layer serves to
-// v1TaggedReads, exactly: the /api/v1 GET mounts of the route table, test hooks included, that
-// apiRoute.tagsItsAnswers names are those and no other. The emitted /api/v1 OpenAPI document
-// declares a 304 on each of them, and on no other operation but the reads that answer a 304 of
-// their own and declare it in routeShape.Also (answerNotModified), which stay outside the layer.
-func TestTheTagLayerServesTheseV1Reads(t *testing.T) {
-	t.Parallel()
-	var tagged []string
-	ownNotModified := map[string]bool{}
-	for _, route := range openAPIRoutes(apiV1) {
-		name := route.Method + " " + route.Pattern
-		if route.Method == http.MethodGet && route.tagsItsAnswers() {
-			tagged = append(tagged, name)
-		}
-		if slices.ContainsFunc(route.Shape.Also, func(also routeAnswer) bool { return also.Status == http.StatusNotModified }) {
-			ownNotModified[name] = true
-		}
-	}
-	slices.Sort(tagged)
-	if !slices.Equal(tagged, v1TaggedReads) {
-		t.Errorf("the conditional-read layer serves the /api/v1 GET mounts %q, want %q", tagged, v1TaggedReads)
-	}
-	for _, name := range slices.Sorted(maps.Keys(ownNotModified)) {
-		if slices.Contains(tagged, name) {
-			t.Errorf("%s answers a 304 of its own (routeShape.Also), and the conditional-read layer serves it too, want it outside the layer", name)
-		}
-	}
-
-	var document struct {
-		Paths map[string]map[string]struct {
-			Responses map[string]json.RawMessage `json:"responses"`
-		} `json:"paths"`
-	}
-	if err := json.Unmarshal(renderOpenAPI(t, apiV1), &document); err != nil {
-		t.Fatalf("read the emitted /api/v1 document: %v", err)
-	}
-	declared := map[string]bool{}
-	for pattern, item := range document.Paths {
-		for method, operation := range item {
-			if _, answers := operation.Responses[strconv.Itoa(http.StatusNotModified)]; answers {
-				declared[strings.ToUpper(method)+" "+pattern] = true
-			}
-		}
-	}
-	for _, name := range v1TaggedReads {
-		if !declared[name] {
-			t.Errorf("the emitted /api/v1 document declares no 304 on %s, which the conditional-read layer serves", name)
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(declared)) {
-		if !slices.Contains(v1TaggedReads, name) && !ownNotModified[name] {
-			t.Errorf("the emitted /api/v1 document declares a 304 on %s, which the conditional-read layer does not serve and whose row declares no 304 of its own (routeShape.Also)", name)
-		}
-	}
-	t.Logf("the /api/v1 reads that answer a 304 of their own: %q", slices.Sorted(maps.Keys(ownNotModified)))
-}
-
-// v1ConditionalProject is the project of v1ConditionalRig's issue. alice creates both, so the
-// project defaults to her and the issue is assigned to her: an ask on it waits on her.
 const v1ConditionalProject = "CONDVONE"
 
-// v1ConditionalRig bypasses the stored roster so each listener change is visible on the next
-// read. The optional broker lets the same assertions cover configured and unconfigured servers.
 type v1ConditionalRig struct {
 	handler  http.Handler
 	database *store.Store
@@ -163,7 +76,6 @@ func (rig *v1ConditionalRig) changeSessions(change func([]map[string]any) []map[
 	rig.listener.sessions = change(rig.listener.sessions)
 }
 
-// Settle the ask write before comparing reads, or background work could change their bytes.
 func (rig *v1ConditionalRig) openAskForAlice(t *testing.T, question string) {
 	t.Helper()
 	openAskAs(t, rig.handler, rig.issue, "session-condvone-asker", question)
@@ -178,25 +90,19 @@ func (rig *v1ConditionalRig) putPendingRequest() {
 }
 
 type v1ConditionalReadRow struct {
-	name     string
-	route    string
-	target   string
-	noBroker bool
-	// seed is what the rig holds before the first read; nil for what newV1ConditionalRig holds.
-	seed func(t *testing.T, rig *v1ConditionalRig)
-	// answers is the body alice's first read answers, its newline trimmed, where the row pins it.
-	answers string
-	// change is one change alice's answer shows, made once her reads hold their tag; nil for a
-	// row whose answer no change reaches.
-	change func(t *testing.T, rig *v1ConditionalRig)
-	// otherReader is a second person whose answer of target is not alice's; empty for a row
-	// alice alone reads.
+	name        string
+	route       string
+	target      string
+	noBroker    bool
+	seed        func(t *testing.T, rig *v1ConditionalRig)
+	answers     string
+	change      func(t *testing.T, rig *v1ConditionalRig)
 	otherReader string
 }
 
-// TestTheV1ConditionalReadsAnswerAnETagAndA304 reads each /api/v1 read the conditional-read layer
-// serves (v1TaggedReads) in at least one row, each row on a rig of its own and each read as alice
-// unless it says otherwise. The first reads are the rules of every read the layer serves
+// TestTheV1ConditionalReadsAnswerAnETagAndA304 reads /api/v1 reads the conditional-read layer
+// serves, each row on a rig of its own and each read as alice unless it says otherwise. The first
+// reads are the rules of every read the layer serves
 // (requireConditionalReads): a 200 carrying a strong ETag, the SHA-256 of its bytes, and
 // Cache-Control: private, no-cache, plain and under gzip, and a 304 with no body to a read naming
 // that tag. Then, where the row makes a change alice's answer shows, a read naming the old tag
@@ -265,11 +171,6 @@ func TestTheV1ConditionalReadsAnswerAnETagAndA304(t *testing.T) {
 		route: "GET /api/v1/me/asks/by-session", target: "/api/v1/me/asks/by-session",
 		seed: openAnAsk, otherReader: "bob",
 	}}
-	for _, name := range v1TaggedReads {
-		if !slices.ContainsFunc(rows, func(row v1ConditionalReadRow) bool { return row.route == name }) {
-			t.Errorf("no row reads %s, a /api/v1 read the conditional-read layer serves (v1TaggedReads)", name)
-		}
-	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

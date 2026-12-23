@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// benchmarkFeedComment is the text every comment a feed benchmark seeds carries: a few hundred
-// bytes of the markdown an issue's activity actually holds, so the tree each event gains is the
-// size a reader of that feed is sent rather than a word's.
 const benchmarkFeedComment = `The deploy is **green** on staging.
 
 I read the ` + "`listIssueEvents`" + ` path again and the warm read spends its time finding the
@@ -70,8 +67,6 @@ func BenchmarkTheActivityFeedsWarmRead(b *testing.B) {
 	}
 }
 
-// benchmarkFeedRead is one warm read of a feed, with the trees header or without it, taking gzip
-// as a browser does.
 func benchmarkFeedRead(b *testing.B, handler http.Handler, target string, trees bool) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodGet, target, nil)
 	request.Header.Set("X-Dispatch-User", "alice")
@@ -84,7 +79,6 @@ func benchmarkFeedRead(b *testing.B, handler http.Handler, target string, trees 
 	return response
 }
 
-// benchmarkFeedProject records the project the benchmark's issues are opened in.
 func benchmarkFeedProject(b *testing.B, database *store.Store, key string) {
 	b.Helper()
 	if _, err := database.Pool.Exec(b.Context(),
@@ -93,8 +87,6 @@ func benchmarkFeedProject(b *testing.B, database *store.Store, key string) {
 	}
 }
 
-// benchmarkCommentFeed opens an issue, posts count comments on it, and answers the feed that
-// reads them: the one shape the bound was stated over.
 func benchmarkCommentFeed(b *testing.B, handler http.Handler, count int) string {
 	b.Helper()
 	key := benchmarkFeedIssue(b, handler, "A feed of comments")
@@ -106,9 +98,6 @@ func benchmarkCommentFeed(b *testing.B, handler http.Handler, count int) string 
 	return benchmarkFeedTarget(b, handler, key, map[string]int{"comment.created": count})
 }
 
-// benchmarkMixedFeed opens a second issue whose feed carries every shape a type-driven decode has
-// to tell apart: a comment's body, an ask's question, options, answer text and resolution reason,
-// a message's body, and the issue updates, which hold no stored text and are read not at all.
 func benchmarkMixedFeed(b *testing.B, handler http.Handler) string {
 	b.Helper()
 	key := benchmarkFeedIssue(b, handler, "A mixed feed")
@@ -150,7 +139,6 @@ func benchmarkMixedFeed(b *testing.B, handler http.Handler) string {
 	})
 }
 
-// benchmarkFeedIssue opens one issue of the benchmark's project.
 func benchmarkFeedIssue(b *testing.B, handler http.Handler, title string) string {
 	b.Helper()
 	response := benchmarkFeedWrite(b, handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -165,8 +153,6 @@ func benchmarkFeedIssue(b *testing.B, handler http.Handler, title string) string
 	return created.Key
 }
 
-// benchmarkFeedWrite makes one write through the server under benchmark and fails the benchmark
-// where it was not answered want.
 func benchmarkFeedWrite(b *testing.B, handler http.Handler, method, target string, body any, want int) *httptest.ResponseRecorder {
 	b.Helper()
 	encoded, err := json.Marshal(body)
@@ -184,9 +170,6 @@ func benchmarkFeedWrite(b *testing.B, handler http.Handler, method, target strin
 	return response
 }
 
-// benchmarkFeedTarget is the issue's feed as the page reads it - its newest page, newest first -
-// checked before it is measured: the read answers one page holding at least the events seeded for
-// each type, so a benchmark can never report the cost of a feed that lost them.
 func benchmarkFeedTarget(b *testing.B, handler http.Handler, key string, want map[string]int) string {
 	b.Helper()
 	target := "/api/v1/issues/" + key + "/events?order=desc&limit=200"
@@ -214,8 +197,6 @@ func benchmarkFeedTarget(b *testing.B, handler http.Handler, key string, want ma
 	return target
 }
 
-// gunzipBenchmarkFeed is the feed's bytes, decompressed where the answer took the gzip the read
-// offered.
 func gunzipBenchmarkFeed(b *testing.B, response *httptest.ResponseRecorder) []byte {
 	b.Helper()
 	if response.Header().Get("Content-Encoding") != "gzip" {
