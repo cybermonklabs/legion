@@ -442,4 +442,817 @@ def settledWorkerRun (merge : OpaqueMerge.State) : Runner Original :=
 #print axioms settledWorkerTail
 #print axioms settledWorkerRun
 
+private theorem cyclePhaseRange (n : Nat) :
+    n%5 = 0 ∨ n%5 = 1 ∨ n%5 = 2 ∨ n%5 = 3 ∨ n%5 = 4 := by omega
+
+theorem settledWorkerNeverJoint (merge : OpaqueMerge.State) (n : Nat) :
+    let s := (settledWorkerTail merge).state n
+    ¬ ((∀ cursor, s.gap = some cursor → cursor.connected = true) ∧
+      (s.native.drain.ledger s.fleet 0).process ≠ .crashed) := by
+  change ¬ ((∀ cursor, (cycleState merge (n/5) (n%5)).gap = some cursor → cursor.connected = true) ∧ _)
+  rcases cyclePhaseRange n with p | p | p | p | p <;> rw [p]
+  · exact fun joint => Bool.noConfusion (joint.1 (cycleCursor merge (n/5) 0) rfl)
+  · exact fun joint => Bool.noConfusion (joint.1 (cycleCursor merge (n/5) 1) rfl)
+  · exact fun joint => joint.2 rfl
+  · exact fun joint => joint.2 rfl
+  · exact fun joint => Bool.noConfusion (joint.1 (cycleCursor merge (n/5) 4) rfl)
+
+theorem settledWorkerStillOwed (merge : OpaqueMerge.State) (n : Nat) :
+    WorkerOwed ((settledWorkerTail merge).state n) workerRoot 4 ∧
+    (fleet ((settledWorkerTail merge).state n)).startsOpen := by
+  let s := (settledWorkerTail merge).state n
+  have authorized : RuleRunner.currentWorkerAuthorization s.native.drain s.fleet workerRoot 4 := by
+    change RuleRunner.currentWorkerAuthorization (cycleState merge (n/5) (n%5)).native.drain _ workerRoot 4
+    rcases cyclePhaseRange n with p | p | p | p | p <;> rw [p] <;>
+      exact R12a.workerTapeNativeAuthorization merge
+  have native : RuleRunner.nativeDeciderOwns s.native.drain s.fleet workerRoot := by
+    change RuleRunner.nativeDeciderOwns (cycleState merge (n/5) (n%5)).native.drain _ workerRoot
+    rcases cyclePhaseRange n with p | p | p | p | p <;> rw [p] <;>
+      exact ⟨workerRow, rfl, rfl, rfl, rfl, rfl⟩
+  exact ⟨⟨⟨workerRow, rfl, rfl, Or.inl rfl⟩, ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩,
+    rfl, native, authorized⟩, ⟨1, rfl⟩⟩
+
+private theorem workerRunStateAtTail (merge : OpaqueMerge.State) (n : Nat) :
+    (settledWorkerRun merge).state (25+n) = (settledWorkerTail merge).state n :=
+  (settledWorkerPrefix merge).joinStateAtTail (settledWorkerTail merge) rfl rfl rfl n
+
+theorem settledWorkerRunNoJoint (merge : OpaqueMerge.State) (input : InputTrace) :
+    ¬ JointLaunchAvailability (settledWorkerRun merge) (project (settledWorkerRun merge) input)
+      (.worker workerRoot 4) := by
+  intro joint
+  have recurring (k : Nat) (_ : 25 ≤ k) :
+      ∃ m ≥ k, LaunchRunnable (settledWorkerRun merge) (project (settledWorkerRun merge) input) m
+        (.worker workerRoot 4) := by
+    refine ⟨25+k, by omega, ?_⟩
+    change WorkerOwed ((settledWorkerRun merge).state (25+k)) workerRoot 4 ∧
+      (fleet ((settledWorkerRun merge).state (25+k))).startsOpen
+    rw [workerRunStateAtTail]
+    exact settledWorkerStillOwed merge k
+  obtain ⟨m, after, _, online, up⟩ := joint 25 recurring 25 (Nat.le_refl _)
+  obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le after
+  rw [workerRunStateAtTail] at online up
+  exact settledWorkerNeverJoint merge k ⟨online, up⟩
+
+theorem settledWorkerRunNeverAllocates (merge : OpaqueMerge.State) (n : Nat) (after : 25 ≤ n) :
+    WorkerOwed ((settledWorkerRun merge).state n) workerRoot 4 ∧
+      ¬ Seen (settledWorkerRun merge) n (.worker workerRoot 4) := by
+  obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le after
+  have tag := (settledWorkerPrefix merge).joinEventAtTail (settledWorkerTail merge) rfl rfl rfl k
+  refine ⟨workerRunStateAtTail merge k ▸ (settledWorkerStillOwed merge k).1, ?_⟩
+  unfold Seen settledWorkerRun
+  rw [tag]
+  change timedEvent (cycleEvent merge (k/5) (k%5)) ≠ some (.worker workerRoot 4)
+  rcases cyclePhaseRange k with phase | phase | phase | phase | phase <;> rw [phase] <;> intro impossible <;>
+    cases impossible
+
+#print axioms settledWorkerNeverJoint
+#print axioms settledWorkerStillOwed
+#print axioms settledWorkerRunNoJoint
+#print axioms settledWorkerRunNeverAllocates
+
+private inductive WorkerSample : Nat → Part → RuleRunner.Event → Option RuleRunner.SenderAction → Prop where
+  | create {n} : WorkerSample n .dispatch (.gap (.fleet (.base (.engine (.engine (.create 0)))))) none
+  | eligible {n} verdict : WorkerSample n .dispatch (.eligibility verdict) none
+  | reserve {n} : WorkerSample n .daemon (.gap (.fleet (.base (.admission (.reserve 3))))) none
+  | grant {n} : WorkerSample n .dispatch (.gap (.fleet (.base (.admission (.reply 3))))) none
+  | offer {n} : WorkerSample n .dispatch (.sender (.offer (.grant 3))) (some (.offer (.grant 3)))
+  | arrive : WorkerSample 5 .daemon (.sender (.arrive (.grant 3))) (some (.arrive (.grant 3)))
+  | receive {n} : WorkerSample n .daemon (.sender (.receive (.grant 3))) (some (.receive (.grant 3)))
+  | reconnect {n} mark : WorkerSample n .daemon (.gap (.reconnect mark)) none
+  | start {n} : WorkerSample n .daemon (.gap (.fleet (.start workerRoot 3))) none
+  | send {n} : WorkerSample n .daemon (.gap (.fleet (.send 3))) none
+  | ready : WorkerSample 10 .daemon (.ingress (.ready 3)) none
+  | accept : WorkerSample 11 .daemon (.acceptReady 3) none
+  | openChoice {n} id : WorkerSample n .dispatch (.openChoice workerRoot id) none
+  | readChoice {n} : WorkerSample n .daemon (.dutyInput (.work 4) 3) none
+  | decideWork {n} : WorkerSample n .agent (.gap (.fleet (.base (.engine (.engine (.workDecided 4)))))) none
+  | enqueue {n} duty : WorkerSample n .daemon (.gap (.fleet (.base (.work (.enqueue 6 duty))))) none
+  | workReply {n} : WorkerSample n .dispatch (.gap (.fleet (.base (.work (.answer 6))))) none
+  | begin {n} : WorkerSample n .daemon (.gap (.fleet (.beginRelease 1))) none
+  | releaseEnd {n} : WorkerSample n .daemon (.releaseEndInput 1) none
+  | finish {n} : WorkerSample n .daemon (.gap (.fleet (.finishRelease 1))) none
+  | architectEnd {n} : WorkerSample n .daemon (.gap (.fleet (.base endAction))) none
+  | disconnect {n} : WorkerSample n .daemon (.gap .disconnect) none
+  | crash {n} : WorkerSample n .dispatch (.drain (.crash 0)) none
+  | tick {n} : WorkerSample n .daemon (.gap (.fleet .tick)) none
+  | boot {n} : WorkerSample n .dispatch (.drain (.boot 0)) none
+
+private theorem workerSample (merge : OpaqueMerge.State) (n : Nat) :
+    let r := settledWorkerRun merge
+    WorkerSample n (r.owner n) (r.event n) (r.senderEvent n) := by
+  let tape := settledWorkerPrefix merge
+  let tail := settledWorkerTail merge
+  change WorkerSample n ((tape.join tail rfl rfl rfl).owner n)
+    ((tape.join tail rfl rfl rfl).event n) ((tape.join tail rfl rfl rfl).senderEvent n)
+  by_cases early : n < 25
+  · obtain ⟨part, event, sender⟩ := (tape.joinBefore tail rfl rfl rfl).2 n early
+    rw [part, event, sender]
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | rest
+    · exact .create
+    · exact .eligible _
+    · exact .reserve
+    · exact .grant
+    · exact .offer
+    · exact .arrive
+    · exact .receive
+    · exact .reconnect _
+    · exact .start
+    · exact .send
+    · exact .ready
+    · exact .accept
+    · exact .openChoice 4
+    · exact .readChoice
+    · exact .decideWork
+    · exact .enqueue _
+    · exact .workReply
+    · exact .begin
+    · exact .releaseEnd
+    · exact .finish
+    · exact .openChoice 5
+    · exact .architectEnd
+    · exact .disconnect
+    · exact .crash
+    · exact .boot
+    · omega
+  · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (Nat.le_of_not_gt early)
+    rw [tape.joinOwnerAtTail tail rfl rfl rfl k, tape.joinEventAtTail tail rfl rfl rfl k,
+      tape.joinSenderEventAtTail tail rfl rfl rfl k]
+    change WorkerSample (25+k) (cycleOwner (k%5)) (cycleEvent merge (k/5) (k%5)) none
+    rcases cyclePhaseRange k with p | p | p | p | p <;> rw [p]
+    · exact .crash
+    · exact .reconnect _
+    · exact .tick
+    · exact .disconnect
+    · exact .boot
+
+private def workerEntry : RuleRunner.Event → Option Input
+  | .gap (.fleet (.base (.engine (.engine (.create i))))) => some (.dispatch (.base (.engine (.engine (.create i)))))
+  | .gap (.fleet (.base (.engine (.engine (.workDecided id))))) =>
+    some (.agent (.base (.engine (.engine (.workDecided id)))))
+  | .ingress (.ready id) => some (.ready id)
+  | .gap (.fleet (.beginRelease n)) => some (.releaseBegin n)
+  | .releaseEndInput n => some (.releaseEnd n)
+  | .gap .disconnect => some .disconnect
+  | .sender (.arrive request) => some (.senderAccepted request)
+  | other => nativeInputAt other
+
+private structure WorkerInputFacts (n : Nat) (p : Part) (event : RuleRunner.Event)
+    (tag : Option RuleRunner.SenderAction) : Prop where
+  nativeRead : ∀ i, nativeInputAt event = some i → workerEntry event = some i
+  nativeWrite : ∀ i, i.isNativeIntake → workerEntry event = some i → nativeInputAt event = some i
+  ready : ∀ id, workerEntry event = some (.ready id) ↔ event = .ingress (.ready id)
+  readySample : ∀ id, event = .ingress (.ready id) → n = 10 ∧ id = 3
+  noStop : ∀ stop, workerEntry event ≠ some (.stopFeed stop) ∧ event ≠ .ingress (.stopFeed stop)
+  connected : ∀ id, timedEvent event = some (.connected id) → n = 11 ∧ id = 3
+  noAsk : ∀ ask, timedEvent event ≠ some (.base (.engine (.engine (.answerAsk ask))))
+  begin : ∀ id, timedEvent event = some (.beginRelease id) → workerEntry event = some (.releaseBegin id)
+  releaseEnd : ∀ id, workerEntry event = some (.releaseEnd id) ↔ event = .releaseEndInput id
+  noWireLoss : ∀ id, event ≠ .request (.lose id)
+  disconnect : event = .gap .disconnect → workerEntry event = some .disconnect
+  agent : ∀ e, tag = none → p = .agent → timedEvent event = some e → workerEntry event = some (.agent e)
+  arrival : ∀ req, tag = some (.arrive req) → workerEntry event = some (.senderAccepted req)
+  arrivalSample : ∀ req, workerEntry event = some (.senderAccepted req) → n = 5 ∧ req = .grant 3
+  noReplyLoss : ∀ req, tag ≠ some (.lose req)
+  noSilence : ∀ req, tag ≠ some (.silence req)
+  noController : p ≠ .controller
+  dispatch : ∀ e, p = .dispatch → timedEvent event = some e → DispatchCommand e → workerEntry event = some (.dispatch e)
+
+private theorem inputFacts {n p event tag} (label : WorkerSample n p event tag) :
+    WorkerInputFacts n p event tag := by
+  cases label <;> constructor <;>
+    simp [workerEntry, nativeInputAt, Input.isNativeIntake, timedEvent, RuleRunner.Event.capturedFleet,
+      RuleRunner.EligibilityVerdict.event, DispatchCommand, endAction]
+  all_goals intro i native equal; cases equal; cases native
+
+def settledWorkerInputs (merge : OpaqueMerge.State) : InputTrace :=
+  FairContinuation.sampleScript (fun n => workerEntry ((settledWorkerRun merge).event n)) (fun _ => true) {}
+
+theorem settledWorkerCausal (merge : OpaqueMerge.State) :
+    CausalInputs (settledWorkerRun merge) (settledWorkerInputs merge) := by
+  let r := settledWorkerRun merge
+  let input := settledWorkerInputs merge
+  have entry (n : Nat) : input.at n = workerEntry (r.event n) := by simp [input, settledWorkerInputs, r]
+  have fact (n : Nat) := inputFacts (workerSample merge n)
+  refine ⟨⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+    FairContinuation.sampleScriptDelivers (by intro _ _ _ _; rfl),
+    FairContinuation.sampleScriptListed, FairContinuation.sampleScriptOrdered, rfl⟩, ?_, ?_, ?_⟩
+  · intro n i seen; rw [entry]; exact (fact n).nativeRead i seen
+  · intro n i native seen; rw [entry] at seen; exact (fact n).nativeWrite i native seen
+  · intro n id; rw [entry]; exact (fact n).ready id
+  · intro n stop; rw [entry]; exact ⟨fun h => ((fact n).noStop stop).1 h |>.elim,
+      fun h => ((fact n).noStop stop).2 h |>.elim⟩
+  · intro n id seen
+    obtain ⟨rfl, rfl⟩ := (fact n).connected id seen
+    exact ⟨10, by decide, rfl⟩
+  · intro n ask seen; exact ((fact n).noAsk ask seen).elim
+  · intro n id seen; rw [entry]; exact Or.inl ((fact n).begin id seen)
+  · intro n id; rw [entry]; exact (fact n).releaseEnd id
+  · intro n id seen; exact ((fact n).noWireLoss id seen).elim
+  · intro n seen; rw [entry]; exact (fact n).disconnect seen
+  · intro n e tag owner seen; rw [entry]; exact (fact n).agent e tag owner seen
+  · intro n req seen; rw [entry]; exact (fact n).arrival req seen
+  · intro n req seen; exact ((fact n).noReplyLoss req seen).elim
+  · intro n req seen; exact ((fact n).noSilence req seen).elim
+  · intro n e owner _; exact ((fact n).noController owner).elim
+  · intro n e owner seen command; rw [entry]; exact (fact n).dispatch e owner seen command
+  · intro n id seen
+    obtain ⟨rfl, rfl⟩ := (fact n).readySample id seen
+    exact ⟨9, by decide, workerRoot, rfl, rfl, rfl⟩
+  · intro n stop seen; exact ((fact n).noStop stop).2 seen |>.elim
+  · intro n req seen
+    rw [entry] at seen
+    obtain ⟨rfl, rfl⟩ := (fact n).arrivalSample req seen
+    exact ⟨5, Nat.le_refl _, by intro impossible; cases impossible⟩
+
+#print axioms settledWorkerCausal
+
+private abbrev TailState (merge : OpaqueMerge.State) (n : Nat) := (settledWorkerTail merge).state n
+
+private theorem tailAttemptEnded (merge : OpaqueMerge.State) (n id : Nat) (a : Attempt)
+    (found : (world (TailState merge n)).daemon.attempts id = some a) : a.phase = .ended := by
+  change put (put (fun _ => none) 3 (some (⟨workerRoot, .architect, .running⟩ : Attempt))) 3
+    (some (⟨workerRoot, .architect, .ended⟩ : Attempt)) id = some a at found
+  by_cases here : id = 3
+  · subst id
+    have equal := Option.some.inj found
+    exact congrArg Attempt.phase equal.symm
+  · simp [put, here] at found
+
+private theorem tailNoLive (merge : OpaqueMerge.State) (n id : Nat) {key phase role}
+    (alive : phase ≠ .ended) (found : (world (TailState merge n)).daemon.attempts id = some ⟨key, role, phase⟩) : False :=
+  alive (tailAttemptEnded merge n id _ found)
+
+private theorem tailNoCurrentReader (merge : OpaqueMerge.State) (n id : Nat) (key : EscalationKey)
+    (reader : (world (TailState merge n)).currentArchitect key id) : False :=
+  tailNoLive merge n id (by decide) reader.2
+
+private theorem tailOnlyRoot (merge : OpaqueMerge.State) (n issue : Nat) {row : Issue}
+    (found : (world (TailState merge n)).dispatch.issues issue = some row) : issue = 0 := by
+  by_cases root : issue = 0
+  · exact root
+  · change put (put (fun _ => none) 0 _) 0 _ issue = some row at found
+    simp [put, root] at found
+
+private theorem tailGap (merge : OpaqueMerge.State) (n : Nat) :
+    ∃ cursor, (TailState merge n).gap = some cursor := ⟨_, rfl⟩
+
+private theorem tailConfigured (merge : OpaqueMerge.State) (n : Nat) :
+    (TailState merge n).native.limits = some {} := by
+  change (cycleState merge (n/5) (n%5)).native.limits = some {}
+  rcases cyclePhaseRange n with p | p | p | p | p <;> rw [p] <;> rfl
+
+private theorem tailNoStartEdge (merge : OpaqueMerge.State) (n id : Nat) (key : EscalationKey)
+    {event next} (label : timedEvent event = some (.start key id))
+    (move : RuleRunner.Step Original (TailState merge n) .daemon event next) : False := by
+  obtain ⟨cursor, tracked⟩ := tailGap merge n
+  rcases architectStartRoute label with rfl | rfl
+  · cases move <;> cases tracked.symm.trans (by assumption : (TailState merge n).gap = none)
+  obtain ⟨online, up, row, found⟩ := trackedArchitectUsesJointWindow tracked (tailConfigured merge n) move
+  have root := tailOnlyRoot merge n key.issue found
+  exact settledWorkerNeverJoint merge n
+    ⟨fun other seen => Option.some.inj (seen.symm.trans tracked) ▸ online, root ▸ up⟩
+
+private theorem tailNoWorkerEdge (merge : OpaqueMerge.State) (n id : Nat) (key : EscalationKey)
+    {next} (move : RuleRunner.Step Original (TailState merge n) .daemon (.gap (.fleet (.worker key id))) next) : False := by
+  obtain ⟨cursor, tracks⟩ := tailGap merge n
+  have cfg := tailConfigured merge n
+  obtain ⟨online, up⟩ := trackedWorkerUsesJointWindow tracks cfg move
+  have root : key.issue = 0 := by
+    cases move
+    rename_i actual step keeps parent native drain
+    have owned : RuleRunner.nativeDeciderOwns (TailState merge n).native.drain (TailState merge n).fleet key := by
+      have full : Original.allowsNormal (TailState merge n).native ∧
+          Original.permitsCompetingStart (TailState merge n) ∧
+          Original.permitsEpoch (TailState merge n).fleet key ∧
+          (RuleRunner.nativeDeciderOwns (TailState merge n).native.drain (TailState merge n).fleet key ∨
+            Original.authorsForeignStart = true) ∧ _ := by
+        simpa only [RuleRunner.Rules.permitsNativeGap, RuleRunner.Rules.permitsNativeFleet, cfg] using native
+      rcases full.2.2.2.1 with owned | fault
+      · exact owned
+      · cases fault
+    obtain ⟨_, found, _⟩ := owned
+    exact tailOnlyRoot merge n _ found
+  exact settledWorkerNeverJoint merge n
+    ⟨fun other seen => Option.some.inj (seen.symm.trans tracks) ▸ online, root ▸ up⟩
+
+private def WorkerServiceTag (e : TimedFleet.Event) : Prop :=
+  DaemonHandler e ∨ DispatchHandler e ∨ (∃ id, e = .base (.engine (.engine (.commitAsk id)))) ∨
+    ∃ id duty, e = .base (.work (.enqueue id duty))
+
+private theorem workerTimedRoute {label : RuleRunner.Event} {event : TimedFleet.Event}
+    (seen : timedEvent label = some event) (handler : WorkerServiceTag event) :
+    label = .fleet event ∨ label = .gap (.fleet event) := by
+  cases label <;> try contradiction
+  case fleet tag => exact Or.inl (congrArg RuleRunner.Event.fleet (Option.some.inj seen))
+  case gap tag =>
+    cases tag <;> try contradiction
+    exact Or.inr (congrArg (fun t => RuleRunner.Event.gap (.fleet t)) (Option.some.inj seen))
+  case eligibility =>
+    simp [timedEvent, RuleRunner.Event.capturedFleet, RuleRunner.EligibilityVerdict.event] at seen
+    subst event
+    simp [WorkerServiceTag, DaemonHandler, DispatchHandler] at handler
+  case dutyInput duty id =>
+    cases duty <;> try contradiction
+    have same := Option.some.inj seen
+    subst event
+    simp [WorkerServiceTag, DaemonHandler, DispatchHandler] at handler
+  case duties e =>
+    cases e <;> try contradiction
+    all_goals try (cases ‹NativeDuties.Duty› <;> try contradiction)
+    all_goals
+      have same := Option.some.inj seen
+      subst event
+      simp [WorkerServiceTag, DaemonHandler, DispatchHandler] at handler
+  all_goals
+    have same := Option.some.inj seen
+    subst event
+    simp [WorkerServiceTag, DaemonHandler, DispatchHandler] at handler
+
+private theorem workerTailNoAdmission (merge : OpaqueMerge.State) (n : Nat) {p e t}
+    (tag : WorkerServiceTag (.base (.admission e)))
+    (move : Admission.Step (fleet (TailState merge n)).admission p e t) : False := by
+  cases move <;> simp [WorkerServiceTag, DaemonHandler, DispatchHandler] at tag
+  case reserve =>
+    have room : (fleet (TailState merge n)).occupied.length < (fleet (TailState merge n)).engine.capacity := by assumption
+    exact (Nat.lt_irrefl 1) room
+  case answer =>
+    expose_names
+    have same : id = 3 := by
+      apply Classical.byContradiction
+      intro different
+      change put (fun _ => none) 3 _ id = some r at sent
+      simp [put, different] at sent
+    subst id
+    cases unanswered
+  case release =>
+    expose_names
+    have same : r = (⟨3, workerRoot, ⟨1, 0⟩, .needsGrant⟩ : Admission.Reservation) := List.mem_singleton.mp held
+    subst r
+    rcases reason with ⟨_, refused⟩ | ⟨row, found, bad⟩
+    · cases refused
+    · have equal : workerRow = row := Option.some.inj found.symm |>.symm
+      subst row
+      exact bad rfl
+
+private theorem workerTailNoEngine (merge : OpaqueMerge.State) (n : Nat) {p e t}
+    (tag : WorkerServiceTag (.base (.engine e)))
+    (move : Engine.V7.Step (fleet (TailState merge n)).engine p e t) : False := by
+  cases move <;> simp [WorkerServiceTag, DaemonHandler, DispatchHandler] at tag
+  case engine =>
+    cases ‹Move _ _ _ _› <;> try solve | simp at tag
+    case wakePersonWait => cases (by assumption : (world (TailState merge n)).daemon.personWaits _ = some _)
+    case nudgeArchitect => exact tailNoLive merge n _ (by decide) (by assumption)
+    case commitAsk => cases (by assumption : (world (TailState merge n)).agents.personAskIntents _ = some _)
+  case overdueChild | reportRepeatedFailure =>
+    have parent := ‹ParentDutyKey.current _ _›.1
+    have absent (i : Nat) : (world (TailState merge n)).dispatch.parents i = none := by
+      change put (fun _ => none) 0 none i = none
+      simp [put]
+    cases (absent _).symm.trans parent
+  case commitDuty | refuseStaleDuty | rearmDuty =>
+    cases (by assumption : (fleet (TailState merge n)).engine.pending _ = some _)
+  case commitParentChoice | stopForChild =>
+    cases (by assumption : (fleet (TailState merge n)).engine.parentChoices _ = some _)
+  case cancelParentChoice => cases (by assumption : ((fleet (TailState merge n)).engine.owed _).isSome = true)
+  case commitParentEffect => cases (by assumption : (fleet (TailState merge n)).engine.decisions _ = some _)
+
+private theorem tailDecisionOnly (merge : OpaqueMerge.State) (n id : Nat) {decision : AuthoredDecision}
+    (found : (world (TailState merge n)).agents.decisions id = some decision) : id = 4 := by
+  by_cases equal : id = 4
+  · exact equal
+  · change put (fun _ => none) 4 _ id = some decision at found
+    simp [put, equal] at found
+
+private theorem workerTailNoWork (merge : OpaqueMerge.State) (n : Nat) {p e t}
+    (tag : WorkerServiceTag (.base (.work e))) (move : WorkStep (fleet (TailState merge n)).work p e t) : False := by
+  cases move <;> simp [WorkerServiceTag, DaemonHandler, DispatchHandler] at tag
+  case enqueue =>
+    expose_names
+    cases duty with
+    | deliver report =>
+      obtain ⟨_, _, present, _⟩ := ‹(DispatchDuty.deliver report).effect.ready _›
+      cases present
+    | commit obligation decision =>
+      obtain ⟨_, _, _, _, found, _, unanswered, _⟩ := ‹(DispatchDuty.commit obligation decision).effect.ready _›
+      have equal := tailDecisionOnly merge n obligation found
+      subst obligation
+      cases unanswered
+  all_goals
+    expose_names
+    have same : id = 6 := by
+      apply Classical.byContradiction
+      intro other
+      change put (fun _ => none) 6 _ id = some duty at sent
+      simp [put, other] at sent
+    subst id
+    cases pending
+
+private theorem workerTailNoTimedHandler (merge : OpaqueMerge.State) (n : Nat) {p label event next}
+    (move : RuleRunner.Step Original (TailState merge n) p label next) (seen : timedEvent label = some event)
+    (tag : WorkerServiceTag event) : False := by
+  obtain ⟨cursor, tracked⟩ := tailGap merge n
+  rcases workerTimedRoute seen tag with rfl | rfl
+  · cases move <;> cases tracked.symm.trans (by assumption : (TailState merge n).gap = none)
+  by_cases worker : ∃ key id, event = .worker key id
+  · obtain ⟨key, id, rfl⟩ := worker
+    have daemon : p = .daemon := by
+      cases move
+      cases ‹GapControls.Step _ _ _ _ _›
+      cases ‹TimedFleet.Step _ _ _ _›
+      rfl
+    subst p
+    exact tailNoWorkerEdge merge n id key move
+  have timedMove : TimedFleet.Step (TailState merge n).fleet p event next.fleet := by
+    cases move
+    case gapDropChildFailureDuty =>
+      cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
+    cases ‹GapControls.Step _ _ _ _ _›
+    assumption
+  cases timedMove <;> try solve | simp [WorkerServiceTag, DaemonHandler, DispatchHandler] at tag
+  case base =>
+    cases ‹Fleet.Step _ _ _ _› <;> try solve | simp [WorkerServiceTag, DaemonHandler, DispatchHandler] at tag
+    case admission => exact workerTailNoAdmission merge n tag (by assumption)
+    case engine => exact workerTailNoEngine merge n tag (by assumption)
+    case work => exact workerTailNoWork merge n tag (by assumption)
+    case terminal =>
+      cases ‹TerminalStep _ _ _ _› <;> try solve | simp [WorkerServiceTag, DaemonHandler, DispatchHandler] at tag
+      all_goals cases (by assumption : (fleet (TailState merge n)).finalRequests _ = some _)
+  case worker => exact worker ⟨_, _, rfl⟩
+  case send | timeout | retire =>
+    have attempt := (‹(TailState merge n).fleet.pending _ _›).2.2
+    exact tailNoLive merge n _ (by decide) attempt
+  case finishRelease =>
+    cases ‹Fleet.Step _ _ _ _›
+    cases (by assumption : (fleet (TailState merge n)).release = .active _)
+
+private theorem noRecurringWorkerService (merge : OpaqueMerge.State) {p label}
+    (blocked : ∀ n e t, label e → RuleRunner.Step Original (TailState merge n) p e t → False) :
+    Services (settledWorkerTail merge) p label := by
+  intro n recurring
+  obtain ⟨m, _, e, t, selected, taken, _⟩ := recurring n (Nat.le_refl _)
+  exact (blocked m e t selected taken).elim
+
+private theorem workerTimedFamily (merge : OpaqueMerge.State) {p label}
+    (selects : ∀ e, label e → ∃ event, timedEvent e = some event ∧ WorkerServiceTag event) :
+    Services (settledWorkerTail merge) p label := by
+  apply noRecurringWorkerService merge
+  intro n e next chosen taken
+  obtain ⟨event, seen, tag⟩ := selects e chosen
+  exact workerTailNoTimedHandler merge n taken seen tag
+
+private theorem tailLedgerOutside (merge : OpaqueMerge.State) (n i : Nat) (other : i ≠ 0) :
+    let s := TailState merge n
+    (s.native.drain.ledger s.fleet i).process = .running ∧
+      ∃ mode, (s.native.drain.ledger s.fleet i).phase = .active mode := by
+  let s := TailState merge n
+  have blank : s.native.drain.control i = none := by
+    change (cycleState merge (n/5) (n%5)).native.drain.control i = none
+    rcases cyclePhaseRange n with p | p | p | p | p <;> rw [p] <;>
+      change put _ 0 _ i = none <;> simp [put, other]
+  have absent : (world s).dispatch.issues i = none := by
+    change put (put (fun _ => none) 0 _) 0 _ i = none
+    simp [put, other]
+  dsimp only
+  change (s.native.drain.ledger s.fleet i).process = .running ∧ _
+  unfold NativeDrain.State.ledger
+  rw [blank, show (NativeDrain.world s.fleet).dispatch.issues i = none from absent]
+  exact ⟨rfl, _, rfl⟩
+
+private theorem tailActivePhase (merge : OpaqueMerge.State) (n i : Nat) :
+    let s := TailState merge n
+    ∃ mode, (s.native.drain.ledger s.fleet i).phase = .active mode := by
+  by_cases root : i = 0
+  · subst i
+    change ∃ mode, ((cycleState merge (n/5) (n%5)).native.drain.ledger
+      (cycleState merge (n/5) (n%5)).fleet 0).phase = .active mode
+    rcases cyclePhaseRange n with p | p | p | p | p <;> rw [p] <;> exact ⟨.a2, rfl⟩
+  · exact (tailLedgerOutside merge n i root).2
+
+private theorem tailNoDrain (merge : OpaqueMerge.State) (n i : Nat) :
+    ¬ NativeDrain.InDrain (TailState merge n).native.drain (TailState merge n).fleet i := by
+  obtain ⟨_, active⟩ := tailActivePhase merge n i
+  rintro ⟨_, _, _, draining⟩
+  cases active.symm.trans draining
+
+private theorem tailRequestService (merge : OpaqueMerge.State) (p : Part) (event : RequestTransport.Event) :
+    Services (settledWorkerTail merge) p (· = .request event) := by
+  apply noRecurringWorkerService merge
+  intro n label next equal move
+  subst label
+  cases move
+  cases (by assumption : (TailState merge n).request = some _)
+
+private theorem tailNoSavedReady (merge : OpaqueMerge.State) (n id : Nat) :
+    (TailState merge n).native.savedReady id = none := by
+  change (cycleState merge (n/5) (n%5)).native.savedReady id = none
+  rcases cyclePhaseRange n with p | p | p | p | p <;> rw [p] <;> rfl
+
+private theorem tailNilFinalization (merge : OpaqueMerge.State) (n : Nat) :
+    (TailState merge n).native.finalization = {} := by
+  change (cycleState merge (n/5) (n%5)).native.finalization = {}
+  rcases cyclePhaseRange n with p | p | p | p | p <;> rw [p] <;> rfl
+
+private theorem tailNoSessionFailure (merge : OpaqueMerge.State) (n attempt : Nat) :
+    (TailState merge n).native.duties.failures attempt = none := by
+  change (cycleState merge (n/5) (n%5)).native.duties.failures attempt = none
+  rcases cyclePhaseRange n with p | p | p | p | p <;> rw [p] <;> rfl
+
+private theorem tailNoNewChoice (merge : OpaqueMerge.State) (n : Nat) (key : EscalationKey)
+    (idle : NativeChoice.idleScope (TailState merge n).fleet key) : False := by
+  obtain ⟨row, found, keyed, _⟩ := idle.1
+  have root := tailOnlyRoot merge n key.issue found
+  have rowAt : (world (TailState merge n)).dispatch.issues 0 = some workerRow := rfl
+  change (world (TailState merge n)).dispatch.issues key.issue = some row at found
+  rw [root] at found
+  have exactRow := Option.some.inj (rowAt.symm.trans found)
+  subst row
+  have exactKey : key = workerRoot := by rw [keyed, root]; rfl
+  subst key
+  exact idle.2.2.2.2 (.work 5) ⟨_, rfl, rfl, rfl⟩
+
+private theorem tailReconnect (merge : OpaqueMerge.State) :
+    Services (settledWorkerTail merge) .daemon (fun event => ∃ watermark, event = .gap (.reconnect watermark)) := by
+  intro n _
+  refine ⟨5*n+1, by omega, ?_, ?_⟩
+  · change cycleOwner ((5*n+1)%5) = .daemon
+    rw [show (5*n+1)%5 = 1 by omega]
+    rfl
+  · change ∃ watermark, cycleEvent merge ((5*n+1)/5) ((5*n+1)%5) = .gap (.reconnect watermark)
+    rw [show (5*n+1)%5 = 1 by omega]
+    exact ⟨_, rfl⟩
+
+private theorem tailBootService (merge : OpaqueMerge.State) (issue : Nat) :
+    Services (settledWorkerTail merge) .dispatch (· = .drain (.boot issue)) := by
+  by_cases root : issue = 0
+  · subst issue
+    intro n _
+    refine ⟨5*n+4, by omega, ?_, ?_⟩
+    · change cycleOwner ((5*n+4)%5) = .dispatch
+      rw [show (5*n+4)%5 = 4 by omega]
+      rfl
+    · change cycleEvent merge ((5*n+4)/5) ((5*n+4)%5) = .drain (.boot 0)
+      rw [show (5*n+4)%5 = 4 by omega]
+      rfl
+  · apply noRecurringWorkerService merge
+    intro n label next chosen move
+    subst label
+    have running := (tailLedgerOutside merge n issue root).1
+    cases move
+    cases ‹NativeDrain.Step _ _ _ _ _ _›
+    cases running.symm.trans (by assumption : _ = .crashed)
+
+private theorem settledWorkerNativeNeeds (merge : OpaqueMerge.State) {p label}
+    (need : FairContinuation.NativeNeed p label) : Services (settledWorkerTail merge) p label := by
+  cases need with
+  | daemonTimed event authorized =>
+    exact workerTimedFamily merge (fun _ seen => ⟨event, seen, Or.inl authorized⟩)
+  | dispatchTimed event authorized =>
+    exact workerTimedFamily merge (fun _ seen => ⟨event, seen, Or.inr (Or.inl authorized)⟩)
+  | start key =>
+    exact noRecurringWorkerService merge (by rintro n _ _ ⟨id, seen⟩ move; exact tailNoStartEdge merge n id key seen move)
+  | enqueue duty =>
+    exact workerTimedFamily merge (by rintro _ ⟨id, seen⟩; exact ⟨_, seen, Or.inr (Or.inr (Or.inr ⟨id, duty, rfl⟩))⟩)
+  | endObsolete id =>
+    apply noRecurringWorkerService merge
+    intro n label next chosen move
+    subst label
+    cases move
+    cases ‹GapControls.Step _ _ _ _ _›
+    obtain ⟨_, _, _, found, _, phase, _, _⟩ := ‹(GapControls.Cursor.withFleet _ _).olderAttempt _ id›
+    exact tailNoLive merge n id (by rw [phase]; decide) found
+  | retry id => exact tailRequestService merge .daemon (.retry id)
+  | receive id => exact tailRequestService merge .daemon (.receive id)
+  | reconnect => exact tailReconnect merge
+  | expire id =>
+    apply noRecurringWorkerService merge
+    intro n label next chosen move
+    subst label
+    obtain ⟨_, _, pending, _⟩ := move.queueExpiry
+    exact tailNoLive merge n id (by decide) pending.2.2
+  | workerDue id since =>
+    apply noRecurringWorkerService merge
+    intro n label next chosen move
+    subst label
+    cases move
+    cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _›
+    exact tailNoLive merge n id (by decide) (by assumption)
+  | workerExhaust id =>
+    apply noRecurringWorkerService merge
+    intro n label next chosen move
+    subst label
+    cases move
+    cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _›
+    exact tailNoLive merge n id (by decide) (by assumption)
+  | silent owed attempt =>
+    apply noRecurringWorkerService merge
+    intro n label next chosen move
+    subst label
+    cases move
+    exact tailNoCurrentReader merge n attempt _ (by assumption)
+  | cancel issue attempt =>
+    apply noRecurringWorkerService merge
+    intro n label next chosen move
+    subst label
+    cases move
+    cases ‹NativeDrain.Step _ _ _ _ _ _›
+    exact tailNoDrain merge n issue (by assumption)
+  | retire id =>
+    apply noRecurringWorkerService merge
+    intro n label next chosen move
+    subst label
+    cases move
+    have found : (world (TailState merge n)).daemon.attempts id = some _ := by assumption
+    exact (by assumption : _ ≠ .ended) (tailAttemptEnded merge n id _ found)
+  | recoverReady id =>
+    apply noRecurringWorkerService merge
+    intro n label next chosen move
+    subst label
+    cases move
+    cases (tailNoSavedReady merge n id).symm.trans (by assumption : _ = some _)
+  | retireReady id =>
+    apply noRecurringWorkerService merge
+    intro n label next chosen move
+    subst label
+    cases move
+    cases (tailNoSavedReady merge n id).symm.trans (by assumption : _ = some _)
+  | commitAsk id =>
+    exact workerTimedFamily merge (fun _ seen => ⟨_, seen, Or.inr (Or.inr (Or.inl ⟨id, rfl⟩))⟩)
+  | session attempt seq =>
+    apply noRecurringWorkerService merge
+    rintro n _ next ⟨owed, rfl⟩ move
+    cases move
+    cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
+    cases (tailNoSessionFailure merge n attempt).symm.trans (by assumption : _ = some _)
+  | workerSource attempt since =>
+    apply noRecurringWorkerService merge
+    rintro n _ next ⟨owed, rfl⟩ move
+    cases move
+    cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›
+    exact tailNoLive merge n attempt (by decide) (by assumption)
+  | finalized key outcome =>
+    apply noRecurringWorkerService merge
+    rintro n _ next ⟨owed, rfl⟩ move
+    have absent := congrArg (fun s : NativeFinalization.State => s.outcomes key) (tailNilFinalization merge n)
+    cases move
+    · cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
+      cases ‹NativeFinalization.Step _ _ _ _ _ _›
+      cases absent.symm.trans (by assumption : _ = some _)
+    · simp [RuleRunner.Rules.creditsWrongDelivery] at *
+    · contradiction
+  | publishFinal key outcome =>
+    apply noRecurringWorkerService merge
+    intro n label next chosen move
+    subst label
+    have absent := congrArg (fun s : NativeFinalization.State => s.recorded key) (tailNilFinalization merge n)
+    cases move
+    cases ‹NativeFinalization.StepWith _ _ _ _ _ _ _›
+    cases absent.symm.trans (by assumption : _ = some _)
+  | drainBoot issue => exact tailBootService merge issue
+  | attachedBoot =>
+    apply noRecurringWorkerService merge
+    intro n label next chosen move
+    subst label
+    cases move
+    cases (by assumption : (TailState merge n).modeIssue = some _)
+  | choice key =>
+    apply noRecurringWorkerService merge
+    rintro n _ next ⟨owed, rfl⟩ move
+    cases move
+    exact tailNoNewChoice merge n key (by assumption)
+  | authorizeCancel issue attempt =>
+    apply noRecurringWorkerService merge
+    intro n label next chosen move
+    subst label
+    cases move
+    cases ‹NativeDrain.Step _ _ _ _ _ _›
+    exact tailNoDrain merge n issue (by assumption)
+  | publishReply id => exact tailRequestService merge .dispatch (.publish id)
+
+private theorem workerScopedNeeds (merge : OpaqueMerge.State) {selects}
+    (need : FairContinuation.ScopedNeed selects) : ServicesAt (settledWorkerTail merge) .dispatch selects := by
+  intro n recurring
+  obtain ⟨m, _, event, next, selected, move, _⟩ := recurring n (Nat.le_refl _)
+  exfalso
+  cases need with
+  | conclusion i ep =>
+    change (∃ target, event = .drain (.finishSwitch i ep target)) ∨ event = .drain (.abortSwitch i ep) ∨
+      ((TailState merge m).modeIssue = some i ∧ _) at selected
+    obtain ⟨_, active⟩ := tailActivePhase merge m i
+    rcases selected with ⟨target, rfl⟩ | rfl | ⟨attached, _⟩
+    · cases move
+      cases ‹NativeDrain.Step _ _ _ _ _ _›
+      cases active.symm.trans (by assumption : _ = .draining _ _)
+    · cases move
+      cases ‹NativeDrain.Step _ _ _ _ _ _›
+      cases active.symm.trans (by assumption : _ = .draining _ _)
+    · cases attached
+  | nativeDisposition i ep addr source =>
+    obtain ⟨⟨_, _, draining⟩, _⟩ := selected
+    obtain ⟨_, active⟩ := tailActivePhase merge m i
+    cases active.symm.trans draining
+  | attachedDisposition i ep source =>
+    have attached := selected.1
+    cases attached
+  | dutyDisposition i ep duty =>
+    obtain ⟨record, _, allowed⟩ := selected
+    obtain ⟨_, _, _, _, _, draining, _⟩ := allowed
+    obtain ⟨_, active⟩ := tailActivePhase merge m i
+    cases active.symm.trans draining
+  | rejectDecision obligation decision =>
+    have guard := selected.1
+    have equal := tailDecisionOnly merge m obligation guard.2.1
+    subst obligation
+    cases guard.2.2.1
+
+private theorem recordedNonworkIsGrant (merge : OpaqueMerge.State) (n : Nat) (req : RuleRunner.RequestRef)
+    (nonWork : ∀ id, req ≠ .work id) (recorded : RuleRunner.RequestRecorded (TailState merge n) req) :
+    req = .grant 3 := by
+  cases req with
+  | grant id =>
+    by_cases same : id = 3
+    · subst id; rfl
+    · change put (fun _ => none) 3 _ id ≠ none at recorded
+      exact (recorded (by simp [put, same])).elim
+  | work id => exact (nonWork id rfl).elim
+  | terminal id => exact (recorded rfl).elim
+  | parent id => exact (recorded rfl).elim
+
+private theorem tailSenderServices (merge : OpaqueMerge.State) (p : Part) (action : RuleRunner.SenderAction) :
+    SenderService (settledWorkerTail merge) p action := by
+  intro n recurring
+  obtain ⟨m, _, next, step, _⟩ := recurring n (Nat.le_refl _)
+  let sender := (settledWorkerPrefix merge).sender 25
+  change RuleRunner.SenderStep (TailState merge m) sender p action next at step
+  have blocked (req : RuleRunner.RequestRef) (nonWork : ∀ id, req ≠ .work id)
+      (recorded : RuleRunner.RequestRecorded (TailState merge m) req)
+      (fresh : sender.reply req = none) : False := by
+    have grant := recordedNonworkIsGrant merge m req nonWork recorded
+    subst req
+    cases fresh
+  have notOffered (req : RuleRunner.RequestRef) : sender.offered req = none := by
+    change put (put (fun _ => none) (.grant 3) (some ())) (.grant 3) none req = none
+    by_cases grant : req = .grant 3 <;> simp [put, grant]
+  cases step <;> first
+  | exact (blocked _ (by assumption) (by assumption) (by assumption)).elim
+  | cases (notOffered _).symm.trans (by assumption : _ = some ())
+
+private theorem tailDutyServices (merge : OpaqueMerge.State) (duty : NativeDuties.Duty) (id : Nat) :
+    DutyService (settledWorkerTail merge) duty id := by
+  intro n recurring
+  obtain ⟨m, _, ⟨_, _, _, step, _⟩, _⟩ := recurring n (Nat.le_refl _)
+  obtain ⟨_, _, key, _, _, reader, _, _, after, _⟩ := step.deliveryExactly
+  have worldAfter := (congrArg NativeDuties.world after).trans
+    (NativeDuties.deliver_current (TailState merge m).fleet duty id)
+  rw [worldAfter] at reader
+  exact (tailNoCurrentReader merge m id key reader).elim
+
+private theorem settledWorkerClock (merge : OpaqueMerge.State) : ClockRuns (settledWorkerTail merge) := by
+  intro n due
+  refine ⟨5*(n+due), by omega, ?_⟩
+  change due ≤ (cycleState merge (5*(n+due)/5) (5*(n+due)%5)).fleet.now
+  rw [show 5*(n+due)/5 = n+due by omega, show 5*(n+due)%5 = 0 by omega]
+  exact Nat.le_add_left _ _
+
+theorem settledWorkerTailTemporal (merge : OpaqueMerge.State) : Temporal (settledWorkerTail merge) := by
+  apply FairContinuation.temporalOfServices (settledWorkerNativeNeeds merge) (workerScopedNeeds merge)
+  · intro p action _
+    exact tailSenderServices merge p action
+  · exact tailDutyServices merge
+  · intro n
+    rfl
+  · exact settledWorkerClock merge
+  · intro n ep active _
+    cases active
+
+private theorem settledWorkerReleaseCarry (merge : OpaqueMerge.State) : (settledWorkerPrefix merge).ReleaseCarry := by
+  intro n within episode active waiting
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | rest
+    <;> try omega <;> cases active
+  · exact Or.inl ⟨18, Nat.le_refl _, by decide, rfl, rfl⟩
+  · cases waiting
+
+theorem settledWorkerTemporal (merge : OpaqueMerge.State) : Temporal (settledWorkerRun merge) :=
+  (settledWorkerPrefix merge).temporalJoin (settledWorkerTail merge) rfl rfl rfl
+    (settledWorkerReleaseCarry merge) (settledWorkerTailTemporal merge)
+
+/-- Separate recurrent Envoy reconnect and drain boot do not supply a joint
+window for this committed worker. The tape also services the independent
+choice opened by the work reply before the architect actually leaves. -/
+theorem fairWorkerAlternationCanLackJointAvailability (merge : OpaqueMerge.State) :
+    ∃ (r : Runner Original) (input : InputTrace) (cut : Nat),
+      Boots r ∧ CausalInputs r input ∧ Temporal r ∧
+      ¬ JointLaunchAvailability r (project r input) (.worker workerRoot 4) ∧
+      ∀ n ≥ cut, WorkerOwed (r.state n) workerRoot 4 ∧ ¬ Seen r n (.worker workerRoot 4) := by
+  refine ⟨settledWorkerRun merge, settledWorkerInputs merge, 25, ?_, settledWorkerCausal merge,
+    settledWorkerTemporal merge, settledWorkerRunNoJoint merge _, settledWorkerRunNeverAllocates merge⟩
+  refine ⟨⟨1, 1, 1, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl, rfl⟩
+  · intro cursor tracked
+    exact (Option.some.inj tracked).symm
+  · intro cursor impossible
+    cases impossible
+
+#print axioms settledWorkerTailTemporal
+#print axioms settledWorkerTemporal
+#print axioms fairWorkerAlternationCanLackJointAvailability
+
 end Engine.V7.Contracts.Proofs.R9A
