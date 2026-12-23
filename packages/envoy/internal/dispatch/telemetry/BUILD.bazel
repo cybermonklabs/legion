@@ -80,11 +80,7 @@ CONTAINER_PARTS = {
         "TestAStepRunAndItsOverlappingLaunchAreOneVisit",
     ],
     "telemetry_containers_check_attempts_test": [
-        "TestACheckResultIsItsRecordingIssuesOwn",
-        "TestAPrivateChecksResultReachesNoPublicVisit",
-        "TestAVisitLinksTheNextComparableCheck",
-        "TestCheckResultsKeepTheRowIssueFactsKeeps",
-        "TestEveryCheckRunHasItsStageRecord",
+        "TestTimelineCheckAttempts",
     ],
     "telemetry_containers_timeline_volume_test": [
         "TestTheTimelineReadsOneIssueInUnderASecond",
@@ -161,10 +157,10 @@ CONTAINER_PARTS = {
         "TestTheRunnerRecordsWhenItAppliedEachVersion",
     ],
     "telemetry_containers_6_test": [
-        "TestADispatchRowOfNoProjectCarriesItsOwnerAndParties",
-        "TestAGithubRateMessageTakenTwiceIsOneRowAndOneOnTheRetiredSubjectIsNone",
+        "TestStoreIngestionAndSchemaLogin",
+    ],
+    "telemetry_containers_reference_columns_test": [
         "TestTheReferencePageListsEveryColumn",
-        "TestTheSchemaLoginHoldsNoSettingsProfileGrant",
     ],
     "telemetry_containers_7_test": [
         "TestLegionReaderReadsTheTimelineOfAPublicProjectAlone",
@@ -179,19 +175,16 @@ CONTAINER_PARTS = {
         "TestTheTimelineOfStepsAReopenAndAnOpenVisit",
     ],
     "telemetry_containers_8_test": [
-        "TestAGithubDeliveryInsertReadsOnlyItsPullRequestsCredits",
-        "TestALiveDispatchEventOutranksItsHistoryCopy",
-        "TestAVisibilityChangeOnlyInHistoryGuardsTheReaders",
+        "TestTimelineHistoryAndCredits",
+    ],
+    "telemetry_containers_private_repository_migration_test": [
         "TestLegionReaderReadsNoCICopyOfAPrivateRepository",
-        "TestTheHistoryCheckFindsACrossKeyPairUntilTheRepair",
     ],
     "telemetry_containers_9_test": [
-        "TestEachVisitNamesItsWorkflowVersion",
-        "TestGitHubCIReceiptsStayOutOfDeliveryAndCIFacts",
-        "TestGithubRefusedHourlyGivesTheRowsOfOneInstantWhicheverViewReadsTheClockFirst",
-        "TestIssueFactsKeepARepairCommentWhole",
+        "TestTelemetryVisibilityAndDeliveryReads",
+    ],
+    "telemetry_containers_visibility_migration_test": [
         "TestTheMigrationKeepsTheStoredVisibilityUntilTheNextSnapshot",
-        "TestTwoRepositoriesOfOneNameReadAsTwo",
     ],
     "telemetry_containers_10_test": [
         "TestIssueCIWaitIntervals",
@@ -274,6 +267,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_github_use_volume_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_linear_views_claims_test": ("clickhouse_claims", 3000),
     "telemetry_containers_one_record_test": _EXPANDED_CLICKHOUSE,
+    "telemetry_containers_private_repository_migration_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_review_rounds_read_test": ("clickhouse_volume", 1500),
     "telemetry_containers_timeline_farm_issue_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_timeline_legion_issue_test": _EXPANDED_CLICKHOUSE,
@@ -281,6 +275,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_timeline_reopen_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_timeline_volume_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_visibility_bootstrap_test": _EXPANDED_CLICKHOUSE,
+    "telemetry_containers_visibility_migration_test": _EXPANDED_CLICKHOUSE,
 }
 
 # The tests on a store of two ClickHouse replicas and one Keeper (no_loss_test.go), which
@@ -435,6 +430,7 @@ filegroup(
             "telemetry_containers_timeline_farm_issue_test",
             "telemetry_containers_timeline_legion_issue_test",
             "telemetry_containers_timeline_reopen_test",
+            "telemetry_containers_visibility_migration_test",
             "telemetry_containers_9_test",
         ] else []),
         deadline = budget[1],
