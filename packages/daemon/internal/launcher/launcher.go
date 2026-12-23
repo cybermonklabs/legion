@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -54,6 +55,7 @@ const WorkspaceRecreatedVariable = "LEGION_WORKSPACE_RECREATED"
 // live in a fresh `g<generation>` directory for exactly that generation's lifetime.
 type Config struct {
 	Connect, Token, Sandbox, Role, PodUID, PrivateDir string
+	StreamCAFile                                      string
 	RolesDir                                          string
 	Roles                                             []string
 	// TestPostgres has this launcher serve the pod's own PostgreSQL for tests (testpg.go), which
@@ -175,14 +177,27 @@ func Run(ctx context.Context, cfg Config) error {
 	if err := cfg.validate(); err != nil {
 		return err
 	}
-	address, err := tcpAddress(cfg.Connect)
+	var address string
+	var wss *transport.Dialer
+	var err error
+	if strings.HasPrefix(cfg.Connect, "wss://") {
+		address = cfg.Connect
+		if err = transport.Address(address); err == nil {
+			wss, err = transport.NewDialer(cfg.StreamCAFile)
+		}
+	} else {
+		address, err = tcpAddress(cfg.Connect)
+	}
 	if err != nil {
-		return err
+		return fmt.Errorf("launcher: %w", err)
 	}
 	pids := &pidGuard{}
 	managers, err := newManagers(cfg, pids)
 	if err != nil {
 		return err
+	}
+	for _, m := range managers {
+		m.wss = wss
 	}
 	// PID 1 adopts every orphan of its PID namespace and must reap it. The single-role form, the
 	// controller's pod without a writer audience, runs its one role's processes in this
@@ -503,7 +518,12 @@ func (m *manager) logf(format string, args ...any) {
 // between them. It reports whether the daemon acknowledged the hello, and why the connection
 // ended.
 func (m *manager) serve(ctx context.Context, address string) (acknowledged bool, err error) {
-	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
+	var conn net.Conn
+	if m.wss != nil {
+		conn, err = m.wss.DialContext(ctx, address)
+	} else {
+		conn, err = (&net.Dialer{}).DialContext(ctx, "tcp", address)
+	}
 	if err != nil {
 		return false, fmt.Errorf("dial %s: %w", address, err)
 	}
@@ -891,10 +911,10 @@ func namedInPart(what string, flags ...namedFlag) error {
 func tcpAddress(addr string) (string, error) {
 	address, ok := strings.CutPrefix(addr, "tcp://")
 	if !ok || address == "" {
-		return "", fmt.Errorf("launcher: connect %q is not tcp://host:port", addr)
+		return "", fmt.Errorf("connect %q is not tcp://host:port or wss://host:port/stream", addr)
 	}
 	if _, _, err := net.SplitHostPort(address); err != nil {
-		return "", fmt.Errorf("launcher: connect %q is not tcp://host:port: %w", addr, err)
+		return "", fmt.Errorf("connect %q is not tcp://host:port: %w", addr, err)
 	}
 	return address, nil
 }
@@ -990,6 +1010,7 @@ func (c *child) release() {
 // generation writers of its own too.
 type manager struct {
 	cfg        Config
+	wss        *transport.Dialer
 	role       string
 	token      string
 	private    string

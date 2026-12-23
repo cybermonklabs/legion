@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/redial"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 	"github.com/sjawhar/legion/daemon/internal/subreaper"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -128,6 +129,7 @@ func (realClock) WithTimeout(ctx context.Context, d time.Duration) (context.Cont
 type Config struct {
 	// Network and Address are the daemon's worker stream, as ParseAddress returns them.
 	Network, Address string
+	StreamCAFile     string
 	// BootToken is the pane's boot token, the hello's only field.
 	BootToken string
 	// SessionEvidenceID is set only by a launch that opts in with its exact native session ID.
@@ -224,6 +226,13 @@ type Config struct {
 // the child, never the child's.
 func Run(ctx context.Context, cfg Config) (int, error) {
 	s := &shim{cfg: cfg, clock: cfg.Clock, grace: cfg.Grace, stopGrace: cfg.StopGrace, childExited: make(chan struct{}), started: time.Now(), children: subreaper.NewGuard()}
+	if cfg.Network == "wss" {
+		wss, err := transport.NewDialer(cfg.StreamCAFile)
+		if err != nil {
+			return 1, err
+		}
+		s.wss = wss
+	}
 	if s.clock == nil {
 		s.clock = realClock{}
 	}
@@ -279,6 +288,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 
 type shim struct {
 	cfg       Config
+	wss       *transport.Dialer
 	clock     Clock
 	grace     time.Duration
 	stopGrace time.Duration
@@ -440,8 +450,12 @@ func (s *shim) connect() (acked bool, err error) {
 		s.finish(1, err)
 		return false, err
 	}
-	var dialer net.Dialer
-	conn, err := dialer.DialContext(s.loop, s.cfg.Network, s.cfg.Address)
+	var conn net.Conn
+	if s.wss != nil {
+		conn, err = s.wss.DialContext(s.loop, s.cfg.Address)
+	} else {
+		conn, err = (&net.Dialer{}).DialContext(s.loop, s.cfg.Network, s.cfg.Address)
+	}
 	if err != nil {
 		return false, err
 	}

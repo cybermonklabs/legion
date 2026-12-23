@@ -26,6 +26,7 @@ go_library(
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/redial",
         "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/stream/transport",
         "//packages/daemon/internal/subreaper",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/steprecord",

@@ -132,6 +132,7 @@ go_library(
         "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/store",
+        "//packages/daemon/internal/stream/transport",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/vwsclient",
         "//packages/daemon/internal/vwsclient/vwsv1",

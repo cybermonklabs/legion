@@ -52,6 +52,7 @@ go_library(
         "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/sessionproxy",
         "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/stream/transport",
         "//packages/daemon/internal/volumestat",
         "//packages/daemon/internal/vwsclient",
         "//packages/daemon/internal/workspace",
