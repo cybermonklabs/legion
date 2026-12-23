@@ -1,9 +1,17 @@
-import { Button, Collapsible, Icon } from "@legion/design/ui";
+import { Button, Collapsible } from "@legion/design/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import type { Candidate, Decision, DiscoveryRun } from "../../../../server/discovery-store";
 import { api, scopeParams } from "../../lib/api";
-import { Metric, useDiscoveryScope, ViewHeading } from "../../lib/view-ui";
+import {
+  AskAbout,
+  ExternalRecordLink,
+  Metric,
+  RecordLink,
+  recordLinkStyle,
+  useDiscoveryScope,
+  ViewHeading,
+} from "../../lib/view-ui";
 import type { ViewProps } from "../../routes";
 
 interface DiscoveryData {
@@ -15,8 +23,10 @@ const pageSize = 5;
 const localDate = new Intl.DateTimeFormat(undefined, {
   month: "short",
   day: "numeric",
-  hour: "numeric",
+  hour: "2-digit",
   minute: "2-digit",
+  hourCycle: "h23",
+  timeZone: "UTC",
 });
 
 function evidenceLabel(url: string, fallback: string) {
@@ -51,7 +61,11 @@ function CandidateRow({
       <div className="min-w-0 space-y-1.5">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <h2 className="text-[15px] font-semibold break-words">
-            {candidate.issueKey ? `${candidate.issueKey} · ` : ""}
+            {candidate.issueKey && (
+              <>
+                <RecordLink issue={candidate.issueKey}>{candidate.issueKey}</RecordLink> ·{" "}
+              </>
+            )}
             {candidate.reason}
           </h2>
           <time className="shrink-0 text-xs text-text-muted" dateTime={candidate.occurredAt}>
@@ -59,18 +73,46 @@ function CandidateRow({
           </time>
         </div>
         <div className="flex flex-wrap items-center gap-x-4">
-          {candidate.evidence.map(({ label, url }) => (
-            <a
-              href={url}
-              key={url}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex min-h-11 items-center gap-1.5 text-sm font-medium text-accent underline decoration-current/25 underline-offset-4 hover:decoration-current sm:min-h-7"
-            >
-              {evidenceLabel(url, label)}
-              <Icon name="external-link" />
-            </a>
-          ))}
+          {candidate.evidence.map(({ label, url }) => {
+            const source = new URL(url);
+            const [, first, second, third, fourth] = source.pathname.split("/");
+            const text = evidenceLabel(url, label);
+            if (source.hostname === "github.com" && first && second && third === "pull" && fourth) {
+              return (
+                <RecordLink
+                  key={url}
+                  issue={candidate.issueKey}
+                  pull={{ repo: `${first}/${second}`, number: fourth }}
+                  external={url}
+                >
+                  {text}
+                </RecordLink>
+              );
+            }
+            if (first === "agents" && second)
+              return (
+                <RecordLink
+                  key={url}
+                  session={{ id: second, issue: candidate.issueKey }}
+                  external={url}
+                >
+                  {text}
+                </RecordLink>
+              );
+            if (first === "issues" && second)
+              return (
+                <RecordLink key={url} issue={second} external={url}>
+                  {text}
+                </RecordLink>
+              );
+            return (
+              <span key={url} className={recordLinkStyle}>
+                {text}
+                <ExternalRecordLink href={url} />
+              </span>
+            );
+          })}
+          {candidate.issueKey && <AskAbout issue={candidate.issueKey} />}
         </div>
       </div>
       {candidate.status === "candidate" ? (
@@ -167,8 +209,8 @@ export function DiscoveryView({ tree, rootKey }: ViewProps) {
       ) : null}
       {read.data ? (
         <>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-sm text-text-muted">
+          <div className="flex flex-wrap items-center gap-3">
+            <p className="text-sm text-text-muted empty:hidden">
               {checked
                 ? scope === "tree" && checkedIssues < tree.nodes.length
                   ? `${checkedIssues} of ${tree.nodes.length} selected issues checked`
@@ -183,16 +225,18 @@ export function DiscoveryView({ tree, rootKey }: ViewProps) {
               }
               label="to review"
             />
-            <Button
-              variant="secondary"
-              aria-pressed={includeReviewed}
-              onClick={() => {
-                setIncludeReviewed(!includeReviewed);
-                setPage(0);
-              }}
-            >
-              {includeReviewed ? "Hide reviewed" : "Show reviewed"}
-            </Button>
+            <div className="ml-auto">
+              <Button
+                variant="secondary"
+                aria-pressed={includeReviewed}
+                onClick={() => {
+                  setIncludeReviewed(!includeReviewed);
+                  setPage(0);
+                }}
+              >
+                {includeReviewed ? "Hide reviewed" : "Show reviewed"}
+              </Button>
+            </div>
           </div>
           {checked ? (
             <Collapsible

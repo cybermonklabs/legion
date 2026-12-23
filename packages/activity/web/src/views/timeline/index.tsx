@@ -175,11 +175,11 @@ function TimelineContent({
     const params = new URLSearchParams(globalThis.location.search);
     const id = params.get("session");
     const host = params.get("host");
-    if (!id || !host) return null;
+    if (!id) return null;
     return {
-      session: data.sessions.find((item) => item.id === id && item.host === host) ?? {
+      session: data.sessions.find((item) => item.id === id && host === item.host) ?? {
         id,
-        host,
+        host: host ?? undefined,
         label: "Agent transcript",
         link: "",
       },

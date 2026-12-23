@@ -100,8 +100,9 @@ function TreePicker({ address, select }: { address: Address; select: (keys: stri
     >
       <PopoverTrigger
         render={
-          <Button variant="secondary">{`${address.rootKey}${address.related.length ? " + more" : ""}`}</Button>
+          <Button variant="secondary">{`${address.rootKey}${address.related.length ? ` +${address.related.length}` : ""} ▾`}</Button>
         }
+        className="min-h-11"
         aria-label="Choose issue trees"
       />
       <PopoverPopup className="w-72 p-4">

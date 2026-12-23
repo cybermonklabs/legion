@@ -19,7 +19,7 @@ function Transcript({
   session,
   window,
 }: {
-  session: Pick<TimelineSession, "id" | "host">;
+  session: Pick<TimelineSession, "id"> & { host?: string };
   window: TimeWindow;
 }) {
   const result = useInfiniteQuery({
@@ -28,7 +28,7 @@ function Transcript({
     getNextPageParam: (page: TranscriptPage) => page.next,
     queryFn: ({ pageParam, signal }) =>
       api<TranscriptPage>(
-        `/api/timeline/transcript?${new URLSearchParams({ ...window, offset: String(pageParam), session: session.id, host: session.host })}`,
+        `/api/timeline/transcript?${new URLSearchParams({ ...window, offset: String(pageParam), session: session.id, ...(session.host ? { host: session.host } : {}) })}`,
         { signal }
       ),
   });

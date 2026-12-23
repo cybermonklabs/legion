@@ -83,13 +83,14 @@ const filedColumns: ColumnDef<FiledIssue>[] = [
     header: "Issue",
     accessorFn: (row) => `${row.issue} ${row.title}`,
     cell: ({ row: { original: r } }) => (
-      <a
-        href={r.link.startsWith("dispatch://") ? dispatchHref(r.issue) : r.link}
-        className={sourceLink}
+      <RecordLink
+        issue={r.issue}
+        external={r.link.startsWith("dispatch://") ? dispatchHref(r.issue) : r.link}
+        ask
       >
-        <span className="block font-medium">{r.title || r.issue}</span>
-        {r.title && <small className="text-xs text-text-muted">{r.issue}</small>}
-      </a>
+        <span className="block">{r.title || r.issue}</span>
+        {r.title && <small className="block text-xs text-text-muted">{r.issue}</small>}
+      </RecordLink>
     ),
   },
   { id: "status", header: "First state", accessorFn: (row) => titleCase(row.status) },

@@ -72,14 +72,6 @@ export function RecordTime({ at, compact = false }: { at: number; compact?: bool
   );
 }
 
-export function SourcesRead({ at }: { at: number }) {
-  return (
-    <p className="text-xs text-text-muted">
-      Sources read <RecordTime at={at} /> UTC
-    </p>
-  );
-}
-
 export function useActivityView<T>(
   view: string,
   { rootKey, tree }: ViewProps,

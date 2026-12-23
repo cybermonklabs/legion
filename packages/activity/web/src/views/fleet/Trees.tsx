@@ -1,5 +1,6 @@
 import { type ReactNode, useState } from "react";
 import type { FleetNode, FleetTree } from "../../../../shared/fleet";
+import { RecordLink } from "../../lib/view-ui";
 
 const dollars = new Intl.NumberFormat(undefined, {
   style: "currency",
@@ -48,9 +49,7 @@ function Nodes({ nodes }: { nodes: FleetNode[] }) {
 function NodeLabel({ node }: { node: FleetNode }) {
   return (
     <>
-      <span className="break-words" title={node.id}>
-        {node.title}
-      </span>
+      <RecordLink session={{ id: node.id }}>{node.title}</RecordLink>
       {node.running && <span className="ml-2 text-xs text-text-muted">Running</span>}
     </>
   );
@@ -68,9 +67,7 @@ export function Trees({ trees }: { trees: FleetTree[] }) {
           className="rounded-lg border border-border bg-surface px-3 py-2 open:pb-3"
           label={
             <>
-              <span className="ml-1 break-words font-medium" title={root.id}>
-                {root.title}
-              </span>
+              <RecordLink session={{ id: root.id }}>{root.title}</RecordLink>
               <span className="mt-1 block pl-5 text-sm text-text-muted">
                 {descendants} {descendants === 1 ? "descendant" : "descendants"} · {running} running
                 ·{" "}

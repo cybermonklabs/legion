@@ -4,6 +4,7 @@ import { type FormEvent, useState } from "react";
 import type { FleetReading } from "../../../../shared/fleet";
 import { api } from "../../lib/api";
 import { useTimeWindow } from "../../lib/time-window";
+import { Metric, ViewHeading } from "../../lib/view-ui";
 import { Sessions } from "./Sessions";
 import { Trees } from "./Trees";
 import "./fleet.css";
@@ -21,11 +22,8 @@ const time = new Intl.DateTimeFormat(undefined, {
   day: "numeric",
   hour: "2-digit",
   minute: "2-digit",
-  timeZoneName: "short",
-});
-const clock = new Intl.DateTimeFormat(undefined, {
-  hour: "2-digit",
-  minute: "2-digit",
+  hourCycle: "h23",
+  timeZone: "UTC",
   timeZoneName: "short",
 });
 const selectStyle = "min-h-8 rounded-md border border-border bg-bg px-2 text-sm";
@@ -71,18 +69,15 @@ export function FleetView() {
   ] as const;
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
-      <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-2">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Fleet</h1>
-          <p className="text-sm text-text-muted">Which agent sessions are running?</p>
-        </div>
+      <ViewHeading question="Which agent sessions are running?" readAt={result?.readAt} />
+      <div className="flex flex-wrap items-center justify-between gap-x-8 gap-y-2">
         <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="secondary"
             aria-expanded={pickTime}
             onClick={() => setPickTime(!pickTime)}
           >
-            {at ? "Past moment ▾" : "Now ▾"}
+            {at ? "Roster: past ▾" : "Roster: now ▾"}
           </Button>
           <Button
             variant="ghost"
@@ -132,8 +127,11 @@ export function FleetView() {
             onClick={() => setTab(id)}
             className="flex min-h-19 min-w-0 cursor-pointer flex-col items-start justify-start rounded-lg border border-border bg-surface px-2 py-2 text-left whitespace-normal hover:bg-surface-hover aria-pressed:border-accent sm:px-4"
           >
-            <span className="text-2xl leading-7 font-semibold tabular-nums">{count ?? "—"}</span>
-            <span className="text-[11px] leading-tight text-text-muted sm:text-sm">{label}</span>
+            {count === undefined ? (
+              <span className="text-sm text-text-muted">— {label}</span>
+            ) : (
+              <Metric value={count} label={label} />
+            )}
             {id === "quiet" && (
               <span className="text-[10px] leading-tight text-text-muted sm:text-xs">
                 over {threshold?.toLowerCase()} before import
@@ -143,15 +141,7 @@ export function FleetView() {
         ))}
       </div>
       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs text-text-muted">
-        <span title={result ? time.format(result.to) : undefined}>
-          {result
-            ? result.historical
-              ? `Moment · ${time.format(result.to)}`
-              : `Read · ${clock.format(result.to)}`
-            : reading.isPending
-              ? "Reading Fleet records…"
-              : "Fleet records unavailable"}
-        </span>
+        {result?.historical && <span>Moment · {time.format(result.to)}</span>}
         <label className="flex items-center gap-1">
           No activity for{" "}
           <select
@@ -212,7 +202,7 @@ export function FleetView() {
         (tab === "trees" ? (
           <Trees trees={result.trees} />
         ) : (
-          <Sessions rows={result.rows} quietOnly={tab === "quiet"} hours={hours} />
+          <Sessions rows={result.rows} quietOnly={tab === "quiet"} />
         ))}
       <details className="shrink-0 text-xs text-text-muted">
         <summary className="cursor-pointer rounded py-1">What the records can show</summary>

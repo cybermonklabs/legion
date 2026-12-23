@@ -1,4 +1,4 @@
-import { Count } from "@legion/design/ui";
+import { Count, Icon } from "@legion/design/ui";
 import { createContext, type ReactNode, useContext } from "react";
 
 export const recordLinkStyle =
@@ -41,8 +41,8 @@ export function ViewHeading({
 
 export function Metric({ value, label }: { value: number; label: string }) {
   return (
-    <span className="inline-flex items-baseline gap-1.5 whitespace-nowrap text-sm text-text-muted">
-      <Count value={value} attention /> {label}
+    <span className="inline-flex min-w-0 items-baseline gap-1.5 text-sm text-text-muted">
+      <Count value={value} attention /> <span className="min-w-0">{label}</span>
     </span>
   );
 }
@@ -54,7 +54,7 @@ export function useDiscoveryScope() {
 
 interface RecordTarget {
   issue?: string;
-  session?: { id: string; host: string; issue?: string };
+  session?: { id: string; host?: string; issue?: string };
   pull?: { repo: string; number: number | string };
 }
 
@@ -84,7 +84,7 @@ export function recordHref({ issue, session, pull }: RecordTarget) {
   if (issue) params.set("focus", issue);
   if (session) {
     params.set("session", session.id);
-    params.set("host", session.host);
+    if (session.host) params.set("host", session.host);
   }
   return `/timeline?${params}`;
 }
@@ -92,7 +92,7 @@ export function recordHref({ issue, session, pull }: RecordTarget) {
 export function AskAbout({ issue, session, pull }: RecordTarget) {
   const params = scope(issue ?? session?.issue);
   const subject = session
-    ? `agent session ${session.id} on ${session.host}`
+    ? `agent session ${session.id}${session.host ? ` on ${session.host}` : ""}`
     : pull
       ? `pull request ${pull.repo}#${pull.number}`
       : (issue ?? "this issue tree");
@@ -114,7 +114,7 @@ export function ExternalRecordLink({ href }: { href: string }) {
       rel="noreferrer"
       className="inline-flex shrink-0 items-center px-1 text-text-muted hover:text-accent"
     >
-      ↗
+      <Icon name="external-link" />
     </a>
   );
 }
@@ -126,11 +126,13 @@ export function RecordLink({
   ...target
 }: RecordTarget & { children: ReactNode; external?: string; ask?: boolean }) {
   return (
-    <span className="inline-flex min-w-0 flex-wrap items-baseline gap-x-1">
-      <a className={recordLinkStyle} href={recordHref(target)}>
-        {children}
-      </a>
-      {external && <ExternalRecordLink href={external} />}
+    <span className="inline-flex min-w-0 max-w-full flex-wrap items-baseline gap-x-1">
+      <span className="inline-flex min-w-0 max-w-full items-baseline gap-x-1">
+        <a className={`${recordLinkStyle} min-w-0 wrap-anywhere`} href={recordHref(target)}>
+          {children}
+        </a>
+        {external && <ExternalRecordLink href={external} />}
+      </span>
       {ask && <AskAbout {...target} />}
     </span>
   );

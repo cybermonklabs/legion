@@ -111,8 +111,9 @@ export const apiContracts: Record<string, ApiContract> = {
       session: id.meta({
         description: "Session ID from a Timeline response. Required; no default.",
       }),
-      host: id.meta({
-        description: "Session host from that same Timeline row. Required; no default.",
+      host: id.optional().meta({
+        description:
+          "Session host from the Timeline row. If omitted, the service resolves a unique recorded host.",
       }),
       ...windowFields,
       offset,

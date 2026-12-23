@@ -10,6 +10,7 @@ import {
 } from "@tanstack/react-table";
 import { useState } from "react";
 import type { FleetCall, FleetRow } from "../../../../shared/fleet";
+import { RecordLink } from "../../lib/view-ui";
 
 const notRecorded = <span className="text-text-muted">Not recorded</span>;
 const date = new Intl.DateTimeFormat(undefined, {
@@ -17,6 +18,9 @@ const date = new Intl.DateTimeFormat(undefined, {
   day: "numeric",
   hour: "2-digit",
   minute: "2-digit",
+  hourCycle: "h23",
+  timeZone: "UTC",
+  timeZoneName: "short",
 });
 const toolLabels: Record<string, string> = {
   bash: "Shell command",
@@ -42,21 +46,16 @@ function starterName(row: FleetRow) {
   }
 }
 
-function IssueLink({ tie, hours }: { tie: FleetRow["ties"][number]; hours: number }) {
-  const window = hours <= 6 ? 6 : hours <= 24 ? 24 : hours <= 72 ? 72 : 168;
+function IssueLink({ tie }: { tie: FleetRow["ties"][number] }) {
   return (
-    <a
-      className="w-fit whitespace-nowrap text-accent hover:underline"
-      href={`/timeline?root=${encodeURIComponent(tie.issueKey)}&related=&hours=${window}`}
-      title={tie.source}
-    >
-      {tie.issueKey}
+    <span title={tie.source}>
+      <RecordLink issue={tie.issueKey}>{tie.issueKey}</RecordLink>
       {tie.level !== "claim" && <span className="text-text-muted"> · {tie.level}</span>}
-    </a>
+    </span>
   );
 }
 
-function CallEvidence({ call, links }: { call: FleetCall | null; links: FleetRow["links"] }) {
+function CallEvidence({ call, row }: { call: FleetCall | null; row: FleetRow }) {
   if (!call) return <span className="text-xs text-text-muted">Tool call not recorded</span>;
   const label = toolLabels[call.tool] ?? call.tool;
   const repeating = call.count > 1 && call.firstAt !== null;
@@ -74,30 +73,19 @@ function CallEvidence({ call, links }: { call: FleetCall | null; links: FleetRow
         </p>
         <p>{call.argumentSummary ?? "Arguments not recorded"}</p>
         {call.detail && <p className="wrap-anywhere">Recorded description: {call.detail}</p>}
-        <div className="flex flex-wrap gap-x-2">
-          <a className="text-accent hover:underline" href={links.live}>
-            Live session
-          </a>
-          {links.timeline && (
-            <a className="text-accent hover:underline" href={links.timeline}>
-              Timeline
-            </a>
-          )}
-        </div>
+        <RecordLink
+          session={{ id: row.id, host: row.host, issue: row.ties[0]?.issueKey }}
+          external={row.links.live}
+          ask
+        >
+          Session transcript
+        </RecordLink>
       </div>
     </details>
   );
 }
 
-export function Sessions({
-  rows,
-  quietOnly,
-  hours,
-}: {
-  rows: FleetRow[];
-  quietOnly: boolean;
-  hours: number;
-}) {
+export function Sessions({ rows, quietOnly }: { rows: FleetRow[]; quietOnly: boolean }) {
   const [filter, setFilter] = useState("");
   const [repeatingOnly, setRepeatingOnly] = useState(false);
   const [sorting, setSorting] = useState<SortingState>([{ id: "activity", desc: true }]);
@@ -107,13 +95,14 @@ export function Sessions({
       header: titles[0],
       accessorKey: "title",
       cell: ({ row: { original: row } }) => (
-        <a
-          href={row.links.live}
-          title={`${row.title} (${row.id})`}
-          className="line-clamp-2 break-words font-medium hover:underline"
+        <RecordLink
+          session={{ id: row.id, host: row.host, issue: row.ties[0]?.issueKey }}
+          external={row.links.live}
         >
-          {row.title}
-        </a>
+          <span className="line-clamp-2 break-words" title={`${row.title} (${row.id})`}>
+            {row.title}
+          </span>
+        </RecordLink>
       ),
     },
     {
@@ -146,7 +135,13 @@ export function Sessions({
           }
           className="line-clamp-2 break-words"
         >
-          {starterName(row)}
+          {row.starter.kind === "parent" ? (
+            <RecordLink session={{ id: row.starter.id, issue: row.ties[0]?.issueKey }}>
+              {starterName(row)}
+            </RecordLink>
+          ) : (
+            starterName(row)
+          )}
         </span>
       ),
     },
@@ -162,7 +157,7 @@ export function Sessions({
         row.ties.length ? (
           <div className="grid gap-1">
             {row.ties.slice(0, 2).map((tie) => (
-              <IssueLink key={tie.issueKey} tie={tie} hours={hours} />
+              <IssueLink key={tie.issueKey} tie={tie} />
             ))}
             {row.ties.length > 2 && (
               <details>
@@ -171,7 +166,7 @@ export function Sessions({
                 </summary>
                 <div className="mt-1 grid gap-1">
                   {row.ties.slice(2).map((tie) => (
-                    <IssueLink key={tie.issueKey} tie={tie} hours={hours} />
+                    <IssueLink key={tie.issueKey} tie={tie} />
                   ))}
                 </div>
               </details>
@@ -206,7 +201,7 @@ export function Sessions({
           ) : (
             notRecorded
           )}
-          <CallEvidence call={row.lastCall} links={row.links} />
+          <CallEvidence call={row.lastCall} row={row} />
         </>
       ),
     },

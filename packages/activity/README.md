@@ -1,6 +1,8 @@
 # Query activity
 
 Use the browser to inspect an issue tree or issue group, then open a session or event to see what recorded it.
+Issue links open the matching Timeline, session links open its transcript, and pull request links open its Rounds.
+Use **Ask about this** to fill a question about a record without sending it.
 Use the same service's JSON API when a person or agent needs the data without rendering the page.
 The service reads as the team transcript-store reader; publish it only to an audience authorized for that scope.
 

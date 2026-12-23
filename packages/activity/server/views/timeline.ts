@@ -239,7 +239,20 @@ async function leads(context: RouteContext) {
 async function transcript({ request, url, store }: RouteContext) {
   const window = windowFrom(url);
   const session = identifier.parse(url.searchParams.get("session"));
-  const host = identifier.parse(url.searchParams.get("host"));
+  const requestedHost = url.searchParams.get("host");
+  const hosts =
+    requestedHost !== null
+      ? [{ host: identifier.parse(requestedHost) }]
+      : await store.query<{ host: string }>(
+          "timeline.transcript-host",
+          "SELECT DISTINCT toString(host) AS host FROM transcripts.sessions_latest WHERE session_id = {session:String} ORDER BY host LIMIT 2",
+          { session },
+          { limit: 2, signal: request.signal }
+        );
+  if (hosts.length > 1)
+    throw new RequestError(400, "More than one host recorded this session. Specify host.");
+  const host = hosts[0]?.host;
+  if (!host) throw new RequestError(404, "No transcript host is recorded for this session.");
   const offset = pageOffset.parse(url.searchParams.get("offset") ?? "0");
   const rows = await store.query<Omit<TranscriptEntry, "link">>(
     "timeline.transcript",
