@@ -112,7 +112,7 @@ import {
   createChannelDelivery,
 } from "../src/envoy-channel-server"
 import { type InboxRows, InboxUnansweredError, inboxLineRows } from "../src/legion-inbox"
-import { ModRequestUnansweredError } from "../src/mod-link"
+import { ModRequestNotSentError, ModRequestUnansweredError } from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import type { TmuxPaneInput } from "../src/session-title"
@@ -966,6 +966,18 @@ export class ClaudeOrderDriver implements HostDriver {
     const line = this.#live.lines.find((held) => !held.call.answered)
     if (line === undefined) throw new Error("The bridge holds no line out of a Stop's reach")
     line.unreached = true
+    return Promise.resolve()
+  }
+
+  /** The mod's write request of the prompt never leaves the plugin's link, as where the mod is
+   *  unbound past the request's timeout: the mod never saw it. */
+  requestNotSent(): Promise<void> {
+    if (this.mode !== "mod-prompt") throw new Error("Only the mod's write request goes unsent")
+    const { mod } = this.#live
+    const prompt = mod.prompts.find((held) => !held.call.answered)
+    if (prompt === undefined) throw new Error("The mod holds no write request to leave unsent")
+    mod.prompts.splice(mod.prompts.indexOf(prompt), 1)
+    prompt.call.fail(new ModRequestNotSentError("the mod request session.message was not sent"))
     return Promise.resolve()
   }
 

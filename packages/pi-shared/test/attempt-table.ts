@@ -225,6 +225,8 @@ export const ATTEMPT_EVENTS = {
     "The process dies and a new process restores the same directory before any Send's bound has passed, and its read of Claude Code's transcript fails; the next read, which a recovery pass makes first, succeeds.",
   "line-unreached":
     "The bridge's line of the plain Send is out of a Stop's reach: still on its way to the bridge, or being taken by Claude Code as the cancel comes, so the next Stop's cancel withdraws nothing of it.",
+  "request-not-sent":
+    "The mod's write request of the plain Send it was handed never leaves the plugin's link, as where the mod is unbound past the request's timeout: the mod never saw it, so it wrote nothing.",
 } as const;
 
 export type AttemptState = keyof typeof ATTEMPT_STATES;
@@ -1726,6 +1728,7 @@ export const ORDER_EVENTS = [
   "saves-land",
   "restart-read-fails",
   "line-unreached",
+  "request-not-sent",
 ] as const satisfies readonly AttemptEvent[];
 export type OrderEvent = (typeof ORDER_EVENTS)[number];
 /**
@@ -1788,6 +1791,7 @@ export const ORDER_DRIVERS = {
       "saves-land",
       "restart-read-fails",
       "line-unreached",
+      "request-not-sent",
     ],
     stops: 1,
     redeliveriesPerGeneration: [1, 1],
@@ -2882,12 +2886,15 @@ export function nextOrderSteps(
     !state.withdrawn &&
     !state.hostHandoffComplete &&
     !state.stops.includes(generation)
-  )
+  ) {
     candidates.push({
       event: "write-unanswered",
       generation,
       occurrence: state.unansweredWrites + 1,
     });
+    if (variant.mode === "mod-prompt" && state.restoredHanding === "none")
+      candidates.push({ event: "request-not-sent", generation, occurrence: 1 });
+  }
   if (
     state.redeliveries[generation] < driver.redeliveriesPerGeneration[generation] &&
     !state.relayAckCommitted
@@ -3253,6 +3260,13 @@ export function advanceOrderState(
       break;
     case "line-unreached":
       state.lineUnreached = true;
+      break;
+    case "request-not-sent":
+      // A refusal that wrote nothing: the plugin clears the Send's handoff record and takes its
+      // hand-over back, and the frame that handed it over fails, so the next frame hands it over
+      // again.
+      state.ready = false;
+      state.frameHolds = false;
       break;
     case "clock":
       passBound(state, variant);
@@ -3903,6 +3917,8 @@ const effects: Record<OrderEvent, string> = {
     "Start a new process from saved state within the bound, keeping the failed read of the transcript to make again: a frame of a restored Send asks nothing and hands nothing over until a recovery pass reads the transcript first, and a Stop withdraws by record only a reservation no write of which may have run.",
   "line-unreached":
     "Withdraw nothing of a line the Stop's cancel cannot reach, and cover its Send: the line's answer decides it, and a restart before that answer leaves it unknown.",
+  "request-not-sent":
+    "Take the hand-over back from a write request that never reached the mod, which wrote nothing, and clear the Send's handoff record before that is saved; the next frame records it again and hands it over.",
 };
 /** An `/order` cell's state and event, `state/event`, as `modelStateEvents` pairs them. */
 type OrderCellKey = {
