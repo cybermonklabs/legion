@@ -762,7 +762,7 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 // that names no claim, or a record settled or answered already -- whose request stays with its
 // listener.
 func (r *Reconciler) verifyFormer(ctx context.Context, writer Writer, request contracts.CIVerifyRequest, fields []any) (held bool) {
-	outcome, revision, err := writer.RetireVerify(ctx, request)
+	outcome, revision, err := writer.RetireFormerHead(ctx, request)
 	if err != nil {
 		r.Logger.Warn("ci verify did not end the episode of a former head; it tries again at its next pass", append(fields, "error", err)...)
 		return false

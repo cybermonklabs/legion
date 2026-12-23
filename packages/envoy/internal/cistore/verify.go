@@ -519,9 +519,8 @@ const (
 	RetirementAnswered
 )
 
-// RetireVerify stops the settlement episode of request without answering it or deleting it.
-// Dispatch uses this when the request's head is no longer its pull request's head. An ordinary
-// answer could authorize publication; deleting an unanswered request without a stop would reach
+// RetireVerify stops an obsolete settlement episode without answering it or deleting it.
+// An answer could authorize publication; deleting an unanswered request without a stop would reach
 // the listener's give-up ERROR instead. The stop removes the claim, so the listener drops its wait.
 //
 // It first refuses a stream mismatch (errStreamChanged), as MarkVerified does, and reads the
@@ -538,6 +537,17 @@ const (
 // every other outcome. The caller may delete request only after RetirementStopped or
 // RetirementEnded. An answered or refused request, or an error, keeps its hold.
 func (w *Writer) RetireVerify(ctx context.Context, request contracts.CIVerifyRequest) (Retirement, uint64, error) {
+	return w.retireVerify(ctx, request, false)
+}
+
+// RetireFormerHead stops the episode of a known former head and prevents that record from
+// settling until Dispatch proves that it is current again. The episode guards are the same as
+// RetireVerify's; a stale request cannot mark a different claim.
+func (w *Writer) RetireFormerHead(ctx context.Context, request contracts.CIVerifyRequest) (Retirement, uint64, error) {
+	return w.retireVerify(ctx, request, true)
+}
+
+func (w *Writer) retireVerify(ctx context.Context, request contracts.CIVerifyRequest, formerHead bool) (Retirement, uint64, error) {
 	kv := w.store.kv()
 	// The stream's MaxAge is the bucket's TTL, read in the same read as its identity.
 	stream, err := w.checkStream(ctx, kv, request.Stream)
@@ -555,6 +565,10 @@ func (w *Writer) RetireVerify(ctx context.Context, request contracts.CIVerifyReq
 			return false, nil
 		}
 		stopEpisode(state, stream.MaxAge, now)
+		if formerHead {
+			state.FormerHead = true
+			state.VerifyRetryAt = 0
+		}
 		return true, nil
 	})
 	switch {
@@ -589,37 +603,36 @@ func retirementOf(state State, request contracts.CIVerifyRequest) Retirement {
 	return RetirementStopped
 }
 
-// VerifyStop is a record's stop from CarriesHead's leader read: its KV Revision, Generation,
-// VerifyStopped, VerifyStops and VerifyRetryAt. ClearVerifyStop requires that exact revision and
-// all four stop fields, so any intervening write, including a delete and recreation that repeats
-// the stop fields, refuses the clear. Every stop moves Generation (stopEpisode); a clear does not.
+// VerifyStop identifies a stop from the bucket leader. ClearVerifyStop requires the exact
+// revision, generation, and stop fields, including whether the head was known to be former.
+// An intervening write, even a delete and recreation that repeats the fields, refuses the clear.
 type VerifyStop struct {
 	Revision      uint64
 	Generation    uint64
 	VerifyStopped string
 	VerifyStops   int
 	VerifyRetryAt int64
+	FormerHead    bool
 }
 
 func stopOf(st State, revision uint64) VerifyStop {
-	return VerifyStop{Revision: revision, Generation: st.Generation, VerifyStopped: st.VerifyStopped, VerifyStops: st.VerifyStops, VerifyRetryAt: st.VerifyRetryAt}
+	return VerifyStop{Revision: revision, Generation: st.Generation, VerifyStopped: st.VerifyStopped,
+		VerifyStops: st.VerifyStops, VerifyRetryAt: st.VerifyRetryAt, FormerHead: st.FormerHead}
 }
 
-// stoppedAt reports whether st has an active stop, without hashing the record: another listener
-// release may compute its snapshot differently. A claim, settlement or elapsed backoff ends the
-// stopped report, even while the record keeps the stop's fields.
+// stoppedAt reports whether st has an active stop without hashing the record. An elapsed
+// backoff ends an ordinary stop, but a former head stays stopped until a current-head proof.
 func stoppedAt(st State, now int64) bool {
-	return st.VerifyStopped != "" && st.Claim == nil && !st.SettledEmitted &&
-		(st.VerifyRetryAt == 0 || now < st.VerifyRetryAt)
+	return st.Claim == nil && !st.SettledEmitted && (st.FormerHead ||
+		st.VerifyStopped != "" && (st.VerifyRetryAt == 0 || now < st.VerifyRetryAt))
 }
 
 // ClearVerifyStop clears the stop read by CarriesHead after the caller has established that head
-// is its pull request's head again. It first refuses a stream mismatch (errStreamChanged), then a
-// zero stop.Revision or empty VerifyStopped. It reads the record from the leader with RecordWait
-// and requires stop.Revision, no claim, no settlement, and Generation and all three Verify fields
-// equal to stop.
+// is its pull request's head again. It first refuses a stream mismatch (errStreamChanged), then
+// a zero revision or a token without a stop. It reads the record from the leader with RecordWait
+// and requires the same revision, no claim, no settlement, and the same generation and stop fields.
 //
-// A clear empties only the three Verify fields, not Generation, LastEventAt, Schema or the
+// A clear empties only the stop fields, not Generation, LastEventAt, Schema or the
 // snapshot. It writes one bus.KeyValue.UpdateWithin at stop.Revision, under the same RecordWait
 // as its read and with no retry onto a newer revision: any intervening write, including a record
 // deleted and created again with the same stop fields, refuses the clear. The listener must claim
@@ -633,7 +646,7 @@ func (w *Writer) ClearVerifyStop(ctx context.Context, head contracts.CIHead, sto
 	if _, err := w.checkStream(ctx, kv, stream); err != nil {
 		return false, err
 	}
-	if stop.Revision == 0 || stop.VerifyStopped == "" {
+	if stop.Revision == 0 || (stop.VerifyStopped == "" && !stop.FormerHead) {
 		return false, nil
 	}
 	key := Key(head.Owner, head.Repo, head.Number, head.SHA)
@@ -657,6 +670,7 @@ func (w *Writer) ClearVerifyStop(ctx context.Context, head contracts.CIHead, sto
 		return false, nil
 	}
 	state.VerifyStopped, state.VerifyStops, state.VerifyRetryAt = "", 0, 0
+	state.FormerHead = false
 	buf, err := json.Marshal(&state)
 	if err != nil {
 		return false, err

@@ -785,6 +785,7 @@ func TestAClearRefusesAStopItDidNotRead(t *testing.T) {
 			"VerifyStopped": func(stop *VerifyStop) { stop.VerifyStopped = foreignSnapshot },
 			"VerifyStops":   func(stop *VerifyStop) { stop.VerifyStops++ },
 			"VerifyRetryAt": func(stop *VerifyStop) { stop.VerifyRetryAt++ },
+			"FormerHead":    func(stop *VerifyStop) { stop.FormerHead = !stop.FormerHead },
 		} {
 			stop := read.Stop
 			change(&stop)

@@ -451,6 +451,9 @@ type State struct {
 	VerifyStopped string `json:"verify_stopped,omitempty"`
 	VerifyStops   int    `json:"verify_stops,omitempty"`
 	VerifyRetryAt int64  `json:"verify_retry_at,omitempty"`
+	// FormerHead is a known former head of this pull request. Unlike the episode stop, it
+	// survives changes to the snapshot and has no deadline. Only a current-head proof clears it.
+	FormerHead bool `json:"former_head,omitempty"`
 	// SettledHash is the snapshot (Hash) of a published settlement verified by Dispatch.
 	// MarkSettled writes it after a Verify claim and preserves it across resettlements of that
 	// snapshot. A publication with verify off cannot establish it.
@@ -514,6 +517,7 @@ func legacyBacklog(r cachedRecord, now int64, debounce time.Duration) bool {
 // head-gated listener's leftover (legacyBacklog).
 func due(r cachedRecord, now int64, debounce time.Duration) bool {
 	return !r.SettledEmitted &&
+		!r.formerHead &&
 		!verifyStopped(r, now) &&
 		r.ready &&
 		now-r.LastEventAt >= debounce.Milliseconds() &&
@@ -3212,7 +3216,7 @@ func (s *Store) ClaimStillHeld(key string, generation uint64, hash, claimID stri
 	if err := json.Unmarshal(entry.Value(), &state); err != nil {
 		return State{}, false, err
 	}
-	held := !state.SettledEmitted &&
+	held := !state.SettledEmitted && !state.FormerHead &&
 		state.Generation == generation &&
 		state.Claim.sameHolder(claimID, generation, claimedAt) &&
 		state.Claim.Hash == hash &&

@@ -46,7 +46,8 @@ type cachedRecord struct {
 	// stopped says the record's VerifyStopped is its own snapshot: the episode of that snapshot was
 	// given up (giveUp, Writer.RetireVerify), and no observation has changed the record since
 	// (verifyStopped).
-	stopped bool
+	stopped    bool
+	formerHead bool
 	// snapshot is the record's State.Hash, as its bytes.
 	snapshot [sha256.Size]byte
 }
@@ -72,6 +73,7 @@ func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
 		ready:            settlementReady(st, verdictApp),
 		waiting:          waitsOnAnEnd(st) && st.Webhook,
 		stopped:          st.VerifyStopped != "" && st.VerifyStopped == hex.EncodeToString(snapshot[:]),
+		formerHead:       st.FormerHead,
 		snapshot:         snapshot,
 	}
 }

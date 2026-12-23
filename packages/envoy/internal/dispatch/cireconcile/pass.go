@@ -1341,12 +1341,13 @@ func (r *Reconciler) markDueWithoutBucket(ctx context.Context, c *counts) {
 }
 
 // reactivateHead clears only the stop read before the whole head read, in that same stream.
-// ClearVerifyStop guards its revision, generation and all three stop fields, and changes only
-// those three. After conclusive, current named-pull evidence, it reports a refused clear for a
+// ClearVerifyStop guards its revision, generation and stop fields, and changes only those stop
+// fields. After conclusive, current named-pull evidence, it reports a refused clear for a
 // guard refusal, including a changed stream. A head whose record still carries nothing then
 // waits for no unrecorded retry, and the next pass reads it again. Any other clear error keeps
 // the existing wait.
-// No clear answers a verify request: the listener must claim, ask and pass ClaimStillHeld again.
+// The clear authorizes no settlement; the listener must claim and pass ClaimStillHeld again,
+// and with listener verification on it must obtain a new answer.
 func (r *Reconciler) reactivateHead(ctx context.Context, writer Writer, head contracts.CIHead, carriage headCarriage, pull pullHead, c *counts) (refused bool, at *stop) {
 	evidence, at, err := r.readNamedPull(ctx, pull, c)
 	if at != nil {

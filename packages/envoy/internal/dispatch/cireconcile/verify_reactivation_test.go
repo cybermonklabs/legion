@@ -40,7 +40,10 @@ func retireFormerHeadAndRestartWithoutVerify(t *testing.T) (*harness, *nats.Subs
 	h.github.setPull(gitHubRepository, 7, "open", head(8).sha)
 	sent := h.github.count()
 	h.verifyPass()
-	h.requireProofStop(request)
+	stopped := h.requireProofStop(request)
+	if !stopped.FormerHead || stopped.VerifyRetryAt != 0 {
+		t.Fatalf("the former head does not have a durable stop without a retry: %+v", stopped)
+	}
 	h.requireProofRequestGone(request)
 	if len(h.lines(verifyFormerEnded)) != 1 || h.github.count() != sent {
 		t.Fatalf("the old head did not retire through Dispatch's former-head path without a GitHub read:\n%s", h.logs.String())
@@ -58,7 +61,12 @@ func TestAFormerHeadCannotSettleAfterRestartWithoutVerify(t *testing.T) {
 	h.noSettlement(settlements, "after the longest transient backoff has elapsed")
 
 	run := checkRun(2, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:06:00Z")
+	before, _, _ := h.record()
 	h.post("check_run", webhookBody("check_run", run), "late-completion-for-the-former-head")
+	after, _, _ := h.record()
+	if after.Hash() == before.Hash() || !after.FormerHead {
+		t.Fatalf("late observation did not change the snapshot and keep the former-head stop: before %+v, after %+v", before, after)
+	}
 	h.advanceSummaryTo(h.ciClock.Now().Add(31 * time.Minute))
 	h.noSettlement(settlements, "after a different snapshot arrives for the same former head")
 }
@@ -68,9 +76,17 @@ func TestAFormerHeadCanSettleAfterDispatchProvesItCurrentAgain(t *testing.T) {
 	h, settlements := retireFormerHeadAndRestartWithoutVerify(t)
 	h.noSettlement(settlements, "before Dispatch proves it current")
 	h.push(gitHubRepository, 7, head(8).sha, headSHA)
+	// The pass selects candidates using the database clock, not the listener's virtual clock.
+	if _, err := h.pool.Exec(h.ctx, `update pull_request_heads set event_at = now() - interval '11 minutes'
+		where repo = $1 and number = 7 and state = 'open' and head_sha = $2`, gitHubRepository, headSHA); err != nil {
+		t.Fatal(err)
+	}
 	h.github.setPull(gitHubRepository, 7, "open", headSHA)
 	h.github.setCheckSuites(gitHubRepository, headSHA)
 	h.pass()
+	if got := number(t, h.passLine(), "heads_unread"); got != 1 {
+		t.Fatalf("the pass took up %d heads, want the one whose currentness it must prove", got)
+	}
 	lines := h.lines(verifyReactivated)
 	if len(lines) != 1 || lines[0]["pull_state"] != "open" || lines[0]["pull_head_sha"] != headSHA {
 		t.Fatalf("the pass did not prove the exact head current again: %v", lines)
