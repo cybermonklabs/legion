@@ -385,9 +385,10 @@ def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) 
     rules.allowsNormal s.native ∧
     match e with
     | .connected _ => False
-    | .start key _ =>
+    | .start key id =>
       rules.permitsCompetingStart s ∧ rules.permitsEpoch s.fleet key ∧
-      (nativeDeciderOwns s.native.drain s.fleet key ∨ rules.authorsForeignStart = true)
+      (nativeDeciderOwns s.native.drain s.fleet key ∨ rules.authorsForeignStart = true) ∧
+      s.fleet.fleet.engine.world.workerIdUnclaimed id
     | .worker key id =>
       rules.permitsCompetingStart s ∧ rules.permitsEpoch s.fleet key ∧
       (nativeDeciderOwns s.native.drain s.fleet key ∨ rules.authorsForeignStart = true) ∧
@@ -1494,6 +1495,29 @@ theorem Step.workerDueEffect {rules : Rules} {s t : State} {p e}
     WorkerDueSource.Step s.native.workers s.native.workerSources s.fleet p e t.native.workerSources t.fleet := by
   cases move
   assumption
+
+/-- Both configured architect launch routes check the same durable worker
+address. The cursor cannot bypass the check. -/
+theorem Step.architectStartHasUnclaimedId {rules : Rules} {s t : State} {key : EscalationKey}
+    {id : SessionId} {limits : NativeTiming.Limits} (configured : s.native.limits = some limits)
+    (start : Step rules s .daemon (.fleet (.start key id)) t ∨
+      Step rules s .daemon (.gap (.fleet (.start key id))) t) :
+    s.fleet.fleet.engine.world.workerIdUnclaimed id := by
+  have allowed {next} (gate : rules.permitsNativeFleet s (.start key id) next) :
+      s.fleet.fleet.engine.world.workerIdUnclaimed id := by
+    have h : rules.allowsNormal s.native ∧ rules.permitsCompetingStart s ∧
+        rules.permitsEpoch s.fleet key ∧ (nativeDeciderOwns s.native.drain s.fleet key ∨ rules.authorsForeignStart = true) ∧
+        s.fleet.fleet.engine.world.workerIdUnclaimed id := by
+      simpa only [Rules.permitsNativeFleet, configured] using gate
+    exact h.2.2.2.2
+  rcases start with plain | tracked
+  · cases plain <;> exact allowed (by assumption)
+  · cases tracked
+    apply allowed
+    simpa only [Rules.permitsNativeGap, configured] using
+      (by assumption : rules.permitsNativeGap s (.fleet (.start key id)) _)
+
+#print axioms Step.architectStartHasUnclaimedId
 
 theorem Step.keepsLimits {rules : Rules} {s t : State} {p e} (move : Step rules s p e t) :
     t.native.limits = s.native.limits := by

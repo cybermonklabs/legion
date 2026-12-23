@@ -426,6 +426,7 @@ theorem nativeReadmissionWithoutFeed :
         id = 5 ∧ a = ⟨⟨0, 0⟩, .architect, .running⟩) ∧
       (∃ row, fork.fleet.engine.world.dispatch.issues 0 = some row ∧
         row.row.basis.epoch = 1 ∧ row.stepless = true) ∧
+      fork.fleet.engine.world.workerIdUnclaimed 8 ∧
       TimedFleet.Step fork .daemon (.start ⟨0, 1⟩ 8) next ∧
       TimedFleet.Step (NativeTiming.retireOlder fork 5 ⟨⟨0, 0⟩, .architect, .running⟩)
         .daemon (.start ⟨0, 1⟩ 8) nextAfterRetirement := by
@@ -457,7 +458,8 @@ theorem nativeReadmissionWithoutFeed :
     .start _ _ _ _ (.engine _ _ _ _ (.retryArchitect _ nextKey 8 againRow 0 rfl rfl (Or.inl rfl)
       (List.mem_cons_self ..) rfl noWait (Nat.le_refl _)) trivial ⟨⟨0, rfl⟩, slot⟩)
       (Nat.le_refl _) noLive rfl rfl
-  exact ⟨_, _, _, _, withoutCursor trace, rfl, allOld, ⟨againRow, rfl, rfl, rfl⟩, nativeOnFleet startNext, launch⟩
+  exact ⟨_, _, _, _, withoutCursor trace, rfl, allOld, ⟨againRow, rfl, rfl, rfl⟩,
+    (fun _ _ _ known => by cases known), nativeOnFleet startNext, launch⟩
 
 end StopFixtures
 
