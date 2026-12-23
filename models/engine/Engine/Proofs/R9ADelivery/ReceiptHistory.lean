@@ -184,6 +184,7 @@ private theorem drainParentMarks {d d' : NativeDrain.State} {s t : TimedFleet.St
     (identified : event.cutoverIssue = some issue) (step : NativeDrain.Step d s p event d' t) :
     t.deliveries = s.deliveries := by
   cases step <;> first | rfl | cases identified
+  case cancelWorkerReservation => cases ‹Option Nat› <;> rfl
 
 private theorem intakeParentMarks {d d' : NativeDuties.State} {f f' : TimedFleet.State}
     {z z' : NativeFinalization.State} {p duty attempt}

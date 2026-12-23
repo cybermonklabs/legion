@@ -158,8 +158,10 @@ private theorem composedKeepsRefusals {s t : RuleRunner.State} {p e}
     first | exact kept rfl rfl rfl | exact timedKeepsRefusals (by assumption) | contradiction
   case workerClock => cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> exact kept rfl rfl rfl
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; exact kept rfl rfl rfl
-  case drain => cases ‹NativeDrain.Step _ _ _ _ _ _› <;>
-    first | exact kept rfl rfl rfl | exact timedKeepsRefusals (by assumption)
+  case drain =>
+    cases ‹NativeDrain.Step _ _ _ _ _ _› <;>
+      try first | exact kept rfl rfl rfl | exact timedKeepsRefusals (by assumption)
+    case cancelWorkerReservation => cases ‹Option Nat› <;> exact kept rfl rfl rfl
   case dutyInput => cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;>
     first | exact kept rfl rfl rfl | exact nativeKeepsRefusals (by assumption)
   case duties => exact nativeKeepsRefusals (by assumption)

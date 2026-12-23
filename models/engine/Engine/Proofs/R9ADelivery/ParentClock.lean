@@ -63,7 +63,9 @@ private theorem composedOwed {s t : RuleRunner.State} {p e}
   case workerClock =>
     cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> exact prior
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; exact prior
-  case drain => cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first | exact prior | exact timeOwed (by assumption) id d prior
+  case drain =>
+    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> try first | exact prior | exact timeOwed (by assumption) id d prior
+    case cancelWorkerReservation => cases ‹Option Nat› <;> exact prior
   case dutyInput => cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;>
     first | exact prior | exact nativeOwed (by assumption) id d prior
   case duties => exact nativeOwed (by assumption) id d prior

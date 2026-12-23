@@ -102,7 +102,9 @@ private theorem composedAsks {s t : RuleRunner.State} {p e} (move : RuleRunner.S
     split <;> exact prior
   case workerClock => cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> exact prior
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; exact prior
-  case drain => cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first | exact prior | exact timedAsks (by assumption) prior
+  case drain =>
+    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> try first | exact prior | exact timedAsks (by assumption) prior
+    case cancelWorkerReservation => cases ‹Option Nat› <;> exact prior
   case dutyInput => cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;>
     first | exact prior | exact nativeDutyAsks (by assumption) prior
   case trainInput =>
