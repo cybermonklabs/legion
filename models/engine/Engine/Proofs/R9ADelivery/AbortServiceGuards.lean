@@ -5,8 +5,12 @@ namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
 open Engine.V6 TimedFleet FairContinuation
 
-private abbrev sample (merge : OpaqueMerge.State) (n : Nat) := (staleAbortTail merge).state n
+private noncomputable abbrev sample (merge : OpaqueMerge.State) (n : Nat) := (staleAbortTail merge).state n
 private def root : EscalationKey := ⟨0, 0⟩
+private def checkedRow : Issue :=
+  { row := ⟨.in_progress, true, ⟨2, 0⟩⟩
+    modeEpoch := 2
+    closeBasis := { issueRevision := 2, results := put (fun _ => none) ⟨0, 2⟩ (some .holds) } }
 
 private theorem onlyAttempt (merge : OpaqueMerge.State) (n id : Nat) {a : Attempt}
     (found : (world (sample merge n)).daemon.attempts id = some a) :
@@ -49,8 +53,8 @@ private theorem notDown (merge : OpaqueMerge.State) (n issue : Nat)
 private theorem noPending (merge : OpaqueMerge.State) (n id : Nat) {ticket : StartClock}
     (pending : (sample merge n).fleet.pending id ticket) : False := by
   obtain ⟨_, _, written⟩ := pending
-  have same := (onlyAttempt merge n id written).2
-  cases same
+  have phase := congrArg Attempt.phase (onlyAttempt merge n id written).2
+  cases phase
 
 private theorem missingWorker (merge : OpaqueMerge.State) (n id : Nat) {key : EscalationKey}
     (running : (world (sample merge n)).daemon.attempts id = some ⟨key, .worker, .running⟩) : False := by
@@ -88,7 +92,7 @@ private theorem workerSourceRunning {s t : RuleRunner.State} {p id since owed}
     (step : RuleRunner.Step Original s p (.workerDueSource (.commit id since owed)) t) :
     ∃ key, (world s).daemon.attempts id = some ⟨key, .worker, .running⟩ := by
   cases step
-  cases ‹WorkerDueSource.Step _ _ _ _ _ _ _ _›
+  cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›
   exact ⟨_, by assumption⟩
 private theorem sessionFailure {s t : RuleRunner.State} {p id seq owed}
     (step : RuleRunner.Step Original s p (.duties (.session id seq owed)) t) :
@@ -99,10 +103,12 @@ private theorem sessionFailure {s t : RuleRunner.State} {p id seq owed}
 private theorem finalizedOutcome {s t : RuleRunner.State} {p key result owed}
     (step : RuleRunner.Step Original s p (.duties (.finalized key result owed)) t) :
     s.native.finalization.outcomes key = some result := by
-  cases step <;> try contradiction
-  cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
-  cases ‹NativeFinalization.Step _ _ _ _ _ _›
-  assumption
+  cases step
+  case duties =>
+    cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
+    cases ‹NativeFinalization.Step _ _ _ _ _ _›
+    assumption
+  case creditWrongDelivery => simp [RuleRunner.Rules.creditsWrongDelivery] at *
 private theorem publishRecorded {s t : RuleRunner.State} {p key result}
     (step : RuleRunner.Step Original s p (.finalization (.publish key result)) t) :
     s.native.finalization.recorded key = some result := by
@@ -123,9 +129,7 @@ private theorem noIdleChoice (merge : OpaqueMerge.State) (n : Nat) {key : Escala
         0 (some _)) 0 (some _)) 0 (some _)) 0 (some _) key.issue = some row at found
       simp [put, atRoot] at found
   rw [onlyIssue] at found same
-  have exactRow : row = { row := ⟨.in_progress, true, ⟨2, 0⟩⟩, modeEpoch := 2,
-    closeBasis := { issueRevision := 2, results := put (fun _ => none) ⟨0, 2⟩ (some .holds) } } :=
-    (Option.some.inj found).symm
+  have exactRow : row = checkedRow := (Option.some.inj found).symm
   subst row
   have sameRoot : key = root := same
   subst key
@@ -142,8 +146,7 @@ private theorem noOlderRetirement (merge : OpaqueMerge.State) (n id : Nat) {next
   obtain ⟨_, attempt, row, found, current, older, _, _⟩ := step.retireOlderEffect
   have same := (onlyAttempt merge n id found).2
   subst attempt
-  have actual : (world (sample merge n)).dispatch.issues 0 = some ({ row := ⟨.in_progress, true, ⟨2, 0⟩⟩,
-      modeEpoch := 2, closeBasis := {issueRevision := 2, results := put (fun _ => none) ⟨0, 2⟩ (some .holds)} } : Issue) := rfl
+  have actual : (world (sample merge n)).dispatch.issues 0 = some checkedRow := rfl
   have exactRow := Option.some.inj (current.symm.trans actual)
   subst row
   exact Nat.lt_irrefl 0 older
@@ -151,30 +154,32 @@ private theorem noOlderRetirement (merge : OpaqueMerge.State) (n id : Nat) {next
 private theorem cancelNeedsDrain {s t : RuleRunner.State} {p issue id}
     (step : RuleRunner.Step Original s p (.drain (.cancelStart issue id)) t) : NativeDrain.InDrain s.native.drain s.fleet issue :=
   step.drainEffect.cancelledStartExactly.2.1
+private theorem exactDrainGuard {s t : NativeDrain.State} {f g : TimedFleet.State} {p e}
+    (step : NativeDrain.Step s f p e t g) :
+    match e with
+    | .authorizeStartCancellation issue _ => NativeDrain.InDrain s f issue
+    | .finishSwitch issue _ owner => ∃ old, (s.ledger f issue).phase = .draining old owner
+    | .abortSwitch issue _ => ∃ old target, (s.ledger f issue).phase = .draining old target
+    | .boot issue => (s.ledger f issue).process = .crashed
+    | _ => True := by
+  cases step <;> first | exact True.intro | assumption | exact ⟨_, by assumption⟩ | exact ⟨_, _, by assumption⟩
+
 private theorem authorizeNeedsDrain {s t : RuleRunner.State} {p issue id}
     (step : RuleRunner.Step Original s p (.drain (.authorizeStartCancellation issue id)) t) :
-    NativeDrain.InDrain s.native.drain s.fleet issue := by
-  have native := step.drainEffect
-  cases native
-  assumption
+    NativeDrain.InDrain s.native.drain s.fleet issue :=
+  exactDrainGuard step.drainEffect
 private theorem finishNeedsDrain {s t : RuleRunner.State} {p issue epoch owner}
     (step : RuleRunner.Step Original s p (.drain (.finishSwitch issue epoch owner)) t) :
-    ∃ old, (s.native.drain.ledger s.fleet issue).phase = .draining old owner := by
-  have native := step.drainEffect
-  cases native
-  exact ⟨_, by assumption⟩
+    ∃ old, (s.native.drain.ledger s.fleet issue).phase = .draining old owner :=
+  exactDrainGuard step.drainEffect
 private theorem abortNeedsDrain {s t : RuleRunner.State} {p issue epoch}
     (step : RuleRunner.Step Original s p (.drain (.abortSwitch issue epoch)) t) :
-    ∃ old target, (s.native.drain.ledger s.fleet issue).phase = .draining old target := by
-  have native := step.drainEffect
-  cases native
-  exact ⟨_, _, by assumption⟩
+    ∃ old target, (s.native.drain.ledger s.fleet issue).phase = .draining old target :=
+  exactDrainGuard step.drainEffect
 private theorem bootNeedsCrash {s t : RuleRunner.State} {p issue}
     (step : RuleRunner.Step Original s p (.drain (.boot issue)) t) :
-    (s.native.drain.ledger s.fleet issue).process = .crashed := by
-  have native := step.drainEffect
-  cases native
-  assumption
+    (s.native.drain.ledger s.fleet issue).process = .crashed :=
+  exactDrainGuard step.drainEffect
 
 private theorem noNativeOffer (merge : OpaqueMerge.State) (n : Nat) {part selects}
     (need : NativeNeed part selects) {e next} (selected : selects e)
@@ -227,27 +232,25 @@ private theorem noScopedOffer (merge : OpaqueMerge.State) (n : Nat) {selects}
     obtain ⟨_, _, _, _, _, _, _, phase, _⟩ := selected
     exact notDraining merge n issue phase
 
+private theorem noRunnableSettledSender {s : RuleRunner.State} {before next : RuleRunner.SenderState}
+    {p action} (step : RuleRunner.SenderStep s before p action next)
+    (idle : ∀ req, before.offered req = none) (noneExpired : ∀ req, before.expired req = none)
+    (received : ∀ req, (∀ id, req ≠ .work id) → RuleRunner.RequestRecorded s req → before.reply req ≠ none) :
+    match action with
+    | .offer _ | .arrive _ | .receive _ | .retry _ => False
+    | _ => True := by
+  cases step <;> try exact True.intro
+  case offer => expose_names; exact received req nonWork recorded fresh
+  case arrive => expose_names; cases (idle req).symm.trans offered
+  case receive => expose_names; cases (idle req).symm.trans offered
+  case retry => expose_names; cases (noneExpired req).symm.trans expired
+
 private theorem noSettledSender {s : RuleRunner.State} {before next : RuleRunner.SenderState}
     {p action} (need : SenderNeed p action) (step : RuleRunner.SenderStep s before p action next)
     (idle : ∀ req, before.offered req = none) (noneExpired : ∀ req, before.expired req = none)
     (received : ∀ req, (∀ id, req ≠ .work id) → RuleRunner.RequestRecorded s req → before.reply req ≠ none) :
     False := by
-  cases need with
-  | offer req =>
-    cases step
-    exact received req (by assumption) (by assumption) (by assumption)
-  | arrive req =>
-    cases step
-    have offered : before.offered req = some () := by assumption
-    cases (idle req).symm.trans offered
-  | receive req =>
-    cases step
-    have offered : before.offered req = some () := by assumption
-    cases (idle req).symm.trans offered
-  | retry req =>
-    cases step
-    have expired : before.expired req = some () := by assumption
-    cases (noneExpired req).symm.trans expired
+  cases need <;> exact noRunnableSettledSender step idle noneExpired received
 
 private theorem noSenderOffer (merge : OpaqueMerge.State) (n : Nat) {p action}
     (need : SenderNeed p action) {next} (step : RuleRunner.SenderStep (sample merge n) ((staleAbortTail merge).sender n) p action next) : False := by
