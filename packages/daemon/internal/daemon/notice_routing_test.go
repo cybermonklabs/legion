@@ -196,19 +196,6 @@ func mustClaimToken(t *testing.T, issue string, role claim.Role) claim.Token {
 	return token
 }
 
-// Every notice but a catch-up goes to the architect that owns its issue, by the TypeScript daemon's
-// rule (record.OwningArchitect): the nearest issue at or above it whose architect claim holds its
-// role (not failed or retired, and not suspended except by the idle release), else the tree root;
-// a child's close or status change, and a worker-died or worker-stalled about a child's architect,
-// start at its parent. A child's start is told with a child-status, whose walk starts at its
-// parent, so the architect above the child hears it even while the child's own architect is
-// launching. The phase-finished of a root's gate opening, the one that names no role, starts at
-// the root, whose own architect hears it. A catch-up goes to the architect of its own issue alone
-// (noticeArchitect). The walk stays inside the issue's tree: admission records a Dispatch
-// re-parent as it comes and leaves the issue's tree as it was, so a parent that is not an issue of
-// that tree — not recorded, or recorded in another tree — ends the walk at the tree's root. The
-// runs are the outbox's own (holdsRole), over the claim's state alone. A case that names no kind
-// is a planner's phase-finished.
 func TestTheArchitectThatOwnsANotice(t *testing.T) {
 	t.Parallel()
 	root, child, unrecorded, elsewhere := "LEGION-1", "LEGION-2", "LEGION-77", "LEGION-50"
@@ -267,9 +254,6 @@ func TestTheArchitectThatOwnsANotice(t *testing.T) {
 	}
 }
 
-// The executor publishes a notice to its owner's role topic and to nothing else: no issue topic,
-// since every issue topic is a subject that issue's phase workers subscribe to, and no worker's role
-// topic.
 func TestANoticeGoesToTheOwningArchitectsRoleTopicAlone(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -301,14 +285,6 @@ func TestANoticeGoesToTheOwningArchitectsRoleTopicAlone(t *testing.T) {
 	}
 }
 
-// The outbox routes a notice without waiting on its architect's launch: the runner executes one
-// row at a time, and a machine holds its lock through the runtime call its decision makes, so a
-// read of the architect's claim that waited would hold every row behind it for as long as a
-// Sandbox relaunch waits on the cluster (LEGION-650). The architect is launching, so the notice
-// goes to its role topic, as it would once the launch returned. The publish goes through the
-// outbox's hold gate (outbox.publish, supervise.Machine.HoldsItsSession), which must not wait on
-// the launch either (review round 13 of #4220); its control, the gate reading the hold under the
-// machine's lock, fails here with "the notice waited on its architect's launch in the runtime".
 func TestANoticeIsRoutedWhileItsArchitectLaunches(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -345,12 +321,6 @@ func TestANoticeIsRoutedWhileItsArchitectLaunches(t *testing.T) {
 	}
 }
 
-// A sub-architect whose suspension by the daemon is in the runtime holds its role no longer: a
-// notice that would reach it (here a notice of its issue's child, which has no architect of its
-// own) goes up to the architect above it, here the tree root's, as it would once the suspension
-// returned, never to the session being stopped. The routing reads the claim without waiting on
-// the suspension, so it reads the stop in flight from the machine's View
-// (supervise.ClaimView.Stopping) (LEGION-650).
 func TestANoticeIsNotRoutedToASubArchitectBeingSuspended(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -397,11 +367,6 @@ func TestANoticeIsNotRoutedToASubArchitectBeingSuspended(t *testing.T) {
 	}
 }
 
-// A role publish with no live holder is the ordinary state while the owning architect relaunches:
-// its claim has not ended, so the notice is held and retried on the outbox's backoff, logged once
-// for the row rather than on every attempt. The notices behind it for the same architect wait too,
-// so once the architect holds its role again every held notice arrives, in the order it was
-// written.
 func TestANoticeHeldForAnAbsentArchitectArrivesInOrderOnceItReturns(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -461,8 +426,6 @@ func TestANoticeHeldForAnAbsentArchitectArrivesInOrderOnceItReturns(t *testing.T
 	}
 }
 
-// The order held is each architect's own: a notice held for the root architect while it relaunches
-// does not hold a later notice for a sub-architect that is running, which is delivered at once.
 func TestANoticeHeldForOneArchitectHoldsNoOtherArchitectsNotice(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -486,12 +449,6 @@ func TestANoticeHeldForOneArchitectHoldsNoOtherArchitectsNotice(t *testing.T) {
 	}
 }
 
-// A sub-architect the workflow suspended (a person moved its child out of the workflow) is not
-// coming back for a notice: only its child's next first phase start, after a todo (a person's, or
-// the rerun_child of the architect above), or an operator's resume or delivery starts it again. A
-// notice that would reach it goes to the architect above instead, and so does the child's close,
-// which starts at the parent; neither waits on the suspended claim, and neither holds up the
-// tree's later notices.
 func TestNoNoticeWaitsOnASuspendedSubArchitect(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -521,15 +478,6 @@ func TestNoNoticeWaitsOnASuspendedSubArchitect(t *testing.T) {
 	}
 }
 
-// A notice whose owning architect has ended waits on nobody: a claim that retired or failed comes
-// back only through a new start (an operator's retry, a re-admission, or for a child's architect
-// its child's next phase start), whose ready queues a catch-up of its own, and a lingering tree's
-// architect is suspended until re-admission, which starts it with the tree's record rather than
-// the notices of its close. Such a row finishes without delivery, with one log line naming the
-// notice kind and the issue. A resting-root notice (dispatch://INFRA-3320, R8) is keyed by the
-// ancestor whose approval a root rests on, here LEGION-1, the root of its own tree: with that
-// tree's architect claim absent, retired or failed, it finishes the same way, and the ancestor's
-// next catch-up names the root instead (workflow's TestRestingRootsHoldTheAncestorSignOff).
 func TestANoticeForAnEndedArchitectFinishesWithoutDelivery(t *testing.T) {
 	t.Parallel()
 	childClosed := record.Notice{Kind: "child-closed", Role: claim.RoleArchitect, Reason: "LEGION-2 is done"}
@@ -580,13 +528,6 @@ func TestANoticeForAnEndedArchitectFinishesWithoutDelivery(t *testing.T) {
 	}
 }
 
-// A task-stopped notice of an owner's stop_task names the architect that made the call
-// (record.Notice.StoppedBy), and that architect is answered by its own call: the executor
-// finishes the row without publishing when the architect the notice's issue reaches is the one
-// that stopped the task, with one log line, and publishes it to that architect when it is
-// another claim. The route takes the stop from any architect of the issue's tree, so the two
-// differ in both directions: the root's architect stopping a child whose sub-architect runs, and
-// the child's own sub-architect stopping it.
 func TestATaskStoppedNoticeReachesNoArchitectThatStoppedTheTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -628,10 +569,6 @@ func TestATaskStoppedNoticeReachesNoArchitectThatStoppedTheTask(t *testing.T) {
 	}
 }
 
-// A root architect the operator suspended outside a linger comes back when the operator resumes it
-// (`legion claims resume` or `deliver`), so its notices are held for it, not finished: the row waits,
-// logged once, and is delivered once the architect holds its role again. The fence is per
-// architect, so the held rows hold no other architect's notices.
 func TestANoticeForAnOperatorSuspendedRootIsHeldUntilItHoldsItsRoleAgain(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -670,32 +607,6 @@ func architectClaimSuspendedBy(t *testing.T, sup *supervisor, issue string, sour
 	return createArchitectClaim(t, sup, issue, supervise.StateSuspended, source)
 }
 
-// A notice for a tree root's architect its own exit suspended resumes
-// it, as a notice for a released one wakes it: the row's attempt resumes the claim by rule, waits
-// on its backoff, and is delivered once the woken session holds its role. A root the operator or
-// the controller suspended stays suspended, and its notice is held for it. While a project's pause
-// stands, the exit-suspended root is not resumed either, and its notice is held. Nor is an
-// exit-suspended root whose issue has left the workflow while its tree does not linger
-// (record.OutOfWorkflow): its claim is a close's to stop, not a wake's to bring back
-// (wakeableIssue), so it stays suspended by its exit, and its notice is held for it, since the claim
-// can hold its role again (architectEnded). With exitWake taken away, the notice of an
-// exit-suspended root is held and the claim stays suspended.
-//
-// While a start that brings the architect back is queued, as the wake of a role message queues one
-// (workflow's listenerWakeExited), the attempt resumes nothing and the row waits 30 seconds for
-// that start, a routine wait, as the delivery for a released role waits for a queued start. A
-// resume made then would race the start, which carries the task that the architect's own exit
-// stopped its session and this wake starts it again: a start that found the claim running would
-// finish without acting (record.SuperviseRequest.ExitWake), and the session would start again with
-// no word of why. Once no start is queued, the row's next attempt resumes the claim. With
-// exitWake's read of the queued start taken away, the first attempt resumes the claim under the
-// start.
-//
-// The operator's suspension can take the claim over after the attempt read its exit's suspension
-// and before the resume. The rule then resumes nothing, so the attempt logs no start of the role
-// and does not wait, and the notice holds as a notice to a suspended root holds. With exitWake's
-// read of the claim after the resume taken away, the attempt logs that the role is starting again
-// and waits for it.
 func TestANoticeForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -829,10 +740,6 @@ func TestANoticeForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 	})
 }
 
-// An earlier notice's architect is found as its own kind routes it: a child's close starts at the
-// parent. A close held for the absent root architect therefore holds the root's later notices, even
-// though the closed child has a running sub-architect of its own, and when the root returns the
-// close arrives first, though the later notice falls due before the held close does.
 func TestAHeldChildCloseHoldsTheArchitectsLaterNotices(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -881,11 +788,6 @@ func reparent(t *testing.T, pool *store.Pool, records record.Store, parent strin
 	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root, Parent: &parent, Title: "Child", Phase: phase.Planning, Generation: 1, Status: "in_progress"})
 }
 
-// A child re-parented under an issue the workflow has not recorded stays in its tree: its notice
-// goes to its own architect while that holds its role, else to the tree's root architect (the
-// child has none here), and neither it nor the tree's other notices wait on the unrecorded parent.
-// The root's own notice and a grandchild's, to the grandchild's running sub-architect, are
-// delivered on the same tick.
 func TestANoticeOfAChildReparentedOutsideTheRecordReachesItsTreesRoot(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -909,9 +811,6 @@ func TestANoticeOfAChildReparentedOutsideTheRecordReachesItsTreesRoot(t *testing
 	}
 }
 
-// A notice whose architect cannot be resolved from the record (here an issue whose key makes no
-// claim token) holds back no later notice of its tree, and finishes undelivered on its own attempt
-// with one log line: retrying cannot change the record, and the outbox has no dead-letter path.
 func TestAnUnroutableNoticeHoldsNothingBackAndFinishesOnItsOwnAttempt(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -943,9 +842,6 @@ func TestAnUnroutableNoticeHoldsNothingBackAndFinishesOnItsOwnAttempt(t *testing
 	}
 }
 
-// A child moved under a child of another tree, whose own sub-architect runs, still belongs to its
-// own tree: the tree's issues are read by tree, so the other tree's issues are no parents of it, and
-// its notice goes to its own tree's owner.
 func TestANoticeOfAChildMovedUnderAnotherTreesSubArchitectStaysWithItsOwnTree(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -970,8 +866,6 @@ func TestANoticeOfAChildMovedUnderAnotherTreesSubArchitectStaysWithItsOwnTree(t 
 	}
 }
 
-// A notice of a tree whose root is not recorded has no architect to go to: it finishes undelivered
-// on its first attempt, with one error line, instead of waiting on a root that cannot be read.
 func TestANoticeOfATreeWhoseRootIsNotRecordedFinishesUndelivered(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -994,11 +888,6 @@ func TestANoticeOfATreeWhoseRootIsNotRecordedFinishesUndelivered(t *testing.T) {
 	}
 }
 
-// A newer ready of an architect drops every catch-up the outbox holds for that architect's issue
-// (DropCatchUps), a row the runner has already leased included. The runner executes a leased row
-// from memory, so the notice executor reads the row under its lease in the tree's snapshot and
-// publishes nothing when the row is gone: the architect is told the fresh catch-up alone, not the
-// dropped one first.
 func TestACatchUpDroppedUnderItsLeaseIsNotPublished(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1191,17 +1080,6 @@ func (s *toldMarkHook) ranHook(t *testing.T) {
 	}
 }
 
-// A lane runs the row it claimed to its settle whatever its lease says: nothing cancels a row
-// mid-effect, and the renewal that keeps the lease live can be held back (a database it cannot
-// reach, a process the scheduler stalls). A catch-up that names a kept decision and outlives its
-// lease that way still tells the decision once. A drop of the root's catch-ups past the lapse (the
-// architect's next ready, workflow.QueueCatchUp) keeps the row while its claim stands, so the
-// fresh catch-up the drop's transaction writes names nothing of it, whether the drop comes after
-// the run read its row and before its publish, or after the publish and before the mark of the
-// telling commits (toldKept). The lane logs such a run once, at Warn, when it settles past its
-// lease. A run that stops mid-row before its publish, as a daemon that stops leaves it, leaves its
-// claim to lapse: the sweep after the lapse runs the rows, and the decision is still told once.
-// The clock is held (heldClock), so no renewal ticks, and the drop moves it past the claim's lease.
 func TestAKeptDecisionIsToldOnceWhenACatchUpOutlivesItsLease(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1247,15 +1125,6 @@ func TestAKeptDecisionIsToldOnceWhenACatchUpOutlivesItsLease(t *testing.T) {
 	})
 }
 
-// A catch-up whose run outlives its lease and whose publish the architect's session never confirmed
-// (a listener's receipt timeout) is queued again as a copy that takes over the row's claims
-// (reholdNotice, MoveKeptClaims). A drop of the root's catch-ups inside that publish, past the
-// lapse, keeps the row while its claim stands, so the re-hold has the claims to move, the fresh
-// catch-up the drop's transaction writes names nothing of them, and the copy tells the decision
-// once. The fresh catch-up is of the launch the architect stands at, as CatchUpTheTreesOwed writes
-// one, so nothing supersedes the row and the re-hold queues its copy rather than hand the
-// decisions over (catchUpSuperseded). A drop that deleted the row would release its claims to the
-// fresh catch-up and leave the copy the text without them, and both would tell the decision.
 func TestAKeptDecisionIsToldOnceWhenAReHeldCatchUpOutlivesItsLease(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

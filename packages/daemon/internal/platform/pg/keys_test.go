@@ -25,7 +25,6 @@ func TestEveryKeyOfMainKeepsItsValue(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = second.Close(context.Background()) })
-	// Evaluate the registry expression and the pre-registry expression independently.
 	expression := func(statement, function string) string {
 		t.Helper()
 		prefix := "select " + function + "("

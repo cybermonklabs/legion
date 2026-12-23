@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Every move of an issue into held from a phase that is not held dates its hold at the engine's
-// clock (record.Hold.Since). That includes the owner's stop of a running task (stopTask) and a
-// parent held before its retro for its children (holdBeforeRetro). A new hold records its own
-// start time. Stopping the task of an issue with a stored failed-claim hold (heldByFailure)
-// keeps the existing hold's start time.
 func TestEveryMoveIntoHeldKeepsWhenItsHoldBegan(t *testing.T) {
 	t.Parallel()
 	later := stepClock.Add(time.Hour)
