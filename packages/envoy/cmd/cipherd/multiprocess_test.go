@@ -995,6 +995,7 @@ func TestTwoBrokers(t *testing.T) {
 		const drain = 30 * time.Second
 		stopping := startBrokerFleet(t, binary, []time.Duration{0, drain})
 		draining := stopping.Processes[1]
+		requireHealthy(t, draining.Addr)
 
 		signalled := draining.Terminate(t)
 		testwait.Until(t, fmt.Sprintf("GET /healthz at the signalled process %s to answer 503 SHUTTING_DOWN", draining.Addr),
@@ -1031,6 +1032,7 @@ func TestABrokerFleetDerivesItsRereadRate(t *testing.T) {
 	binary := buildBroker(t)
 
 	t.Run("1_TheFleetsStoreTrafficStaysInsideWhatOnePodWasAllowed", func(t *testing.T) {
+		t.Parallel()
 		const (
 			onePodRereadsPerSecond    = 4.0
 			onePodGCPRereadsPerSecond = 1.0
@@ -1081,6 +1083,7 @@ func TestABrokerFleetDerivesItsRereadRate(t *testing.T) {
 	})
 
 	t.Run("2_AtThreePodsAPodAcceptsRereadsAtTheRateItDerived", func(t *testing.T) {
+		t.Parallel()
 		const (
 			replicas         = 3
 			sharedRetryAfter = 3
@@ -1103,6 +1106,7 @@ func TestABrokerFleetDerivesItsRereadRate(t *testing.T) {
 	})
 
 	t.Run("3_TheRereadRefusalFollowsThePodCountUpAndBackDown", func(t *testing.T) {
+		t.Parallel()
 		const (
 			atThreePods = 3
 			atTwoPods   = 1

@@ -12,19 +12,10 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// SessionBucket is the KV bucket that holds the session family's selection records, one key per
-// session id, and its sentinel (SentinelKey). No running writer creates it: the operator's
-// create-bucket does, before the cutover, and the listener opens it by lookup only.
 const SessionBucket = "envoy_session_consumers"
 
-// SentinelKey is the key of a KV store's sentinel (StoreState). It holds a '.', which no logical
-// name holds (CheckKey), so it is a system key. create-bucket writes it when it first creates the
-// bucket; while it is absent every call is refused (ErrNoSentinel), so a bucket recreated empty
-// never makes a lost record look like a new key.
 const SentinelKey = "envoy.bucket"
 
-// SessionBucketConfig is the configuration create-bucket creates SessionBucket with, at replicas
-// copies: one value a key, kept for good (no age, no size limit), on file storage.
 func SessionBucketConfig(replicas int) jetstream.KeyValueConfig {
 	return jetstream.KeyValueConfig{
 		Bucket:      SessionBucket,
@@ -35,14 +26,6 @@ func SessionBucketConfig(replicas int) jetstream.KeyValueConfig {
 	}
 }
 
-// CreateSessionBucket creates SessionBucket at replicas copies (SessionBucketConfig) and writes
-// its sentinel state, as the operator's create-bucket does before the cutover, and answers a
-// KVStore of it that sends its requests through request. A connection no bus client owns sends
-// them through bus.ConnRequester, so each ends at the connection's loss. The sentinel names
-// SessionFamily (WriteSentinel): a state that names another family is refused before the bucket is
-// created, since this bucket is the session family's alone. A bucket that exists already is
-// refused, since no writer may adopt a bucket another may own. The sentinel is written only once
-// the new stream answers, within ctx's deadline, else createBucketWait (createBucket).
 func CreateSessionBucket(ctx context.Context, conn *nats.Conn, request Requester, replicas int, state StoreState) (*KVStore, error) {
 	if _, err := ownSentinel(state, SentinelKey, SessionFamily); err != nil {
 		return nil, fmt.Errorf("consumer names: %s: %w", SessionBucket, err)
@@ -92,32 +75,16 @@ func untilAnswered(ctx context.Context, bucket string, attempt func() ([]byte, u
 	}
 }
 
-// Requester sends one request and answers its one reply: a JetStream API request or a publish to
-// a stream that answers with its acknowledgement. A request the server refuses under the
-// connection's permissions is the requester's own error, which KVStore returns wrapped. The bus
-// gives the two this package's callers use, both through its request helper, so a request whose
-// reply a drop of the connection lost ends at that drop: a client's (bus.Client.SelectionStore)
-// and one over a connection no client owns (bus.ConnRequester).
 type Requester interface {
 	Request(ctx context.Context, msg *nats.Msg) (*nats.Msg, error)
 }
 
-// KVStore is the session family's Store, over the selection bucket's stream, through raw requests:
-// each read takes the key's last message from the stream's leader (a stream message get, which a
-// direct get is not), so a record written a moment ago is never read as absent, and a key whose
-// last message is a delete or a purge marker is seen as one (ErrRecordDeleted) rather than as a key
-// never written. Each write is a publish conditional on the key's last sequence, which is the
-// record's revision. The session family is the one a KV bucket keeps, its session consumers'
-// records and the listener durables' (DurableKey); Dispatch's and the daemons' are in Postgres
-// (consumernames/pgstore, which a binary that keeps only this store does not link). So its
-// sentinel must name SessionFamily.
 type KVStore struct {
 	bucket  string
 	request Requester
 	timeout time.Duration
 }
 
-// NewKVStore is the session family's store over SessionBucket, through request.
 func NewKVStore(request Requester) *KVStore {
 	return newKVStore(SessionBucket, request)
 }
@@ -126,12 +93,10 @@ func newKVStore(bucket string, request Requester) *KVStore {
 	return &KVStore{bucket: bucket, request: request, timeout: 5 * time.Second}
 }
 
-// Bucket is the bucket the store reads.
 func (s *KVStore) Bucket() string { return s.bucket }
 
 const kvOperationHeader = "KV-Operation"
 
-// State implements Store: it reads the sentinel.
 func (s *KVStore) State(ctx context.Context) (StoreState, error) {
 	state, _, err := s.sentinel(ctx)
 	return state, err
@@ -152,9 +117,6 @@ func (s *KVStore) sentinel(ctx context.Context) (StoreState, uint64, error) {
 	return state, revision, nil
 }
 
-// Read implements Store. A value under logical that is not logical's record (DecodeKVValue) is
-// ErrMalformedRecord, naming the key and the value's sequence. The sentinel's key is no record's
-// (ErrInvalidKey, recordKey).
 func (s *KVStore) Read(ctx context.Context, logical string) (Record, uint64, error) {
 	if err := recordKey(logical); err != nil {
 		return Record{}, 0, err
@@ -170,9 +132,6 @@ func (s *KVStore) Read(ctx context.Context, logical string) (Record, uint64, err
 	return record, revision, nil
 }
 
-// Write implements Store. It writes the record under its own key (Record.Key), never under the
-// sentinel's (recordKey): only WriteSentinel writes there. A record every read would refuse
-// (EncodeRecord) is refused as ErrMalformedRecord, and nothing is written.
 func (s *KVStore) Write(ctx context.Context, logical string, record Record, revision uint64) (uint64, error) {
 	if err := recordKey(logical); err != nil {
 		return 0, err
@@ -192,11 +151,6 @@ func recordKey(logical string) error {
 	return nil
 }
 
-// WriteSentinel writes the sentinel, under its own key (StoreState.Key) and naming the session
-// family, which it sets when state names none (EncodeSentinel), if its revision is still revision
-// (0: never written): the operator's create-bucket and replay write it, and a test of a family
-// writes it as they do. A state naming another family is refused as ErrSentinelFamily, and
-// nothing is written.
 func (s *KVStore) WriteSentinel(ctx context.Context, state StoreState, revision uint64) (uint64, error) {
 	data, err := EncodeSentinel(state, SentinelKey, SessionFamily)
 	if err != nil {
@@ -205,9 +159,6 @@ func (s *KVStore) WriteSentinel(ctx context.Context, state StoreState, revision 
 	return s.put(ctx, SentinelKey, data, revision)
 }
 
-// EndReplay clears replay_from and the orphan list from the sentinel when none of the listed
-// orphans is in held, the names the stream's consumers carry now, and reports whether replay mode
-// is over. The listener's sweep calls it with the consumers it listed.
 func (s *KVStore) EndReplay(ctx context.Context, held func(name string) bool) (bool, error) {
 	state, revision, err := s.sentinel(ctx)
 	if err != nil {

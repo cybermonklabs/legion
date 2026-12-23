@@ -89,6 +89,7 @@ const goldenHoursTolerance = 0.1
 // recorded history holds a value other than 0 for it: a column the history holds 0 for in every
 // issue (as it does for several segments) shows only that the stored value is 0 there too.
 func TestEveryStoredPartEqualsTheWindowAggregationsPartAtTheBaseHead(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile(goldenPartsFile)
 	if err != nil {
 		t.Fatalf("read %s: %v", goldenPartsFile, err)

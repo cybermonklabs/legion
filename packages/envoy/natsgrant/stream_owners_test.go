@@ -29,11 +29,6 @@ func streamOwners() map[string]bool {
 	return owners
 }
 
-// Only a stream's owners (streamOwners) may create, update or restore a stream, so only they can
-// give one a republish into the CI lane. Every other row of grantTable holds none of those calls:
-// Host above all, the grant of the user every session on a host shares, and the edge listener's,
-// the daemon's, a session's and the readers'. A row that gains such a call, or an owner that
-// loses its last, fails here naming it.
 func TestOnlyAStreamsOwnersMayCreateUpdateOrRestoreIt(t *testing.T) {
 	owners, grants := streamOwners(), grantTable(t)
 	for name := range owners {
@@ -109,25 +104,6 @@ func configJSON(t *testing.T, config natsgo.StreamConfig) []byte {
 	return body
 }
 
-// On a real nats-server holding the CI events stream as its topology row declares it, the
-// notification stream (bus.Stream, on the agent subjects alone) and the interest bucket
-// (startProbeHub), each user whose grant may not configure a stream asks the server to give a
-// stream it can see a republish onto the CI lane, as the request it would send: an update of the
-// notification stream and of the interest bucket's stream, and a create of the last-seen bucket's
-// stream, which the server lacks and its grant writes, each carrying a republish of the stream's
-// subjects onto notifications.ci.workflow_job.>. The users are the one every session on a host
-// shares (Host), an edge listener's, a Legion daemon's and the JetStream reader's, which reads
-// every stream's info. The server refuses each call by name. Each user then writes what its grant
-// lets it write to those streams' subjects; the interest bucket stores its write, so a republish
-// would have carried it, and the CI events stream stores none of them.
-//
-// The control is the listener's user, which owns the notification stream and the buckets its
-// listener opens: its create of the notification stream, with the configuration the hub holds,
-// and its update of it are answered, and so is its update of the interest bucket's stream that
-// adds the same republish, after which the key it writes is the one message the CI events stream
-// holds. So the read of the CI events stream sees a republished message where one is made, and a
-// refused user's that got through would show there. That control is also what the listener's own
-// user can still do: no grant can give the owner of a stream its update without the republish.
 func TestNoUserButAStreamsOwnerCanRepublishOntoTheCILane(t *testing.T) {
 	t.Parallel()
 	const (
@@ -392,8 +368,6 @@ func laneMsgID(id, sourceEventID string) bool {
 	return ok && err == nil
 }
 
-// laneMsgID takes the envelope's source event id, or that id's republish under a stream sequence
-// (W1-A5), and no other message id.
 func TestLaneMsgIDTakesTheSourceEventIDOrItsRepublish(t *testing.T) {
 	t.Parallel()
 	const guid = "0f8fad5b-d9cb-469f-a165-70867728950e"
@@ -448,40 +422,6 @@ func apiProbes(t *testing.T, grant natsgrant.Permissions, key string) []apiProbe
 	return probes
 }
 
-// A user that may not publish on the CI lane can still have the server store a message in the CI
-// events stream, through the server's own client, which no permission of the user's holds back:
-// the answer to a JetStream API request whose reply subject is on the lane, a pull request's
-// delivery to such a reply subject, and a copy a stream republishes onto the lane. So the lane's
-// readers apply only the messages laneAccepts accepts, each dedupe key once, and this test holds
-// the server to what that rule relies on: every message a user other than the webhook listener has
-// stored there is refused by the rule or repeats a dedupe key the webhook listener published.
-//
-// On a real nats-server holding the CI events stream with ClickHouse's durable, the webhook
-// listener's user first publishes a lane envelope on a check_run subject of the lane, as its
-// webhook route does (bus.Client.PublishCI, underSourceID): under the message id of its source
-// event. That is the control, which the rule accepts. Then each route runs, aimed at that subject
-// or another of the lane:
-//   - the user every session on a host shares (Host) and Dispatch's user each write a forged lane
-//     envelope as a key of the interest bucket, under its source event id as its Nats-Msg-Id, and
-//     send every JetStream API request of theirs the server answers (apiProbes), the direct gets
-//     and the stored-message get of that key among them; the stream stores each answer under the
-//     lane subject, and each is no envelope, carries the direct get's headers beside the planted
-//     message id, so the rule's header part alone refuses it, or, for the direct get sent with
-//     {"no_hdr":true}, carries no header at all and so no Nats-Msg-Id;
-//   - an edge listener pulls its own forged publish, and the daemon pulls the host's, each
-//     published under the forged envelope's source event id as its Nats-Msg-Id, as a forger would,
-//     through a pull consumer it creates on the notification stream; the stream stores each
-//     delivery with that message id under the subject it was published on, which is no subject of
-//     the lane, so the rule's lane-subject part alone refuses it;
-//   - ClickHouse's user pulls its durable with its reply on another subject of the lane; the copy
-//     of the control carries the control's Nats-Msg-Id, so the stream drops it as a duplicate within
-//     its duplicate window, and a copy past the window would repeat the control's dedupe key;
-//   - a listener's own user, which owns the interest bucket, gives that bucket's stream a republish
-//     onto the lane and writes a forged envelope; the stream stores the copy under the lane
-//     subject with the republish's headers.
-//
-// The test first waits until the stream holds a copy from every route, so the rule is read over
-// each of them.
 func TestEveryMessageAUserStoresOnTheCILaneIsRefusedByTheReadersRuleOrRepeatsAKey(t *testing.T) {
 	t.Parallel()
 	grants := map[string]natsgrant.Permissions{
@@ -671,20 +611,6 @@ func requireSubscribeRefused(t *testing.T, role string, conn *natsgo.Conn, refus
 	}
 }
 
-// nats-server checks a push consumer's deliver subject against no permission of its creator's, so
-// a user that may create a consumer can aim one at the CI lane. It delivers there only while a
-// client holds a subscription to the deliver subject itself: a wildcard one, the CI events
-// stream's own included, does not count. On a real nats-server holding the CI events stream, the
-// user every session on a host shares (Host) writes a key of the interest bucket and a message of
-// the notification stream, the administrator subscribes notifications.ci.> and notifications.>,
-// and the users that would subscribe the lane, the host's and a listener's own (ListenerHost, whose
-// grant subscribes notifications.>), each try an exact subscription to a check_run subject of the
-// lane and are refused it by name. The host then makes two push consumers delivering on that
-// subject, one on the interest bucket's stream and one, its listener's own durable, on the
-// notification stream: neither is bound to a subscriber, and the CI events stream stores nothing
-// of theirs. The control is an exact subscription of the administrator's to the subject, which no
-// grant may hold: both consumers then deliver every stored message there, and the CI events stream
-// stores each delivery, so a subscription that got through would show there.
 func TestNoPushConsumerAHostMakesIsStoredOnTheCILaneWithoutAnExactSubscriber(t *testing.T) {
 	t.Parallel()
 	hub := startProbeHub(t, map[string]natsgrant.Permissions{"host": natsgrant.Host("box-c"), "listener host": natsgrant.ListenerHost("hub-a")})
@@ -729,14 +655,6 @@ func TestNoPushConsumerAHostMakesIsStoredOnTheCILaneWithoutAnExactSubscriber(t *
 	awaitLaneBody(t, hub.js, value)
 }
 
-// No grant this package builds may subscribe any subject of the CI lane, so no user can give a
-// push consumer aimed at the lane a subscriber to deliver to, and none reads the lane but through
-// JetStream: no subscribe entry of a grant of grantTable could match a subject of
-// notifications.ci.> that its subscribe deny leaves open (testnats.LaneSubscriptions), and on a
-// real nats-server whose users hold every grant of grantTable, each user subscribes a check_run
-// subject of the lane and is refused by name. The control is a user granted every subject, which
-// subscribes the same subject and receives a message published there, so an admitted subscription
-// would show as a delivery and not a refusal.
 func TestEveryGrantIsRefusedAnExactSubscriptionToTheCILane(t *testing.T) {
 	t.Parallel()
 	grants := grantTable(t)
