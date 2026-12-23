@@ -104,7 +104,7 @@ _CORE = "//packages/daemon/internal/core/agentsession"
             "TestNotesBelongToTheirSession",
             "a session read another session's notes",
         ),
-        ("harness-todo-command", _LEGION, "legion", "TestNoTodoTool", "the harness exposes a to-do command"),
+        ("harness-todo-command", _LEGION, "legion_harness_runtime", "TestNoTodoTool", "the harness exposes a to-do command"),
         (
             "omit-model",
             _HARNESS + "agentdef",
@@ -240,7 +240,7 @@ _CORE = "//packages/daemon/internal/core/agentsession"
             "TestHungExecutorDoesNotBlockTheLoop",
             "a hung executor blocked the session loop",
         ),
-        ("allow-uid0-tool-user", _LEGION, "legion", "TestHarnessToolUserRefusesRoot", "a uid-0 tool user was accepted"),
+        ("allow-uid0-tool-user", _LEGION, "legion_harness_config", "TestHarnessToolUserRefusesRoot", "a uid-0 tool user was accepted"),
         (
             "cancel-fallback-skip-on-arrival",
             _HARNESS + "driver",
@@ -292,7 +292,7 @@ _CORE = "//packages/daemon/internal/core/agentsession"
 [
     audit_control(
         name = "control_audit_drop_registered_theorem_" + theorem,
-        data_override = "//packages/daemon/internal/core/lean:entries/step-agentsession.json",
+        data_override = "//packages/daemon/internal/core/agentsession/lean:entries/step-agentsession.json",
         data_override_env = "LEGION_LEAN_REGISTRY",
         filter = "TestRegistryListsEveryTheorem",
         library = "",
@@ -347,6 +347,21 @@ _CORE = "//packages/daemon/internal/core/agentsession"
     for mode, test_name in [
         ("run", "TestDriverMemoryTurnsRun"),
         ("split", "TestDriverMemoryTurnsSplit"),
+    ]
+]
+
+[
+    audit_control(
+        name = "control_audit_no_idle_heap_release_" + mode,
+        filter = test_name,
+        library = _LEGION,
+        message = "idle memory grew beyond 16 MiB",
+        patch = "no-idle-heap-release.patch",
+        test = "e2e_memory_idle_release_" + mode,
+    )
+    for mode, test_name in [
+        ("run", "TestDriverMemoryIdleReleaseRun"),
+        ("split", "TestDriverMemoryIdleReleaseSplit"),
     ]
 ]
 

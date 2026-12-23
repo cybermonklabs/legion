@@ -1,10 +1,12 @@
 package sim
 
 import (
+	"archive/tar"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -70,7 +72,7 @@ func newReplayRun(t *testing.T, db *database) *replayRun {
 		atCommit: map[string][]<-chan submitted{}, atAck: map[string][]<-chan submitted{}, acked: map[string]bool{},
 	}
 	r.m = newMachine(t, &execLog{log: db.log, gate: r.exg}, r.tools)
-	r.front = newFront(t, &gatewayLog{Log: db.log, gate: r.gw}, "sim-executor")
+	r.front = newFront(t, r.ctx, &gatewayLog{Log: db.log, gate: r.gw}, "sim-executor")
 	r.sid = r.front.newSession(r.m.work)
 	t.Cleanup(func() {
 		r.gw.letAll(errCrash)
@@ -263,7 +265,7 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		// gate, or is refused before: a stale epoch, or a call it has a record of.
 		var runErr error
 		ended := false
-		if err := within("the executor's Run of "+cmd.Call+" reaches its fenced write or ends", func() bool {
+		if err := within(r.ctx, "the executor's Run of "+cmd.Call+" reaches its fenced write or ends", func() bool {
 			if r.exg.count("write/"+cmd.Call) > 0 {
 				return true
 			}
@@ -293,7 +295,7 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 			return r.restartDropping(st)
 		}
 		r.exg.let("write/"+cmd.Call, nil)
-		if err := within("the executor's Run of "+cmd.Call+" commits its tool_started or ends", func() bool {
+		if err := within(r.ctx, "the executor's Run of "+cmd.Call+" commits its tool_started or ends", func() bool {
 			if r.exg.count("started/"+cmd.Call) > 0 {
 				return true
 			}
@@ -327,7 +329,7 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		}
 		r.starts = append(r.starts, start{Call: run.call, Epoch: run.epoch})
 		want := len(r.starts)
-		return within("the tool of "+run.call+" writes its journal line", func() bool {
+		return within(r.ctx, "the tool of "+run.call+" writes its journal line", func() bool {
 			got, err := r.tools.starts()
 			return err == nil && len(got) >= want
 		})
@@ -372,7 +374,7 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		if err := r.tools.finish(c); err != nil {
 			return err
 		}
-		return within("the record of "+c+" says its tool exited", func() bool {
+		return within(r.ctx, "the record of "+c+" says its tool exited", func() bool {
 			rec := r.m.record(r.sid, c)
 			return rec != nil && rec.State == toolwrap.StateExited
 		})
@@ -403,7 +405,7 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 			r.forgotten[c] = true
 			return nil
 		}
-		return within("the executor to delete the record of "+c, func() bool { return r.m.record(r.sid, c) == nil })
+		return within(r.ctx, "the executor to delete the record of "+c, func() bool { return r.m.record(r.sid, c) == nil })
 	case "exCrash", "machineLost":
 		released := false
 		if v, ok := pick(st.NondetPicks, "released"); ok {
@@ -421,7 +423,7 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 			}
 			r.starts = append(r.starts, start{Call: run.call, Epoch: run.epoch})
 			want := len(r.starts)
-			if err := within("the tool of "+run.call+" writes its journal line", func() bool {
+			if err := within(r.ctx, "the tool of "+run.call+" writes its journal line", func() bool {
 				got, err := r.tools.starts()
 				return err == nil && len(got) >= want
 			}); err != nil {
@@ -446,7 +448,7 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		if err := os.WriteFile(filepath.Join(r.m.eof, c+".eof"), nil, 0o600); err != nil {
 			return err
 		}
-		return within("the orphan toolwrap of "+c+" to record it not_started", func() bool {
+		return within(r.ctx, "the orphan toolwrap of "+c+" to record it not_started", func() bool {
 			rec := r.m.record(r.sid, c)
 			return rec != nil && rec.State == toolwrap.StateExited && rec.Ended == toolwrap.EndedNotStarted
 		})
@@ -461,12 +463,12 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		if rec.PGID > 0 {
 			_ = syscall.Kill(-rec.PGID, syscall.SIGKILL)
 		}
-		if err := within("the orphan toolwrap of "+c+" to die", func() bool { return !procAlive(rec.Supervisor) }); err != nil {
+		if err := within(r.ctx, "the orphan toolwrap of "+c+" to die", func() bool { return !procAlive(rec.Supervisor) }); err != nil {
 			return err
 		}
 		// The model's toolwrapDie is the restarted executor following the starting record: its
 		// markLost records a call whose toolwrap died before the gate opened not_started.
-		return within("the executor to record "+c+" not_started", func() bool {
+		return within(r.ctx, "the executor to record "+c+" not_started", func() bool {
 			now := r.m.record(r.sid, c)
 			return now != nil && now.State == toolwrap.StateExited && now.Ended == toolwrap.EndedNotStarted
 		})
@@ -503,7 +505,7 @@ func (r *replayRun) restartDropping(st modelreplay.State) error {
 			if rec.PGID > 0 {
 				_ = syscall.Kill(-rec.PGID, syscall.SIGKILL)
 			}
-			if err := within("the toolwrap of "+c+" to die", func() bool { return !procAlive(rec.Supervisor) }); err != nil {
+			if err := within(r.ctx, "the toolwrap of "+c+" to die", func() bool { return !procAlive(rec.Supervisor) }); err != nil {
 				fail = err
 			}
 		}
@@ -539,28 +541,34 @@ func (r *replayRun) answeredEarly() (string, bool) {
 // by then disagrees with the model.
 const stepBound = 20 * time.Second
 
-// within waits up to stepBound until cond holds, and answers an error naming what it waited for.
-func within(what string, cond func() bool) error {
-	deadline := time.Now().Add(stepBound)
+var errStepBound = fmt.Errorf("waited %s", stepBound)
+
+// within waits until cond holds, the step bound passes, or the test context ends.
+func within(ctx context.Context, what string, cond func() bool) error {
+	ctx, cancel := context.WithTimeoutCause(ctx, stepBound, errStepBound)
+	defer cancel()
+	poll := time.NewTicker(5 * time.Millisecond)
+	defer poll.Stop()
 	for !cond() {
-		if time.Now().After(deadline) {
-			return fmt.Errorf("waited %s for %s", stepBound, what)
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("waiting for %s: %w", what, context.Cause(ctx))
+		case <-poll.C:
 		}
-		time.Sleep(5 * time.Millisecond)
 	}
 	return nil
 }
 
 func (r *replayRun) waitHeld(g *gate, key string, n int) error {
-	return within(fmt.Sprintf("%d calls to wait under %s", n, key), func() bool { return g.count(key) >= n })
+	return within(r.ctx, fmt.Sprintf("%d calls to wait under %s", n, key), func() bool { return g.count(key) >= n })
 }
 
 func (r *replayRun) waitReached(g *gate, key string, n int) error {
-	return within(fmt.Sprintf("%d calls to reach %s", n, key), func() bool { return g.reached(key) >= n })
+	return within(r.ctx, fmt.Sprintf("%d calls to reach %s", n, key), func() bool { return g.reached(key) >= n })
 }
 
 func (r *replayRun) waitLog(n int) error {
-	return within(fmt.Sprintf("the log to hold %d events", n), func() bool {
+	return within(r.ctx, fmt.Sprintf("the log to hold %d events", n), func() bool {
 		evs, err := r.db.events(r.ctx, r.sid)
 		return err == nil && len(evs) >= n
 	})
@@ -893,17 +901,31 @@ func (r *replayRun) probe(s modelState) error {
 	return nil
 }
 
-// replayQuint generates runs of the model and replays each. It fails unless the runs together
-// replay every action of the model, so a replay that stops early everywhere cannot pass.
+// replayQuint replays one part of the Quint sample. Every trace in the sample is
+// assigned to one part, each assigned trace must replay to the end, and the
+// full sample must contain every model action.
 func replayQuint(t *testing.T, db *database, opts modelreplay.RunOptions) {
 	t.Logf("Quint replay: seed=%s traces=%d steps=%d", opts.Seed, opts.Traces, opts.Steps)
-	traces := modelreplay.Quint(t).Run(t, opts)
+	traces := quintTraces(t, opts)
 	if len(traces) != opts.Traces {
 		t.Fatalf("read %d traces, want %d", len(traces), opts.Traces)
 	}
+	part, stride := schedulePart(t, len(traces))
+	actions := map[string]bool{}
+	for _, trace := range traces {
+		for _, state := range trace.States[1:] {
+			actions[state.Action] = true
+		}
+	}
+	for _, a := range modelActions {
+		if !actions[a] {
+			t.Errorf("no sampled run takes %s: raise the traces or steps", a)
+		}
+	}
 	covered := map[string]int{}
 	steps := 0
-	for _, trace := range traces {
+	for i := part; i < len(traces); i += stride {
+		trace := traces[i]
 		var done []string
 		if !t.Run(trace.Name, func(t *testing.T) {
 			start := time.Now()
@@ -918,11 +940,74 @@ func replayQuint(t *testing.T, db *database, opts modelreplay.RunOptions) {
 		steps += len(done)
 	}
 	t.Logf("replayed %d steps; actions: %v", steps, covered)
-	for _, a := range modelActions {
-		if covered[a] == 0 {
-			t.Errorf("no replayed run took %s: raise the traces or steps", a)
+}
+
+// quintTraces reads Bazel's shared sample or generates it for a native Go run.
+func quintTraces(t *testing.T, opts modelreplay.RunOptions) []modelreplay.Trace {
+	t.Helper()
+	path := os.Getenv("LEGION_TEST_SIM_TRACES")
+	if path == "" {
+		return modelreplay.Quint(t).Run(t, opts)
+	}
+	return readQuintTraces(t, path, opts)
+}
+
+func readQuintTraces(t *testing.T, path string, opts modelreplay.RunOptions) []modelreplay.Trace {
+	t.Helper()
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(os.Getenv("TEST_SRCDIR"), path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	reader := tar.NewReader(f)
+	want := fmt.Sprintf("%s --main=%s --n-traces=%d --max-samples=%d --max-steps=%d --seed=%s",
+		opts.Main, opts.Module, opts.Traces, opts.Samples, opts.Steps, opts.Seed)
+	header, err := reader.Next()
+	if err != nil {
+		t.Fatalf("read Quint archive options.txt, want %q: %v", want, err)
+	}
+	if header.Name != "options.txt" {
+		t.Fatalf("Quint archive starts with %q, want options.txt containing %q", header.Name, want)
+	}
+	raw, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatalf("read Quint archive options.txt: %v", err)
+	}
+	if got := strings.TrimSpace(string(raw)); got != want {
+		t.Fatalf("Quint archive options are %q, want %q", got, want)
+	}
+	count := opts.Traces
+	traces := make([]modelreplay.Trace, 0, count)
+	names := make(map[string]bool, count)
+	for {
+		header, err := reader.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		trace, err := modelreplay.ReadITF(reader)
+		if err != nil {
+			t.Fatalf("read %s: %v", header.Name, err)
+		}
+		trace.Name = header.Name
+		names[trace.Name] = true
+		traces = append(traces, trace)
+	}
+	if len(traces) != count {
+		t.Fatalf("Quint archive has %d traces, want %d", len(traces), count)
+	}
+	for i := range count {
+		if name := fmt.Sprintf("trace_%d.itf.json", i); !names[name] {
+			t.Fatalf("Quint archive has no %s", name)
 		}
 	}
+	slices.SortFunc(traces, func(a, b modelreplay.Trace) int { return strings.Compare(a.Name, b.Name) })
+	return traces
 }
 
 // modelActions is every action of the model's step.

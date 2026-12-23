@@ -36,9 +36,6 @@ const (
 	simRenew = 200 * time.Millisecond
 	simStop  = 800 * time.Millisecond
 	simTick  = 25 * time.Millisecond
-	// settleBound bounds a schedule's run; one that has not settled by then fails, and its trace is
-	// still checked.
-	settleBound = 90 * time.Second
 )
 
 // plan is one fault schedule: what a client sends and when the parts of the harness fail. A count
@@ -125,11 +122,14 @@ var savedPlans = []plan{
 // sweepShapes are the workloads of the kill sweep: a driver killed before and after each of its
 // fenced writes, the first holder's for a plain turn, and the recovering holder's after a lost
 // record (may_have_run, the next reply, turn_ended).
-var sweepShapes = []plan{
-	{name: "one-call", inputs: []string{"u1"}, toolTime: 300 * time.Millisecond, calls: 1, maxCalls: 1},
-	{name: "two-calls", inputs: []string{"u1"}, toolTime: 300 * time.Millisecond, calls: 2, maxCalls: 2},
-	{name: "lost-record", inputs: []string{"u1"}, toolTime: 3 * time.Second, calls: 1, maxCalls: 1, loseAt: 1, faultAcquire: 2,
-		reach: []string{"tool_result:may_have_run"}},
+var sweepShapes = []struct {
+	plan
+	writes int
+}{
+	{plan: plan{name: "one-call", inputs: []string{"u1"}, toolTime: 300 * time.Millisecond, calls: 1, maxCalls: 1}, writes: 6},
+	{plan: plan{name: "two-calls", inputs: []string{"u1"}, toolTime: 300 * time.Millisecond, calls: 2, maxCalls: 2}, writes: 7},
+	{plan: plan{name: "lost-record", inputs: []string{"u1"}, toolTime: 3 * time.Second, calls: 1, maxCalls: 1, loseAt: 1, faultAcquire: 2,
+		reach: []string{"tool_result:may_have_run"}}, writes: 3},
 }
 
 // randomPlan is a seeded schedule. Each fault is drawn only where every run of the plan reaches
@@ -215,6 +215,9 @@ type fakeModel struct {
 }
 
 func (m *fakeModel) call(ctx context.Context, req agentloop.CallRequest) (agentloop.CallResult, error) {
+	if err := ctx.Err(); err != nil {
+		return agentloop.CallResult{}, err
+	}
 	msgs := slices.Concat(req.History, req.Input)
 	var mayHaveRun []string
 	for _, msg := range msgs {
@@ -231,9 +234,12 @@ func (m *fakeModel) call(ctx context.Context, req agentloop.CallRequest) (agentl
 			}
 		}
 	}
-	head, err := m.w.head(m.w.ctx)
+	head, err := m.w.head(ctx)
 	if err != nil {
-		m.t.Errorf("read the log's head for a model request: %v", err)
+		if ctx.Err() == nil {
+			m.t.Errorf("read the log's head for a model request: %v", err)
+		}
+		return agentloop.CallResult{}, err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -267,6 +273,19 @@ func (m *fakeModel) seen() []request {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return slices.Clone(m.requests)
+}
+
+func TestSimModelDoesNotSendCanceledRequest(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	// A canceled attempt must not reach the world or record a request.
+	m := &fakeModel{t: t}
+	if _, err := m.call(ctx, agentloop.CallRequest{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the canceled model attempt returned %v", err)
+	}
+	if got := m.seen(); len(got) != 0 {
+		t.Fatalf("the simulator recorded %d requests after cancellation", len(got))
+	}
 }
 
 // simDriver is one driver process of a schedule, with the fake clock it renews by and the gates
@@ -686,7 +705,7 @@ func (w *simWorld) startDriver() *simDriver {
 		w.t.Fatal(err)
 	}
 	s.d = d
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(w.ctx)
 	s.stop = cancel
 	go func() {
 		defer close(s.done)
@@ -721,15 +740,20 @@ type planRun struct {
 // runPlan runs one schedule to its end and holds its trace to the model's properties.
 func runPlan(t *testing.T, db *database, p plan) planRun {
 	t.Helper()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
 	w := &simWorld{
-		t: t, ctx: testwait.Context(t), plan: p, db: db, tools: newTools(t), obs: newObserved(),
+		t: t, ctx: ctx, plan: p, db: db, tools: newTools(t), obs: newObserved(),
 		current: map[string]*stepRun{}, fired: map[string]bool{}, dupsInTurn: map[string]bool{},
 	}
+	deadline, _ := ctx.Deadline()
+	budget := time.Until(deadline).Round(time.Millisecond)
+	t.Logf("schedule %s: %s left in the test context at start", p.name, budget)
 	w.agent = []byte("---\nname: sim\nmodel: [fake/m1]\n---\nYou run tools when asked.\n")
 	xl := &execLog{log: db.log, gate: newGate(), hold: func(string) bool { return false }, started: w.started}
 	w.m = newMachine(t, xl, w.tools)
 	gl := &gatewayLog{Log: db.log, gate: newGate(), hold: func(string) bool { return false }, dup: w.dup}
-	w.front = newFront(t, gl, "sim-executor")
+	w.front = newFront(t, w.ctx, gl, "sim-executor")
 	w.model = &fakeModel{t: t, w: w, plan: p}
 	w.sid = w.front.newSession(w.m.work)
 	t.Cleanup(func() {
@@ -741,22 +765,18 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 
 	alive := []*simDriver{w.startDriver(), w.startDriver()}
 	acks := w.submitAll(gl)
+	t.Cleanup(func() { <-acks.done })
 
 	released := map[string]bool{}
 	startedAt := map[string]time.Time{}
-	deadline := time.Now().Add(settleBound)
+	poll := time.NewTicker(50 * time.Millisecond)
+	defer poll.Stop()
 	fired := func(f string) bool {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		return w.fired[f]
 	}
-	for {
-		if time.Now().After(deadline) {
-			// The trace so far is still held to the properties below: a harness that wedges
-			// after it broke one shows which.
-			t.Errorf("the schedule did not settle in %s", settleBound)
-			break
-		}
+	for ctx.Err() == nil {
 		tokens, err := w.tools.starts()
 		if err != nil {
 			t.Fatal(err)
@@ -813,10 +833,22 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 		if w.settled(acks) {
 			break
 		}
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+		case <-poll.C:
+		}
 	}
 
-	evs, err := db.events(w.ctx, w.sid)
+	readCtx := ctx
+	if err := ctx.Err(); err != nil {
+		t.Errorf("schedule %s did not settle: %v (%s left at start)", p.name, err, budget)
+		// Report violations in the committed prefix even if the schedule wedged.
+		// Only the diagnostic read, not the schedule, may use the cleanup reserve.
+		cleanupCtx, stop := testwait.TeardownContext(t)
+		defer stop()
+		readCtx = cleanupCtx
+	}
+	evs, err := db.events(readCtx, w.sid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -877,28 +909,41 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 	return out
 }
 
-// sweep runs each workload of sweepShapes without faults, counts its fault holder's fenced writes,
-// then kills that holder before and after each of them in turn.
+// sweep checks the fenced-write count once per workload, then kills the holder
+// before and after every write. An increased count fails the baseline rather
+// than letting the remaining parts miss the new fault sites.
 func sweep(t *testing.T, db *database) {
+	total := 0
+	for _, shape := range sweepShapes {
+		total += 1 + 2*shape.writes
+	}
+	part, stride := schedulePart(t, total)
+	offset := 0
 	for _, shape := range sweepShapes {
 		t.Run(shape.name, func(t *testing.T) {
-			var writes int64
-			if !t.Run("baseline", func(t *testing.T) { writes = runPlan(t, db, shape).faultWrites }) {
-				return
+			if offset%stride == part {
+				if !t.Run("baseline", func(t *testing.T) {
+					if got := runPlan(t, db, shape.plan).faultWrites; got != int64(shape.writes) {
+						t.Fatalf("%s: the fault holder made %d fenced writes, want %d", shape.name, got, shape.writes)
+					}
+				}) {
+					return
+				}
 			}
-			if writes == 0 {
-				t.Fatalf("the baseline's fault holder made no fenced write")
-			}
-			t.Logf("%s: the fault holder makes %d fenced writes", shape.name, writes)
-			for n := 1; n <= int(writes); n++ {
-				before, after := shape, shape
-				before.name, before.killBefore = fmt.Sprintf("%s-kill-before-%d", shape.name, n), n
-				after.name, after.killAfter = fmt.Sprintf("%s-kill-after-%d", shape.name, n), n
-				for _, p := range []plan{before, after} {
+			for n := 1; n <= shape.writes; n++ {
+				if (offset+2*n-1)%stride == part {
+					p := shape.plan
+					p.name, p.killBefore = fmt.Sprintf("%s-kill-before-%d", shape.name, n), n
+					t.Run(p.name, func(t *testing.T) { runPlan(t, db, p) })
+				}
+				if (offset+2*n)%stride == part {
+					p := shape.plan
+					p.name, p.killAfter = fmt.Sprintf("%s-kill-after-%d", shape.name, n), n
 					t.Run(p.name, func(t *testing.T) { runPlan(t, db, p) })
 				}
 			}
 		})
+		offset += 1 + 2*shape.writes
 	}
 }
 
@@ -943,12 +988,18 @@ func (w *simWorld) submitAll(gl *gatewayLog) *ackSet {
 		defer close(acks.done)
 		sent := map[string]bool{}
 		for _, u := range w.plan.inputs {
+			if w.ctx.Err() != nil {
+				return
+			}
 			if u == w.plan.dupInTurn && sent[u] {
 				// The repeat the plan names goes once a turn is open, so it meets a running turn.
-				if err := within("a turn to open before the repeat of "+u, func() bool {
+				if err := within(w.ctx, "a turn to open before the repeat of "+u, func() bool {
 					snap, err := w.db.log.Load(w.ctx, w.sid)
 					return err == nil && snap.Head.OpenTurn != 0
 				}); err != nil {
+					if w.ctx.Err() != nil {
+						return
+					}
 					w.t.Error(err)
 				}
 			}
@@ -969,7 +1020,11 @@ func (w *simWorld) submitAll(gl *gatewayLog) *ackSet {
 				acks.lost = append(acks.lost, u)
 				acks.mu.Unlock()
 			}
-			time.Sleep(30 * time.Millisecond)
+			select {
+			case <-w.ctx.Done():
+				return
+			case <-time.After(30 * time.Millisecond):
+			}
 		}
 	}()
 	return acks

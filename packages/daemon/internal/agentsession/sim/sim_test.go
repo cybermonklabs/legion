@@ -17,6 +17,20 @@ import (
 // update writes the cores' runs of the saved schedules into the Lean comparison's testdata.
 var update = flag.Bool("update", false, "write the saved schedules' core runs to "+schedulesDir)
 
+var (
+	schedulePartIndex = flag.Int("sim-part-index", 0, "zero-based simulation partition")
+	schedulePartCount = flag.Int("sim-part-count", 1, "number of simulation partitions")
+)
+
+func schedulePart(t *testing.T, plans int) (index, count int) {
+	t.Helper()
+	index, count = *schedulePartIndex, *schedulePartCount
+	if count < 1 || count > plans || index < 0 || index >= count {
+		t.Fatalf("invalid simulation part index %d of %d for %d cases", index, count, plans)
+	}
+	return index, count
+}
+
 // schedulesDir is where internal/core/agentsession/leancopy's TestStepAgreesWithLean reads saved
 // schedules from.
 const schedulesDir = "../../core/agentsession/leancopy/testdata/schedules"
@@ -24,32 +38,36 @@ const schedulesDir = "../../core/agentsession/leancopy/testdata/schedules"
 // randomSchedules is how many seeded schedules a run takes, from seed 1.
 const randomSchedules = 12
 
-// TestSimulation is c-simulation: the model's runs replayed against the harness, and the harness's
-// own driver under injected faults, each of its traces checked against the model's properties.
-func TestSimulation(t *testing.T) {
-	t.Run("quint", func(t *testing.T) {
-		db := openDatabase(t, time.Hour)
-		replayQuint(t, db, modelreplay.RunOptions{Main: modelMain, Module: modelModule, Seed: "0x1234", Traces: 200, Samples: 200, Steps: 60})
-	})
-	t.Run("saved", func(t *testing.T) {
-		db := openDatabase(t, simLease)
-		for _, p := range savedPlans {
-			t.Run(p.name, func(t *testing.T) {
-				out := runPlan(t, db, p)
-				if *update {
-					writeSchedules(t, p.name, out.runs)
-				}
-			})
-		}
-	})
-	t.Run("sweep", func(t *testing.T) { sweep(t, openDatabase(t, simLease)) })
-	t.Run("random", func(t *testing.T) {
-		db := openDatabase(t, simLease)
-		for seed := uint64(1); seed <= randomSchedules; seed++ {
-			p := randomPlan(seed)
-			t.Run(p.name, func(t *testing.T) { runPlan(t, db, p) })
-		}
-	})
+func testSimulationQuint(t *testing.T) {
+	db := openDatabase(t, time.Hour)
+	replayQuint(t, db, modelreplay.RunOptions{Main: modelMain, Module: modelModule, Seed: "0x1234", Traces: 200, Samples: 200, Steps: 60})
+}
+
+func testSimulationSaved(t *testing.T) {
+	part, stride := schedulePart(t, len(savedPlans))
+	db := openDatabase(t, simLease)
+	for i := part; i < len(savedPlans); i += stride {
+		p := savedPlans[i]
+		t.Run(p.name, func(t *testing.T) {
+			out := runPlan(t, db, p)
+			if *update {
+				writeSchedules(t, p.name, out.runs)
+			}
+		})
+	}
+}
+
+func testSimulationSweep(t *testing.T) {
+	sweep(t, openDatabase(t, simLease))
+}
+
+func testSimulationRandom(t *testing.T) {
+	part, stride := schedulePart(t, randomSchedules)
+	db := openDatabase(t, simLease)
+	for i := part; i < randomSchedules; i += stride {
+		p := randomPlan(uint64(i + 1))
+		t.Run(p.name, func(t *testing.T) { runPlan(t, db, p) })
+	}
 }
 
 func TestEndsTurnAfterTheLastResult(t *testing.T) {

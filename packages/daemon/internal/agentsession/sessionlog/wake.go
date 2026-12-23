@@ -63,7 +63,7 @@ func (l *PG) Follow(ctx context.Context) (<-chan Notice, error) {
 func (l *PG) listenLoop(ctx context.Context, yield func(Notice) bool, sweep func() (time.Duration, error), done func()) error {
 	config := l.pool.Config().ConnConfig.Copy()
 	config.RuntimeParams["application_name"] = listenApplication
-	conn, err := listen(ctx, config)
+	conn, err := l.listen(ctx, config)
 	if err != nil {
 		return err
 	}
@@ -73,7 +73,7 @@ func (l *PG) listenLoop(ctx context.Context, yield func(Notice) bool, sweep func
 		wait := redialFirst
 		for {
 			if conn == nil {
-				conn, err = listen(ctx, config)
+				conn, err = l.listen(ctx, config)
 				if err != nil {
 					if ctx.Err() != nil {
 						return
@@ -105,7 +105,7 @@ func (l *PG) listenLoop(ctx context.Context, yield func(Notice) bool, sweep func
 
 // serve sweeps, then yields each notification conn receives, sweeping again at each deadline the
 // last sweep set, until conn fails or ctx ends.
-func (l *PG) serve(ctx context.Context, conn *pgx.Conn, yield func(Notice) bool, sweep func() (time.Duration, error)) error {
+func (l *PG) serve(ctx context.Context, conn *pg.Conn, yield func(Notice) bool, sweep func() (time.Duration, error)) error {
 	next, err := sweep()
 	if err != nil {
 		return err
@@ -194,19 +194,19 @@ func (l *PG) sweeper(ctx context.Context, out chan<- Notice) func() (time.Durati
 // listen opens a connection and LISTENs on Channel. It is the harness's one connection outside the
 // pool, because a pooled connection goes back to others between transactions and a LISTEN must
 // stay on its session.
-func listen(ctx context.Context, config *pgx.ConnConfig) (*pgx.Conn, error) {
-	conn, err := pgx.ConnectConfig(ctx, config)
+func (l *PG) listen(ctx context.Context, config *pgx.ConnConfig) (*pg.Conn, error) {
+	conn, err := pg.Dial(ctx, config, pg.ClassSessions, l.pool.Counts())
 	if err != nil {
 		return nil, err
 	}
-	if _, err := conn.Exec(ctx, "listen "+Channel); err != nil {
+	if err := conn.Listen(ctx, Channel); err != nil {
 		closeConn(conn)
 		return nil, err
 	}
 	return conn, nil
 }
 
-func closeConn(conn *pgx.Conn) {
+func closeConn(conn *pg.Conn) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	if err := conn.Close(ctx); err != nil {

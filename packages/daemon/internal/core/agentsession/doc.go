@@ -5,7 +5,7 @@
 // gateway acknowledges an input with the seq of the entry it reached, and the log commits a fenced
 // write only under the head's epoch before its lease expires.
 //
-// The Lean copy is internal/core/lean/Cores/AgentSession; internal/core/agentsession/leancopy
+// The Lean copy is internal/core/agentsession/lean/Cores/AgentSession; internal/core/agentsession/leancopy
 // compares the two after each event.
 //
 // # How the driver uses Step

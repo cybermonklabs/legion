@@ -5,10 +5,10 @@ package leancopy_test
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/core/leanlink"
+	"github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy/leanlink"
 )
 
-var proofs = leanlink.NewTheorems("../../lean", "Cores.AgentSession.Proofs",
+var proofs = leanlink.NewTheorems("../lean", "Cores.AgentSession.Proofs",
 	"AgentSession.noSecondRun", "AgentSession.noEffectAfterLeaseLost", "AgentSession.checkpointKeepsPairs",
 	"AgentSession.cancelKillsRunning", "AgentSession.ackAfterCommit", "AgentSession.noStaleWrite",
 	"AgentSession.endsTurnAfterAllResults", "AgentSession.limitKillsRunning", "AgentSession.noLostInput")
@@ -29,18 +29,31 @@ func TestLean_endsTurnAfterAllResults(t *testing.T) {
 func TestLean_limitKillsRunning(t *testing.T) { proofs.Check(t, "AgentSession.limitKillsRunning") }
 func TestLean_noLostInput(t *testing.T)       { proofs.Check(t, "AgentSession.noLostInput") }
 
-var wire = leanlink.NewTheorems("../../lean", "Cores.AgentSession.Wire",
+var wire = leanlink.NewTheorems("../lean", "Cores.AgentSession.Wire",
 	"AgentSession.state_get_put", "AgentSession.event_get_put", "AgentSession.effect_get_put")
 
 func TestLean_state_get_put(t *testing.T)  { wire.Check(t, "AgentSession.state_get_put") }
 func TestLean_event_get_put(t *testing.T)  { wire.Check(t, "AgentSession.event_get_put") }
 func TestLean_effect_get_put(t *testing.T) { wire.Check(t, "AgentSession.effect_get_put") }
 
+var codec = leanlink.NewTheorems("../lean", "Cores.AgentSessionCodec",
+	"Codec.decode_encode", "Codec.getCount_putCount", "Codec.getU64_putU64", "Codec.getList_put",
+	"Codec.int64_get_put", "Codec.bool_get_put", "Codec.string_get_put", "Codec.list_get_put")
+
+func TestLean_decode_encode(t *testing.T)     { codec.Check(t, "Codec.decode_encode") }
+func TestLean_getCount_putCount(t *testing.T) { codec.Check(t, "Codec.getCount_putCount") }
+func TestLean_getU64_putU64(t *testing.T)     { codec.Check(t, "Codec.getU64_putU64") }
+func TestLean_getList_put(t *testing.T)       { codec.Check(t, "Codec.getList_put") }
+func TestLean_int64_get_put(t *testing.T)     { codec.Check(t, "Codec.int64_get_put") }
+func TestLean_bool_get_put(t *testing.T)      { codec.Check(t, "Codec.bool_get_put") }
+func TestLean_string_get_put(t *testing.T)    { codec.Check(t, "Codec.string_get_put") }
+func TestLean_list_get_put(t *testing.T)      { codec.Check(t, "Codec.list_get_put") }
+
 // fault is a planted fault's module: a faulted function, the theorem that it breaks one of the
 // properties by a concrete run, and the control that the copy answers otherwise at the same point.
 func fault(module, broken string) *leanlink.Theorems {
 	prefix := "AgentSession.Faults." + module + "."
-	return leanlink.NewTheorems("../../lean", "Cores.AgentSession.Faults."+module, prefix+broken, prefix+"valid")
+	return leanlink.NewTheorems("../lean", "Cores.AgentSession.Faults."+module, prefix+broken, prefix+"valid")
 }
 
 var (

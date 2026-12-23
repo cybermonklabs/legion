@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,8 +16,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession"
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy"
-	"github.com/sjawhar/legion/daemon/internal/core/leancodec"
-	"github.com/sjawhar/legion/daemon/internal/core/leanlink"
+	"github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy/leancodec"
+	"github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy/leanlink"
 )
 
 // requireLean stops a comparison where no copy is linked. This file builds only with the tag
@@ -42,30 +43,49 @@ type stepFunc func(agentsession.State, agentsession.Event) (agentsession.State, 
 // each event and effect type of the events both agree on.
 func firstDifference(t testing.TB, step stepFunc, r run, seen map[string]int) (int, string) {
 	t.Helper()
-	h, err := leancopy.AgentSession.Load(agentsession.EncodeState(r.start))
-	if err != nil {
-		t.Fatalf("the copy does not load the start state %+v: %v", r.start, err)
-	}
-	defer h.Close()
-	s := r.start
-	for i, e := range r.events {
-		next, effects := step(s, e)
-		got, err := h.Step(leancopy.EncodeEvent(e))
+	// Keep one trace on the Lean thread instead of handing off every event.
+	// Testing failures must run on the caller, not exit the locked Lean goroutine.
+	at := -1
+	var want, got []byte
+	var err error
+	leanlink.Batch("agent-session comparison", func() {
+		var h *leanlink.Handle
+		h, err = leancopy.AgentSession.Load(agentsession.EncodeState(r.start))
 		if err != nil {
-			t.Fatalf("events[%d] %s: %v", i, leancopy.FormatEvent(e), err)
+			return
 		}
-		if want := leancopy.EncodeStep(next, effects); !bytes.Equal(got, want) {
-			return i, fmt.Sprintf("events[%d] %s: %s", i, leancopy.FormatEvent(e), differ(t, want, got))
-		}
-		if seen != nil {
-			seen[fmt.Sprintf("%T", e)]++
-			for _, effect := range effects {
-				seen[fmt.Sprintf("%T", effect)]++
+		defer h.Close()
+		s := r.start
+		for i, e := range r.events {
+			next, effects := step(s, e)
+			got, err = h.Step(leancopy.EncodeEvent(e))
+			if err != nil {
+				at = i
+				return
 			}
+			if want = leancopy.EncodeStep(next, effects); !bytes.Equal(got, want) {
+				at = i
+				return
+			}
+			if seen != nil {
+				seen[fmt.Sprintf("%T", e)]++
+				for _, effect := range effects {
+					seen[fmt.Sprintf("%T", effect)]++
+				}
+			}
+			s = next
 		}
-		s = next
+	})
+	if at == -1 {
+		if err != nil {
+			t.Fatalf("the copy does not load the start state %+v: %v", r.start, err)
+		}
+		return -1, ""
 	}
-	return -1, ""
+	if err != nil {
+		t.Fatalf("events[%d] %s: %v", at, leancopy.FormatEvent(r.events[at]), err)
+	}
+	return at, fmt.Sprintf("events[%d] %s: %s", at, leancopy.FormatEvent(r.events[at]), differ(t, want, got))
 }
 
 func differ(t testing.TB, goBytes, leanBytes []byte) string {
@@ -378,7 +398,7 @@ func TestRulesAgreeWithLean(t *testing.T) {
 }
 
 // Each value of the core's types that the fixed runs reach crosses to the copy and back marked as
-// Cores/Codec.lean marks it, so the Go encoding and the copy's agree field by field; and each state
+// Cores/AgentSessionCodec.lean marks it, so the Go encoding and the copy's agree field by field; and each state
 // reached encodes as agentsession.EncodeState writes a checkpoint's core_state, so the copy loads a
 // checkpoint's own bytes.
 func TestCodecAgreesWithLean(t *testing.T) {
@@ -421,5 +441,70 @@ func TestCodecAgreesWithLean(t *testing.T) {
 		if err != nil {
 			t.Error(err)
 		}
+	}
+}
+
+func TestLeanRefusesInvalidUTF8(t *testing.T) {
+	requireLean(t)
+	for _, tc := range []struct {
+		id   agentsession.CallID
+		fail bool
+	}{
+		{"é", false},
+		{"\xc3\x28", true},
+	} {
+		var w leancodec.Writer
+		leancopy.PutToolCall(&w, agentsession.ToolCall{ID: tc.id})
+		if _, err := leancopy.AgentSession.RoundTrip(leancopy.KindToolCall, w.Bytes()); (err != nil) != tc.fail {
+			t.Errorf("tool call ID %q: round-trip error = %v, want failure = %t", tc.id, err, tc.fail)
+		}
+	}
+}
+
+// residentBytes reads the resident set after Go returns memory it no longer holds.
+func residentBytes(t *testing.T) int64 {
+	t.Helper()
+	debug.FreeOSMemory()
+	statm, err := os.ReadFile("/proc/self/statm")
+	if err != nil {
+		t.Fatalf("reading the resident set: %v", err)
+	}
+	fields := strings.Fields(string(statm))
+	if len(fields) < 2 {
+		t.Fatalf("/proc/self/statm holds no resident set: %q", statm)
+	}
+	pages, err := strconv.ParseInt(fields[1], 10, 64)
+	if err != nil || pages <= 0 {
+		t.Fatalf("/proc/self/statm's resident set %q is no count of pages: %v", fields[1], err)
+	}
+	return pages * int64(os.Getpagesize())
+}
+
+// Lean 4.35 leaks the string if the wire writer calls String.toByteArray instead of
+// String.toUTF8. Each round trip decodes, marks and re-encodes a 16 KiB ID, so a leak
+// retains at least 64 MiB of marked IDs over 4,096 calls.
+func TestLeanEncodeFreesStrings(t *testing.T) {
+	requireLean(t)
+	const size, calls, bound = 16 << 10, 4096, 16 << 20
+	var w leancodec.Writer
+	leancopy.PutToolCall(&w, agentsession.ToolCall{ID: agentsession.CallID(strings.Repeat("x", size))})
+	value := w.Bytes()
+	roundTrips := func(n int) {
+		for range n {
+			if _, err := leancopy.AgentSession.RoundTrip(leancopy.KindToolCall, value); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	roundTrips(256)
+	before := residentBytes(t)
+	start := time.Now()
+	roundTrips(calls)
+	grown := residentBytes(t) - before
+	t.Logf("%d round trips of a %d-byte ID in %s: resident bytes went from %d to %d (%+d, %+d per call)",
+		calls, size, time.Since(start).Round(time.Millisecond), before, before+grown, grown, grown/calls)
+	if grown > bound {
+		t.Fatalf("resident bytes grew by %d over %d round trips of a %d-byte ID, above %d: the copy keeps the strings it encodes",
+			grown, calls, size, bound)
 	}
 }

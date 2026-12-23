@@ -14,8 +14,10 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -178,7 +180,7 @@ func (f *executorFlags) register(cmd *cobra.Command) {
 }
 
 // open starts an executor that writes to log as id.
-func (f executorFlags) open(log *sessionlog.PG, id string, identity *toolwrap.Identity, logger *slog.Logger) (*executor.Executor, error) {
+func (f executorFlags) open(log *sessionlog.PG, id string, identity *toolwrap.Identity, logger *slog.Logger, activity func(int)) (*executor.Executor, error) {
 	// The executor runs only the built-in workspace tools: a compiled-in tool is driver-placed.
 	registry, err := tools.NewRegistry()
 	if err != nil {
@@ -188,7 +190,8 @@ func (f executorFlags) open(log *sessionlog.PG, id string, identity *toolwrap.Id
 		ID: id, Dir: f.recordDir, OutputDir: f.outputDir, Workdir: f.workdir, Toolwrap: f.toolwrap,
 		User:    identity,
 		Resolve: registry.Resolver(), Log: log, Start: procgroup.NoReaper,
-		Logf: func(format string, args ...any) { logger.Warn(fmt.Sprintf(format, args...)) },
+		Logf:     func(format string, args ...any) { logger.Warn(fmt.Sprintf(format, args...)) },
+		Activity: activity,
 	})
 }
 
@@ -376,6 +379,62 @@ func newHarnessRunCommand(stdout, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
+// releaseIdleHeap follows local work, including tool followers after Run returns.
+// A trailing timer coalesces adjacent turns and remembers idle transitions that
+// occur before the process is allowed to release again.
+func releaseIdleHeap(ctx context.Context, logger *slog.Logger) (activity func(int), stop func()) {
+	const quiet, minInterval = 250 * time.Millisecond, 10 * time.Second
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	wake := make(chan struct{}, 1)
+	var mu sync.Mutex
+	var active int
+	var idleSince time.Time
+	logger.Info("legion harness: idle", "idle_since_us", time.Now().UnixMicro())
+	go func() {
+		defer close(done)
+		timer := time.NewTimer(quiet)
+		timer.Stop()
+		defer timer.Stop()
+		var lastIdle, lastRelease time.Time
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-wake:
+				timer.Reset(quiet)
+			case <-timer.C:
+				mu.Lock()
+				if active != 0 || !idleSince.After(lastIdle) || ctx.Err() != nil {
+					mu.Unlock()
+					continue
+				}
+				if wait := max(time.Until(idleSince.Add(quiet)), time.Until(lastRelease.Add(minInterval))); wait > 0 {
+					mu.Unlock()
+					timer.Reset(wait)
+					continue
+				}
+				debug.FreeOSMemory()
+				lastRelease, lastIdle = time.Now(), idleSince
+				mu.Unlock()
+				logger.Info("legion harness: idle", "idle_since_us", lastIdle.UnixMicro())
+			}
+		}
+	}()
+	return func(delta int) {
+		mu.Lock()
+		defer mu.Unlock()
+		active += delta
+		if active == 0 {
+			idleSince = time.Now()
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+		}
+	}, func() { cancel(); <-done }
+}
+
 func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executorFlags, stdin io.Reader, stdout io.Writer, logger *slog.Logger) error {
 	identity, err := ef.toolIdentity()
 	if err != nil {
@@ -412,7 +471,9 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 	defer idLock.Close()
 	hf.executorID = id
 	ef.directories(cache, id)
-	ex, err := ef.open(log, hf.executorID, identity, logger)
+	activity, stopRelease := releaseIdleHeap(ctx, logger)
+	defer stopRelease()
+	ex, err := ef.open(log, hf.executorID, identity, logger, activity)
 	if err != nil {
 		return err
 	}
@@ -431,6 +492,7 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 	if err != nil {
 		return err
 	}
+	cfg.Activity = activity
 	g, err := gateway.New(ctx, log, gateway.Options{
 		Agent: hf.agent, Executor: hf.executorID, Version: dispatchRelease(), StdioActor: endpoint.stdioActor, Logger: logger,
 		Agents: cfg.Agents, Deployment: cfg.Deployment, Rules: cfg.Rules, SkillDirs: cfg.SkillDirs,
@@ -504,6 +566,9 @@ func runHarnessDriver(ctx context.Context, dsnFile string, df driverFlags, toolU
 	if err != nil {
 		return err
 	}
+	activity, stopRelease := releaseIdleHeap(ctx, logger)
+	defer stopRelease()
+	cfg.Activity = activity
 	d, err := driver.New(cfg)
 	if err != nil {
 		return err
@@ -582,7 +647,9 @@ func runHarnessExecutor(ctx context.Context, dsnFile, id, listen, tokenFile, url
 		}
 		ef.directories(cache, id)
 	}
-	ex, err := ef.open(log, id, identity, logger)
+	activity, stopRelease := releaseIdleHeap(ctx, logger)
+	defer stopRelease()
+	ex, err := ef.open(log, id, identity, logger, activity)
 	if err != nil {
 		return err
 	}

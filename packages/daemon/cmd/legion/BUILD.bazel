@@ -238,9 +238,32 @@ go_binary(
 # data reaches that part alone.
 LEGION_BUILDS_CENSUS = ["TestEveryLegionATestBuildsLinksNoNetworkOrReachesNoGuardRead"]
 
+# keep
+HARNESS_CLI_CONFIG_TESTS = [
+    "TestAHarnessFlagWinsOverTheConfigFile",
+    "TestAModelCallsSpanReachesTheCollector",
+    "TestHarnessConfigActors",
+    "TestHarnessConfigReadsTheRecordAndOutputDirs",
+    "TestHarnessExecutorCallTimeoutConfig",
+    "TestHarnessServesOnStdioOrALoopbackListenerWithCallers",
+    "TestHarnessToolUserRefusesRoot",
+    "TestReservedActorRefused",
+]
+
+# keep
+HARNESS_CLI_RUNTIME_TESTS = [
+    "TestAnExecutorThatLosesItsRecordDirExits",
+    "TestHarnessClient",
+    "TestHarnessClientStopsAnAgentThatOutlivesItsInput",
+    "TestHarnessToolUserChecksAtStart",
+    "TestNoTodoTool",
+    "TestTheDefaultDirectoriesNameTheExecutor",
+    "TestTwoHarnessRunsStartOnOneHost",
+]
+
 go_test(
     name = "legion_test",
-    size = "large",  # keep
+    size = "medium",  # keep
     srcs = [
         "admission_rank_line_test.go",
         "bounds_test.go",
@@ -388,7 +411,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(LEGION_BUILDS_CENSUS),
+        anchored(LEGION_BUILDS_CENSUS + HARNESS_CLI_CONFIG_TESTS + HARNESS_CLI_RUNTIME_TESTS),
         "-test.parallel=4",
     ],  # keep
     data = glob(["testdata/**"]) + [
@@ -517,6 +540,7 @@ go_test(
         "//packages/envoy/programfile",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
+        "//packages/envoy/testgo",
         "//packages/envoy/testtransport",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
@@ -535,6 +559,24 @@ go_test(
         "@org_golang_x_sys//unix",
     ],
 )
+
+# keep
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "legion_test",
+        args = ["-test.run", anchored(tests)],
+        deadline = 55,
+        shared = True,
+        visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
+    )
+    for name, tests in [
+        ("harness_cli_config_test", HARNESS_CLI_CONFIG_TESTS),
+        ("harness_cli_runtime_test", HARNESS_CLI_RUNTIME_TESTS),
+    ]
+]
 
 # The census walks every *_test.go of the daemon module in the tree of the files declared here
 # (source_tree, testcheckout): //packages/daemon:tree, every file under packages/daemon. It parses

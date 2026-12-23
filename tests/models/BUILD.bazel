@@ -36,10 +36,12 @@ _MANIFEST_READS = [
     "//packages/envoy/internal/dispatch/githubapp:all_files",
     "//packages/envoy/internal/fold:all_files",
     "//packages/envoy/internal/mergestate:all_files",
+    "//packages/envoy/internal/store:all_files",
     "//packages/envoy/internal/webhook:all_files",
     "//packages/envoy/listenerwire/native:all_files",
     "//packages/envoy/modelreplay/deliverypromise:all_files",
     "//packages/envoy/modelreplay/fixturelock:tree",
+    "//packages/envoy/modelreplay/roleepoch:tree",
     "//packages/envoy/scripts:airlock-lean-axioms.sh",
     "//tools/models/cmd/models",
 ]
@@ -140,6 +142,8 @@ step_test(
         "delivery-promise-restore-streams-topic",
         # //packages/envoy/modelreplay/fixturelock:formal_model_fixture
         "fixture",
+        # //packages/envoy/modelreplay/roleepoch:formal_model_role-epoch
+        "role-epoch",
         # //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_go_tests
         "stall-notice-envoy/go-tests",
         # //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_quint
@@ -233,6 +237,7 @@ exports_files(
     ["manifest.json"],
     visibility = [
         "//packages/envoy/cmd/spec-check:__pkg__",
+        "//packages/envoy/modelreplay/roleepoch:__pkg__",
         "//tools/models/cmd/models:__pkg__",
         "//tools/models/internal/runner:__pkg__",
         "//tools/models/internal/selection:__pkg__",
@@ -246,6 +251,20 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/modelreplay/deliverypromise:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    [
+        "role-epoch/README.md",
+        "role-epoch/faults/destination-keeps-stale-epoch.patch",
+        "role-epoch/faults/destination-skips-check.patch",
+        "role-epoch/faults/restore-without-raise.patch",
+        "role-epoch/role_epoch.qnt",
+    ],
+    visibility = [
+        "//packages/envoy/modelreplay/roleepoch:__pkg__",
     ],
 )
 
@@ -273,6 +292,7 @@ exports_files(
         "//packages/envoy/internal/mergestate:__pkg__",
         "//packages/envoy/modelreplay/deliverypromise:__pkg__",
         "//packages/envoy/modelreplay/fixturelock:__pkg__",
+        "//packages/envoy/modelreplay/roleepoch:__pkg__",
     ],
 )
 
@@ -288,6 +308,7 @@ filegroup(
         "agentsession/**",
         "delivery-promise/**",
         "fixture/**",
+        "role-epoch/**",
         "stall-notice-envoy/**",
     ]),
     visibility = ["//tools/models/internal/runner:__pkg__"],

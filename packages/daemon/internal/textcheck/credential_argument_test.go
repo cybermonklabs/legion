@@ -290,6 +290,11 @@ func shellWord(s string) string {
 // credentialArgument says whether a line gives a command a credential as an argument, h naming
 // what its script holds a credential in (nil for a line read alone).
 func credentialArgument(line string, h held) bool {
+	// Every positive match carries a shell expansion, an Actions expression, or a
+	// placeholder. Check their literal markers before running the regular expressions.
+	if strings.IndexByte(line, '$') < 0 && strings.IndexByte(line, '<') < 0 {
+		return false
+	}
 	if credentialHeader.MatchString(line) || workflowCredential.MatchString(line) {
 		return true
 	}
@@ -340,8 +345,7 @@ func credentialArgument(line string, h held) bool {
 
 // credentialLines answers the 1-based numbers of the lines of body, one file, that give a command
 // a credential as an argument.
-func credentialLines(body string) []int {
-	lines := strings.Split(body, "\n")
+func credentialLines(lines []string) []int {
 	h := heldCredentials(lines)
 	var found []int
 	for i, line := range lines {
@@ -434,7 +438,7 @@ func scanCredentialFile(root, rel string) credentialFileScan {
 	}
 	scan := credentialFileScan{read: true}
 	lines := strings.Split(string(body), "\n")
-	for _, number := range credentialLines(string(body)) {
+	for _, number := range credentialLines(lines) {
 		scan.offences = append(scan.offences, rel+":"+strconv.Itoa(number)+": "+strings.TrimSpace(lines[number-1]))
 	}
 	return scan
@@ -777,7 +781,7 @@ func TestTheCredentialMatcherReadsWhereTheScriptReadTheCredential(t *testing.T) 
 			caught: []int{2},
 		},
 	} {
-		got := credentialLines(strings.Join(tc.script, "\n"))
+		got := credentialLines(tc.script)
 		if !slices.Equal(got, tc.caught) {
 			t.Errorf("%s: caught lines %v, want %v", tc.name, got, tc.caught)
 		}
