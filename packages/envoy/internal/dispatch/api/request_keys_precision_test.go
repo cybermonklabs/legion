@@ -7,12 +7,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -53,6 +57,65 @@ func TestALockOnlyTransactionMarksNothing(t *testing.T) {
 	}
 	if again := rig.send(t, "a", nil, "alice", "locked"); again.Code != http.StatusCreated || replayed(again) || rig.runs.Load() != 2 {
 		t.Fatalf("the next attempt after a lock-only commit: status=%d body=%s runs=%d, want the request run again",
+			again.Code, again.Body.String(), rig.runs.Load())
+	}
+}
+
+// A request-write step locks a row as the controller recheck of a settings write does (FOR SHARE),
+// which gives the transaction an id as a write does. A keyed write whose statement changed no row,
+// committed with such a step, marks no key and makes nothing durable, so a request that failed
+// after it runs again on its next attempt.
+func TestARequestWriteStepsLockMarksNoWriteThatChangedNothing(t *testing.T) {
+	t.Parallel()
+	var lockedWithAnID atomic.Bool
+	var rig *keyedRig
+	rig = newKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
+		ctx := store.WithBeforeRequestWriteCommit(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `select n from keyed_rig_rechecked for share`); err != nil {
+				return err
+			}
+			var assigned bool
+			if err := tx.QueryRow(ctx, `select txid_current_if_assigned() is not null`).Scan(&assigned); err != nil {
+				return err
+			}
+			lockedWithAnID.Store(assigned)
+			return nil
+		})
+		tx, err := rig.database.Pool.Begin(ctx)
+		if err != nil {
+			t.Errorf("begin: %v", err)
+			return
+		}
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, `update keyed_rig_rechecked set n = n + 1 where n < 0`); err != nil {
+			t.Errorf("update no row: %v", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Errorf("commit the write that changed nothing: %v", err)
+		}
+		if run == 1 {
+			WriteJSON(w, http.StatusInternalServerError, errorBody{Code: "AFTER_THE_COMMIT", Error: "failed after the commit"})
+			return
+		}
+		answerRun(run, w, r)
+	})
+	if _, err := rig.database.Pool.Exec(context.Background(),
+		`create table keyed_rig_rechecked (n integer); insert into keyed_rig_rechecked values (0)`); err != nil {
+		t.Fatal(err)
+	}
+	if first := rig.send(t, "a", nil, "alice", "rechecked"); first.Code != http.StatusInternalServerError {
+		t.Fatalf("first: status=%d body=%s", first.Code, first.Body.String())
+	}
+	if !lockedWithAnID.Load() {
+		t.Fatal("the request-write step did not run, or its lock gave the transaction no id")
+	}
+	var marked int
+	if err := rig.database.Pool.QueryRow(context.Background(),
+		`select count(*) from request_keys where committed_at is not null`).Scan(&marked); err != nil || marked != 0 {
+		t.Fatalf("request_keys holds %d marked keys (error %v) after a write that changed nothing, want none", marked, err)
+	}
+	if again := rig.send(t, "a", nil, "alice", "rechecked"); again.Code != http.StatusCreated || replayed(again) || rig.runs.Load() != 2 {
+		t.Fatalf("the next attempt: status=%d body=%s runs=%d, want the request run again",
 			again.Code, again.Body.String(), rig.runs.Load())
 	}
 }

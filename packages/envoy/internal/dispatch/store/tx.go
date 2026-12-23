@@ -66,8 +66,11 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 }
 
 // WithBeforeRequestWriteCommit appends step to the request-write steps inherited by transactions
-// opened on ctx. A transaction runs them, in registration order, before the steps of
-// WithBeforeCommit.
+// opened on ctx. A transaction runs them, in registration order, after the steps of
+// WithBeforeCommit, so the key mark reads whether the transaction has an id before a row a
+// request-write step locks, as the controller recheck's FOR SHARE does, assigns it one. A
+// request-write step reads and locks but writes nothing: the key would not mark its write, and the
+// attempt would not count it durable.
 func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) context.Context {
 	return appendBeforeCommit(ctx, beforeRequestWriteCommitKey{}, step)
 }
@@ -89,15 +92,15 @@ func appendBeforeCommit(ctx context.Context, key any, step BeforeCommit) context
 	return context.WithValue(ctx, key, next)
 }
 
-// beforeCommitSteps is the steps a transaction opened on ctx takes: its request-write steps, then
-// the others, each in registration order.
+// beforeCommitSteps is the steps a transaction opened on ctx takes: the steps of WithBeforeCommit,
+// then its request-write steps, each in registration order.
 func beforeCommitSteps(ctx context.Context) []BeforeCommit {
-	requestWrite, _ := ctx.Value(beforeRequestWriteCommitKey{}).([]BeforeCommit)
 	ordinary, _ := ctx.Value(beforeCommitKey{}).([]BeforeCommit)
+	requestWrite, _ := ctx.Value(beforeRequestWriteCommitKey{}).([]BeforeCommit)
 	if len(requestWrite) == 0 {
 		return ordinary
 	}
-	return append(requestWrite[:len(requestWrite):len(requestWrite)], ordinary...)
+	return append(ordinary[:len(ordinary):len(ordinary)], requestWrite...)
 }
 
 type transactionWriteCheck struct {

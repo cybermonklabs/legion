@@ -606,10 +606,10 @@ func TestTheBeforeCommitStepsRunOnlyOnATransactionThatWrote(t *testing.T) {
 	}
 }
 
-// A transaction that wrote runs its request-write steps, in registration order, before the steps
-// of WithBeforeCommit, whichever was registered first, and a refusal among them rolls the write back
-// before any later step runs; WithoutRequestWriteCommit takes off only the request-write steps.
-func TestATransactionRunsItsRequestWriteStepsFirst(t *testing.T) {
+// A transaction that wrote runs the steps of WithBeforeCommit, then its request-write steps, each
+// in registration order, whichever was registered first, and a refusal among them rolls the write
+// back before any later step runs; WithoutRequestWriteCommit takes off only the request-write steps.
+func TestATransactionRunsItsRequestWriteStepsAfterTheOthers(t *testing.T) {
 	t.Parallel()
 	database, ctx := transactionFixture(t)
 	var ran []string
@@ -619,14 +619,14 @@ func TestATransactionRunsItsRequestWriteStepsFirst(t *testing.T) {
 			return nil
 		}
 	}
-	ctx = store.WithBeforeCommit(ctx, step("ordinary"))
 	ctx = store.WithBeforeRequestWriteCommit(ctx, step("first"))
+	ctx = store.WithBeforeCommit(ctx, step("ordinary"))
 	ctx = store.WithBeforeRequestWriteCommit(ctx, step("second"))
 	tx := begin(t, ctx, database.Pool)
 	execute(t, ctx, tx, writeItem, 1)
 	commit(t, ctx, tx)
-	if !slices.Equal(ran, []string{"first", "second", "ordinary"}) {
-		t.Fatalf("the steps ran %q, want first, second, ordinary", ran)
+	if !slices.Equal(ran, []string{"ordinary", "first", "second"}) {
+		t.Fatalf("the steps ran %q, want ordinary, first, second", ran)
 	}
 	ran = nil
 	aside := store.WithoutRequestWriteCommit(ctx)
@@ -642,13 +642,14 @@ func TestATransactionRunsItsRequestWriteStepsFirst(t *testing.T) {
 		ran = append(ran, "refusing")
 		return refusal
 	})
+	refused = store.WithBeforeRequestWriteCommit(refused, step("after the refusal"))
 	tx = begin(t, refused, database.Pool)
 	execute(t, refused, tx, writeItem, 3)
 	if err := tx.Commit(refused); !errors.Is(err, refusal) {
 		t.Fatalf("commit error = %v, want the request-write step's refusal", err)
 	}
-	if !slices.Equal(ran, []string{"first", "second", "refusing"}) {
-		t.Fatalf("with a refusing request-write step the steps ran %q, want first, second, refusing", ran)
+	if !slices.Equal(ran, []string{"ordinary", "first", "second", "refusing"}) {
+		t.Fatalf("with a refusing request-write step the steps ran %q, want ordinary, first, second, refusing", ran)
 	}
 	var ids []int32
 	if err := database.Pool.QueryRow(ctx, `select array(select id from classed_items order by id)`).Scan(&ids); err != nil || !slices.Equal(ids, []int32{1, 2}) {
