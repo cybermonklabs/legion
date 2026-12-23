@@ -1075,7 +1075,8 @@ go_tagged_test(
     services = [],
     tag = "multiprocess",
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "merge-group-placement",
         "no-sandbox",
         "requires-network",
