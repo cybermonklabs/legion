@@ -2341,7 +2341,6 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 			return fmt.Errorf("read the stopped A1 run of %s: %w", stored.Key, err)
 		}
 		if err == nil && !returningEpoch {
-			// Do not record the legacy todo delivery until the typed feed has read the new run.
 			return fmt.Errorf("the Dispatch run epoch of %s has not returned from backlog", stored.Key)
 		}
 	}

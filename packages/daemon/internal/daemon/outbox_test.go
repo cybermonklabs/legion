@@ -328,9 +328,6 @@ func (d *outboxDispatch) PutDesignGates(context.Context, string, []dispatch.Desi
 // noArtifacts is the issue's documents as a fake Dispatch that keeps none: the read of an issue's
 // artifacts answers none, a document's reviews none, a version of a document Dispatch's 404, the
 // read of a document's token finds no document, an upload answers the slug Dispatch files the name
-// under, a read of a plan document at a version finds none, and a read of an ask by its id answers
-// Dispatch's 404, since it keeps no ask either.
-// The results read answers an issue with no Verification document, so no check, and the
 // read of an issue's children no child. It also takes every role-holder publication, every write
 // of a step record's commits and every attestation and keeps none, lists no parked labelled issue,
 // so a person's approval prepared over it queues nothing, reads each page of an event log as

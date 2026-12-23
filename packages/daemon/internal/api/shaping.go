@@ -580,8 +580,6 @@ func stateFor(state State, restore, strip int, took *tookOff) State {
 			state = applyValueStrip(took, place, row.state, state, restore)
 		}
 	}
-	// The issue projection adds a wire-only flag. Keep the source untouched for a
-	// simultaneous reader using the legacy contract.
 	if len(state.Issues) != 0 {
 		issues := make(map[string]Issue, len(state.Issues))
 		for key, issue := range state.Issues {
@@ -639,8 +637,6 @@ func shapeIssue(issue Issue, restore, strip int, took *tookOff) Issue {
 // that contract, and a band a later contract adds to a member the view carries reaches the view
 // with no line here. The whole state's mark (ContractView) is no member of the view and is left
 // out with the rest of the whole state's keys.
-//
-// The observed read uses the same issue projection as state. It records no narrowing log.
 func observedFor(state State, restore, strip int) ObservedState {
 	return observedOf(stateFor(state, restore, strip, nil))
 }

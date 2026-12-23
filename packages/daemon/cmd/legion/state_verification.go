@@ -47,7 +47,6 @@ func stateDispatchVerification(state api.State, read func(string) (dispatch.Issu
 	return lines
 }
 
-// The Dispatch command supplies the operator's own credential, not the daemon's state token.
 func readOperatorIssueVerification(ctx context.Context, key string) (dispatch.IssueResults, error) {
 	if legionclaim.ProjectOfKey(key) == "" {
 		return dispatch.IssueResults{}, fmt.Errorf("not a Dispatch issue key")

@@ -33,7 +33,6 @@ type UndeliveredHookPrompts struct {
 
 func (MessagePost) OutboxKind() OutboxKind { return OutboxKindDispatchMessage }
 
-// The marker lets an operator trace the posted message back to its outbox row.
 const (
 	messageSeparator   = "\n\n"
 	messageMarkerOpen  = "<!-- legion-outbox:"

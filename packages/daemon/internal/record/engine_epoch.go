@@ -21,8 +21,6 @@ func (EngineRunStop) OutboxKind() OutboxKind { return OutboxKindEngineRunStop }
 // with the ending attempts so a restart cannot lose a stop between recording it and acting on it.
 // An empty issue applies the boot snapshot to the project; an event names just its own issue.
 func RetireEngineRuns(ctx context.Context, tx pgx.Tx, queue engineRequestQueue, project, issue string, at time.Time) error {
-	// An upgraded store may have legacy work before the first authoritative snapshot.
-	// Bind only rows that have no mapping; never assign a later epoch to an old run.
 	if _, err := tx.Exec(ctx, `with bound as (
 		update issues d set run_epoch = i.run_epoch from engine_issues i
 		where i.project = $1 and i.issue_key = d.key and ($2 = '' or i.issue_key = $2) and d.run_epoch is null

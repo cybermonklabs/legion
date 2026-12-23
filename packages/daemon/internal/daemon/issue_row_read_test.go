@@ -154,7 +154,6 @@ func TestTheBootCatchUpReadsARootsRowWhenItsDetailCannotBeRead(t *testing.T) {
 }
 
 // statusWriteCalls is the part of the outbox's fake that a status write calls besides its reads
-// of the issue: the write and the keyed post of its reason.
 type statusWriteCalls interface {
 	SetStatusAt(ctx context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error)
 	PostMessage(ctx context.Context, key, body, idempotencyKey string) error

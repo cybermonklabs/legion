@@ -9,7 +9,6 @@ import { staleGitLockNote } from "./git-lock";
  * What a `handoff_complete` sends beside its summary, worked out in the pane before anything is
  * posted: the handoff report the agent gave (`report`, the text of one JSON object), which the
  * daemon writes as the phase's Dispatch handoff record under the claim's session, and the commit
- * the completion is of. For a deleted branch it reads the final head from Dispatch.
  *
  * The phase a completion is of is the one the daemon's record of the issue names for the
  * session's claim (`completionPhase`: the phase of the stored run that claim runs or last ran,
@@ -48,9 +47,6 @@ import { staleGitLockNote } from "./git-lock";
  * `@-` alone. A pushed `@-` the report does not name is refused naming the head to set: a head
  * other than the commit the round's work stands on is not the head that work was done against,
  * whether the branch carries it or not. A branch GitHub deleted is the one exception: where the
- * Dispatch records the step's branch merged at a head and the branch is on origin at no
- * commit at all, that head is the round's commit. Older daemon contracts still carry
- * `StepCopy.pullRequest`. A workspace standing
  * on it whose report names it sends it; a workspace standing on another commit is refused naming
  * the merged head, and one standing on it whose report names another head is told to set the
  * report's head to that head, with no push, since a
@@ -118,7 +114,6 @@ export interface HandoffReportInput {
   /** The pull request of the step's branch as the daemon's record holds it, absent where the
    * record holds none. A supplied `step` carries its own pull request instead. */
   readonly pullRequest?: StepCopy["pullRequest"];
-  /** The current contract does not carry pull request facts in the daemon's record. */
   readonly readMergedHead?: MergedHeadReader;
   /** The pane's environment: `LEGION_WORKSPACE` and `LEGION_ISSUE`. */
   readonly env: NodeJS.ProcessEnv;

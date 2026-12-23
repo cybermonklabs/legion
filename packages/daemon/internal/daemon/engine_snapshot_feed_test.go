@@ -96,7 +96,6 @@ func TestEngineFeedIgnoresMisplacedCheckSettlements(t *testing.T) {
 	var watermark int64
 	check := []byte(`{"event_id":"dispatch-decoy","event_seq":7,"type":"check.state_changed","issue_key":"TEST-215","project":"TEST","revision":6,"run_epoch":1,"mode":"a2","mode_epoch":1,"committed_at":"2026-01-01T00:00:00Z","payload":{}}`)
 	const checkSubject = "notifications.dispatch.engine.TEST.TEST-215.check.state_changed"
-	// Neither a Dispatch client nor a database exists on this path.
 	for range 35_256 {
 		if err := w.consumeEngineDelivery(ctx, &watermark, checkSubject, check); err != nil {
 			t.Fatal(err)

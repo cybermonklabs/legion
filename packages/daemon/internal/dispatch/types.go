@@ -101,7 +101,6 @@ type Client interface {
 	PostMessage(ctx context.Context, key, body, idempotencyKey string) error
 	Artifacts(ctx context.Context, key string) ([]Artifact, error)
 	// UploadArtifact writes a markdown document on the issue under name, and answers the slug
-	// Dispatch filed it under. It names no token, so it is meant as a first upload. Since
 	// legion-envoy-v32.36.1 Dispatch stores an upload naming no token over a name the issue already
 	// holds, as it did before it began to ask for one, and counts it
 	// (envoy_dispatch_document_replacements_unguarded_total); a token behind the live document is

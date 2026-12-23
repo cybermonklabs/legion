@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// messageKeyTransport can drop the reply after a real commit. It records each attempt and replay.
 type messageKeyTransport struct {
 	base     http.RoundTripper
 	mu       sync.Mutex
