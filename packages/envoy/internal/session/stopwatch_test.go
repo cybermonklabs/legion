@@ -132,7 +132,7 @@ func (w *consumeNotingWatcher) Updates() <-chan jetstream.KeyValueEntry {
 //nolint:paralleltest // logtest.SetDefault captures errors from every source, including internal/bus.
 func TestStopWatchIsFinal(t *testing.T) {
 	_, uri := testnats.Start(t)
-	client := bustest.Client(t, uri, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)), bus.WithStartHangGuard(untilGiveUp(t)))
+	client := bustest.Client(t, uri, bus.WithRequestWait(untilGiveUp(t)), bus.WithStartHangGuard(untilGiveUp(t)))
 	registry := openWatchedRegistry(t, bustest.Fixture(client.Conn))
 
 	timers := clocktest.New(time.Now())
