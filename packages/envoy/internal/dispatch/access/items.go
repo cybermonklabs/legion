@@ -46,8 +46,7 @@ func OwnedRowClause(projectExpr, sessionExpr, viewerParam string) string {
 // ConversationAskPartyClause matches the file's session or a person tied to it, without
 // requiring access to the whole conversation. The ask's recipient grants no access.
 func ConversationAskPartyClause(sessionExpr, viewerParam string) string {
-	return clause("ConversationAskPartyClause", ViewerFlag(viewerParam, "all")+" or "+
-		namedPartySQL(`array['session:' || (`+sessionExpr+`)]`, viewerParam)+` or exists (
+	return clause("ConversationAskPartyClause", `(`+sessionExpr+`) = (`+viewerParam+`::jsonb->>'session') or exists (
 			select 1 from public.session_owners tied
 			where tied.session_id = (`+sessionExpr+`) and tied.login = (`+ViewerPerson(viewerParam)+`)
 		)`)

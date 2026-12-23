@@ -126,6 +126,8 @@ func seenIssue(ctx context.Context, q queryer, r *http.Request, viewer model.Vie
 	return scanSeen(q.QueryRow(ctx, seenIssueStatement, r.PathValue("key"), access.VisibilityArgument(viewer)), "the issue "+r.PathValue("key"))
 }
 
+// readAskSeen checks the ordinary owner rule for writes and for asks named in the body.
+// It reports no row for an unknown or invalid UUID.
 func readAskSeen(ctx context.Context, q queryer, id string, viewer model.Viewer) (bool, bool, error) {
 	return scanSeen(q.QueryRow(ctx, seenAskStatement, id, access.VisibilityArgument(viewer)), "the ask "+id)
 }

@@ -478,10 +478,6 @@ func TestTheClausesOverTheSeededCallers(t *testing.T) {
 		{"PartyClause of an empty list of parties", PartyClause("$2::text[]", "$1"), []string{}, passes(), openAnd()},
 		{"PartyClause of a direct message whose node Dispatch does not hold", PartyClause(MessagePartiesSQL("$2::text"), "$1"),
 			"00000000-0000-4000-8000-0000000000d1", passes(), openAnd()},
-		{"ConversationAskPartyClause for a tied session", ConversationAskPartyClause("$2::text", "$1"),
-			"ses_priv", passes(byBob, byBobPriv), passes(byBob, byBobPriv)},
-		{"ConversationAskPartyClause for an unowned session", ConversationAskPartyClause("$2::text", "$1"),
-			"ses_neither", passes(), passes()},
 	}
 	read := func(who string, viewer model.Viewer, p probe) bool {
 		t.Helper()
@@ -499,18 +495,31 @@ func TestTheClausesOverTheSeededCallers(t *testing.T) {
 		}
 		return viewer
 	}
+	// The server's own viewer passes the ordinary visibility clauses.
+	for _, p := range probes {
+		if !read("the server", *model.ServerViewer, p) {
+			t.Errorf("%s for the server's own viewer = false, want true", p.name)
+		}
+	}
+
+	// The ask resolver bypasses this limited-viewer predicate for the server's own viewer.
+	for _, p := range []probe{
+		{"ConversationAskPartyClause for a tied session", ConversationAskPartyClause("$2::text", "$1"),
+			"ses_priv", passes(byBob, byBobPriv), passes(byBob, byBobPriv)},
+		{"ConversationAskPartyClause for an unowned session", ConversationAskPartyClause("$2::text", "$1"),
+			"ses_neither", passes(), passes()},
+	} {
+		if read("the server", *model.ServerViewer, p) {
+			t.Errorf("%s matched a viewer without a session or person", p.name)
+		}
+		probes = append(probes, p)
+	}
 	for name := range callers {
 		viewer := resolve(name)
 		for _, p := range probes {
 			if got := read(name, viewer, p); got != p.want[name] {
 				t.Errorf("%s for %s = %t, want %t", p.name, name, got, p.want[name])
 			}
-		}
-	}
-	// The server's own viewer passes every clause.
-	for _, p := range probes {
-		if !read("the server", *model.ServerViewer, p) {
-			t.Errorf("%s for the server's own viewer = false, want true", p.name)
 		}
 	}
 
