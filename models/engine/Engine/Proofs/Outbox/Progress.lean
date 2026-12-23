@@ -1,3 +1,4 @@
+import Engine.Proofs.Outbox.DrainProgress
 import Engine.Proofs.Outbox.GrantDrainCoverage
 import Engine.Proofs.Outbox.StartDrainProgress
 import Engine.Proofs.Outbox.TodoDrainCoverage
