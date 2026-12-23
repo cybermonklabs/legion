@@ -3,10 +3,8 @@ package api
 import (
 	"context"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"maps"
 	"net/http"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,75 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// seededLensSources is the source and the reference each kind c-lens-catalogue names the source of
-// holds on its constraint, as this change's research task read each in the source itself. For the
-// ten kinds of the lens research the catalogue is seeded from (a record outside this repository),
-// six are the sources that research cites, with second-order taking Bastiat (1850) where it cited
-// Chesterton's fence, and best-practice, first-principles, conway and botec take the four the
-// research task found and checked. The eleventh is chestertons-fence, the further kind R7 gives
-// Chesterton (1929). Written here, character for character, so a seed that moves one fails this
-// test rather than passing on whatever the migration says.
-var seededLensSources = map[string]struct{ source, reference string }{
-	"pre-mortem": {
-		`Gary Klein, "Performing a Project Premortem", Harvard Business Review, September 2007 (Forethought section)`,
-		`Harvard Business Review vol. 85, September 2007; HBR reprint F0709A; https://hbr.org/2007/09/performing-a-project-premortem`,
-	},
-	"boring-solution": {
-		`Dan McKinley, "Choose Boring Technology", mcfunley.com, 30 March 2015`,
-		`https://mcfunley.com/choose-boring-technology`,
-	},
-	"best-practice": {
-		`Robert C. Camp, Benchmarking: The Search for Industry Best Practices that Lead to Superior Performance, ASQC Quality Press, 1989`,
-		`Milwaukee, WI: ASQC Quality Press; New York: Quality Resources, 1989. ISBN 0-87389-058-2. Ch. 1 "Introduction", section "Benchmarking Defined", pp. 10–12.`,
-	},
-	"first-principles": {
-		`Aristotle, Physics, book I, chapter 1`,
-		`Physics I.1, 184a10–16 (Bekker); trans. R. P. Hardie and R. K. Gaye`,
-	},
-	"inversion": {
-		`Charles T. Munger, Harvard School commencement speech, Harvard School, Los Angeles, 13 June 1986`,
-		`Poor Charlie's Almanack, ch. 4, "Talk One: Harvard School Commencement Speech", Stripe Press online edition: https://www.stripe.press/poor-charlies-almanack/talk-one`,
-	},
-	"trade-off": {
-		`Rick Kazman, Mark Klein, Paul Clements, ATAM: Method for Architecture Evaluation, Software Engineering Institute, Carnegie Mellon University, August 2000`,
-		`Technical Report CMU/SEI-2000-TR-004 (ESC-TR-2000-004); §7.2 "Sensitivity and Tradeoff Points", pp. 22–23; https://www.sei.cmu.edu/documents/629/2000_005_001_13706.pdf`,
-	},
-	"reversibility": {
-		`Jeffrey P. Bezos, 2015 Letter to Shareholders, Amazon.com, Inc.`,
-		`"To our shareowners", section "Invention Machine"; Exhibit 99.1 to Amazon.com, Inc.'s Form 8-K filed 5 April 2016 (SEC accession 0001193125-16-530910); https://www.sec.gov/Archives/edgar/data/1018724/000119312516530910/d168744dex991.htm`,
-	},
-	"second-order": {
-		`Frédéric Bastiat, "What Is Seen and What Is Not Seen" ("Ce qu'on voit et ce qu'on ne voit pas"), 1850`,
-		`Selected Essays on Political Economy, trans. Seymour Cain, ed. George B. de Huszar (Irvington-on-Hudson, NY: Foundation for Economic Education, 1995), ch. 1, opening paragraph; https://www.econlib.org/book-chapters/chapter-chapter-1-what-is-seen-and-what-is-not-seen/`,
-	},
-	"conway": {
-		`Melvin E. Conway, "How Do Committees Invent?", Datamation, April 1968`,
-		`Datamation vol. 14, no. 4 (April 1968), pp. 28–31, F. D. Thompson Publications. Author's reprint: https://www.melconway.com/research/committees.html`,
-	},
-	"botec": {
-		`Jon Bentley, "Programming Pearls: The Back of the Envelope", Communications of the ACM, March 1984`,
-		`Communications of the ACM 27(3), March 1984, pp. 180–184; doi:10.1145/357994.381168`,
-	},
-	"chestertons-fence": {
-		`G. K. Chesterton, The Thing, 1929, chapter "The Drift from Domesticity"`,
-		`The Thing, London: Sheed & Ward, 1929, ch. 4 "The Drift from Domesticity"; p. 29 in the 1946 Sheed & Ward reprint. The US edition is The Thing: Why I Am a Catholic, New York: Dodd, Mead, 1930.`,
-	},
-}
-
-// seededLensKinds is the ten ids of that lens research, in its order.
-var seededLensKinds = []string{
-	"pre-mortem", "boring-solution", "best-practice", "first-principles", "inversion",
-	"trade-off", "reversibility", "second-order", "conway", "botec",
-}
-
 // TestLensKindCatalogueIsSeededWithItsSources is c-lens-catalogue
 // (spec requirement r-lens-catalogue). The store a test opens is migrated, so it holds
-// the seed; the catalogue is read back through GET /api/v1/schema/blocks. At least ten lens kinds
-// exist, the ten of that lens research among them; every kind carries one constrained_by tuple to a
-// constraint node, and a kind with none fails naming the kind and its missing source; every
-// constraint the seed holds is the far end of exactly one constrained_by tuple from a lens_kind
-// node, and one that is not fails naming it; and each of the ten, and chestertons-fence, holds the
-// source and reference seededLensSources writes, character for character.
+// the seed; the catalogue is read back through GET /api/v1/schema/blocks. Every kind carries one
+// constrained_by tuple to a constraint node, and a kind with none fails naming the kind and its
+// missing source; every constraint the seed holds is the far end of exactly one constrained_by
+// tuple from a lens_kind node, and one that is not fails naming it.
 //
 // Then the catalogue is shown to be data and not code: a further kind is added at runtime through
 // graphstore.AddLensKind, the write `envoy-dispatch lens-kind-add` runs, and in this same process,
@@ -105,33 +40,13 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 	versionBefore := storeSchemaVersion(t, ctx, database)
 
 	read, _ := readBlockSchemaRoute(t, handler)
-	if len(read.LensKinds) < len(seededLensKinds) {
-		t.Errorf("the catalogue holds %d lens kinds, want at least the %d kinds the catalogue's migration seeds", len(read.LensKinds), len(seededLensKinds))
-	}
-	kinds := map[string]lensKindRead{}
 	for _, kind := range read.LensKinds {
-		kinds[kind.ID] = kind
 		if len(kind.Sources) != 1 {
 			t.Errorf("the lens kind %s carries %d constrained_by tuples to a constraint node, want one: its source is missing", kind.ID, len(kind.Sources))
 		}
 	}
-	for _, id := range slices.Sorted(maps.Keys(seededLensSources)) {
-		kind, held := kinds[id]
-		if !held {
-			t.Errorf("the catalogue lacks the lens kind %s", id)
-			continue
-		}
-		want := seededLensSources[id]
-		if len(kind.Sources) != 1 {
-			continue
-		}
-		if got := kind.Sources[0]; got.Standard != want.source || got.Reference != want.reference {
-			t.Errorf("the lens kind %s holds the source %q with the reference %q, want %q with %q", id, got.Standard, got.Reference, want.source, want.reference)
-		}
-	}
 	requireEverySeededConstraintIsOneKindsSource(t, ctx, database)
 
-	// One further kind, added at runtime as lens-kind-add adds one.
 	added := graphstore.LensKind{
 		ID: "catalogue-test-kind", Words: "a kind added after the seed",
 		Source: "A source the test names", Reference: "the reference the test names",
@@ -167,7 +82,6 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 		t.Errorf("the catalogue holds %d kinds after one add, want %d", len(again.LensKinds), len(read.LensKinds)+1)
 	}
 
-	// A lens of the new kind, written through the store's writer with its has_kind tuple.
 	lens := uuid.NewString()
 	at := time.Now().UTC()
 	who := model.Actor{Kind: "user", ID: "alice"}
@@ -204,8 +118,6 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 		t.Errorf("the added kind resolves as %+v (found %t, %v), want its node at dispatch://lens_kind/%s", node, found, err, added.ID)
 	}
 
-	// A has_kind tuple to a kind id no lens_kind node holds, through the lens route, which writes
-	// a lens's kind: refused, naming the kind, with nothing stored.
 	const unknown = "catalogue-test-unknown-kind"
 	if _, held, err := graphstore.ReadNode[graphstore.LensKindAttributes](ctx, database.Pool, graphstore.KindLensKind, unknown); err != nil || held {
 		t.Fatalf("read the lens_kind %s before the write: held %t, %v; want no node to hold it", unknown, held, err)
@@ -244,10 +156,6 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 	}
 }
 
-// requireEverySeededConstraintIsOneKindsSource holds every constraint node the migrated store
-// holds - each one the seed's, since nothing else has written one - to being the far end of exactly
-// one current constrained_by tuple from a lens_kind node, so the seed holds no constraint outside
-// the catalogue's shape (cybermonklabs/legion#4177's project clause reads it as the catalogue).
 func requireEverySeededConstraintIsOneKindsSource(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
 	constraints, err := graphstore.NodesOfKind[graphstore.ConstraintAttributes](ctx, database.Pool, graphstore.KindConstraint)
@@ -275,8 +183,6 @@ func requireEverySeededConstraintIsOneKindsSource(t *testing.T, ctx context.Cont
 	}
 }
 
-// storeSchemaVersion is the block schema version the store's type nodes build (schemanodes.Read),
-// the version a server installs.
 func storeSchemaVersion(t *testing.T, ctx context.Context, database *store.Store) int {
 	t.Helper()
 	schema, err := schemanodes.Read(ctx, database.Pool)

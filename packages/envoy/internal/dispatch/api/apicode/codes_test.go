@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// All lists the codes by String, so the order Go initializes the files that declare them in does
-// not reach a reader, and a code a change adds needs no line beside another code's.
 func TestAllIsSortedByCode(t *testing.T) {
 	t.Parallel()
 	codes := All()
@@ -22,9 +20,6 @@ func TestAllIsSortedByCode(t *testing.T) {
 	}
 }
 
-// ANSWER_NOT_KEPT answers at the status of the first answer it could not keep, so its problem's
-// title is its own: a title read from the call's status would change from call to call, which
-// RFC 9457 (section 3.1.3) rules out. Every other code's title is the text of its status.
 func TestAProblemsTitleDoesNotChangeWithTheCallsStatus(t *testing.T) {
 	title := AnswerNotKept.Title()
 	if title == "" {
@@ -43,8 +38,6 @@ func TestAProblemsTitleDoesNotChangeWithTheCallsStatus(t *testing.T) {
 	}
 }
 
-// A kept refusal names its code by the /api/v2 name it was written under, and its replay finds
-// the code again by that name (ByName).
 func TestEachV2NameNamesItsCode(t *testing.T) {
 	for _, code := range All() {
 		if !code.InV2() {
@@ -62,7 +55,6 @@ func TestEachV2NameNamesItsCode(t *testing.T) {
 	}
 }
 
-// v2NameClashes names each v2 name two of codes answer at two statuses.
 func v2NameClashes(codes []Code) []string {
 	var clashes []string
 	first := map[string]Code{}

@@ -15,15 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// seedPointerAttribute writes the supertag node of typeName, the attribute node of its attrName
-// pointer with targets (nil for no limit), and the attribute_of tuple that ties them, as migration
-// 20261109051232 seeds the shipped schema's nodes. A test that swaps in a type the shipped schema
-// does not hold - claim - writes these so the store holds what the swapped-in schema declares:
-// graph_edges' tuple arm reads a pointer's allowed targets from that attribute node
-// (block_pointer_targets), and a stamped pointer row is answered by that arm, so without the node
-// the arm finds no limit at all. It is docs' helper of the same name: the code-rule analyzer
-// storewriters (internal/lint/storewriters) refuses a raw write of the store outside a test file, so
-// the two packages cannot share it through pmdoctest.
 func seedPointerAttribute(t *testing.T, database *store.Store, typeName, attrName string, targets []string) {
 	t.Helper()
 	ctx := context.Background()
@@ -62,7 +53,6 @@ func seedPointerAttribute(t *testing.T, database *store.Store, typeName, attrNam
 	}
 }
 
-// edgeSources is each edge as "<kind> <node kind> <node id>", sorted.
 func edgeSources(edges []model.GraphEdge) []string {
 	sources := make([]string, len(edges))
 	for index, edge := range edges {
@@ -72,7 +62,6 @@ func edgeSources(edges []model.GraphEdge) []string {
 	return sources
 }
 
-// requireEdgeSources fails unless edges are exactly want (edgeSources), in any order.
 func requireEdgeSources(t *testing.T, stage string, edges []model.GraphEdge, want ...string) {
 	t.Helper()
 	sort.Strings(want)
@@ -81,10 +70,6 @@ func requireEdgeSources(t *testing.T, stage string, edges []model.GraphEdge, wan
 	}
 }
 
-// A3: a saved claim whose serves attribute names a requirement is a link named serves from the
-// claim's block to the requirement, listed and queried by that name, and is the only link the
-// pointer makes: neither the claim nor its document lists a mentions edge beside it. It runs
-// under TestTheBlockSchemaWhoseClaimServesRequirements's block schema.
 func testASavedBlockPointerIsALinkNamedByItsAttribute(t *testing.T) {
 	handler, database := blockIndexHandler(t)
 	issue, _ := pointerSpec(t, handler)
@@ -100,8 +85,6 @@ func testASavedBlockPointerIsALinkNamedByItsAttribute(t *testing.T) {
 	requireEdgeSources(t, "links to r1", graphEdges(t, handler, url.Values{"to": {r1}}).Edges, "serves block "+c1)
 	requireEdgeSources(t, "serves links to r1", graphEdges(t, handler, url.Values{"to": {r1}, "kind": {"serves"}}).Edges, "serves block "+c1)
 	requireEdgeSources(t, "mentions of r1", graphEdges(t, handler, url.Values{"to": {r1}, "kind": {"mentions"}}).Edges)
-	// A kind no build of this fleet emits is listed in unknown_kinds rather than refused, as a
-	// newer build's `block[]` attribute name would be during a release.
 	unknown := graphEdges(t, handler, url.Values{"to": {r1}, "kind": {"nope"}})
 	requireEdgeSources(t, "an unknown kind", unknown.Edges)
 	if !reflect.DeepEqual(unknown.UnknownKinds, []string{"nope"}) {
@@ -125,7 +108,6 @@ func testASavedBlockPointerIsALinkNamedByItsAttribute(t *testing.T) {
 		t.Fatalf("block links from checks.md to the spec = %#v, want c1 serves r1", links)
 	}
 
-	// The control: a claim pointing at nothing links nothing.
 	if response := uploadChecks(t, handler, issue.Key, claimMarkdown("c1", "")); response.Code != http.StatusCreated {
 		t.Fatalf("upload the claim with no pointer: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -187,14 +169,6 @@ func TestAPointerAndAProseCitationOfOneTargetAreTwoEdges(t *testing.T) {
 	}
 }
 
-// A block[] attribute links its typed block to each distinct target it names, once, under the
-// attribute's name, and makes no mentions link for those values, though each value is written in
-// the block's opening line and the extraction finds it there as a mention too. A value repeated as
-// written is refused before it is stored (pmdoc.ParseBlockPointerValue), so one target is named
-// twice by an unpinned and a pinned value, which refs.pointerPairs counts as one target. That case
-// comes first, on a claim with no link yet: two equal pairs there are one insert writing one new
-// row twice, which the store refuses, while against a link already stored they change nothing.
-// It runs under TestTheBlockSchemaWhoseClaimServesRequirements's block schema.
 func testABlockPointerAttributeLinksEachDistinctTargetOnce(t *testing.T) {
 	handler, database := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "ACME")
@@ -232,13 +206,8 @@ func testABlockPointerAttributeLinksEachDistinctTargetOnce(t *testing.T) {
 	}
 }
 
-// The graph lists a pointer's edge only while its target has a type the attribute allows, and no
-// other edge stands in for it while it is hidden; the document-level outgoing read lists the
-// citation whatever the target's type (D7). A target retyped back, or deleted and restored, is
-// listed again. It runs under TestTheBlockSchemaWhoseClaimServesRequirements's block schema.
 func testABlockPointerIsListedOnlyWhileItsTargetHasAnAllowedType(t *testing.T) {
 	handler, database := blockIndexHandler(t)
-	// BlockPointerSchema(nil)'s claim: a serves pointer at requirements alone.
 	seedPointerAttribute(t, database, "claim", "serves", []string{"requirement"})
 	issue, _ := pointerSpec(t, handler)
 	specRef := "dispatch://" + issue.Key + "/spec"
@@ -251,7 +220,6 @@ func testABlockPointerIsListedOnlyWhileItsTargetHasAnAllowedType(t *testing.T) {
 	}
 	checks := readChecks(t, database, issue.Key).ID
 
-	// target is the state of r1: "requirement", "callout" or "" (deleted).
 	requireListed := func(stage, target string) {
 		t.Helper()
 		listed := target == "requirement"

@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// resolveAnchor returns the anchor, its document's name, and the version the anchor snapshot
-// wrote (nil when the live document already matched the newest version). The result carries
-// what that write moved in the reference graph, which the caller names on its event.
 func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, input *model.AnchorInput, kind docs.MarkKind, rowID string, actor model.Actor) (*model.Anchor, string, *docs.VersionResult, error) {
 	if input == nil {
 		return nil, "", nil, nil
@@ -46,8 +43,6 @@ func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, inpu
 
 	anchor := model.Anchor{ArtifactID: artifact.ID}
 	var anchored docs.Anchored
-	// ctx is joined to this handler's transaction (Docs.Join), so both document calls run
-	// inside it and read through it.
 	if input.Quote != nil {
 		anchor.MarkID = rowID
 		anchored, err = s.deps.Docs.MarkQuote(ctx, artifact.ID, docs.MarkSpec{
@@ -64,16 +59,6 @@ func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, inpu
 		if err != nil {
 			return nil, "", nil, err
 		}
-		// The quote branch joined this transaction's write to the document as it wrote its mark
-		// (MarkQuote); this one writes nothing into the document, so it joins the write here:
-		// after VerifyMark, whose wait must read the room before any fork of it is taken, and
-		// before the version below, which is the first call that takes the document's advisory
-		// lock. The join is what has every other process store its room of the document first
-		// (docs.JoinWrite), and the version must not come before it. For a comment the join made
-		// under that lock would be the margin record's own, written into this same transaction
-		// later (ProjectMark), and the flush it asked for there would be skipped; an ask writes
-		// no margin record, and the join is what keeps the version it pins from being taken over
-		// rooms the other processes were never asked to store.
 		if err := s.deps.Docs.JoinWrite(ctx, artifact.ID); err != nil {
 			return &anchor, artifact.Name, nil, err
 		}
@@ -94,22 +79,10 @@ func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, inpu
 	return &anchor, artifact.Name, nil, nil
 }
 
-// loadAnchorArtifact reads the document an anchor targets, which must be one of owner's, and
-// refuses a document an earlier build's delete marked, 410 ARTIFACT_DELETED (artifactDeletedError):
-// the anchor writes its mark into the document. The caller holds owner's lock, which the removal
-// of the document takes too (removeArtifact), and no route of this build writes or clears a delete
-// mark, so the delete mark read here is the one the anchor's write would land beside; the read
-// takes no row lock, since no write changes the document's key, and the only other update an
-// artifact row takes, its event sequence, moves nothing read here.
 func (s *server) loadAnchorArtifact(ctx context.Context, tx pgx.Tx, owner owner, artifactRef string) (model.Artifact, error) {
 	return liveArtifact(s.readAnchorArtifact(ctx, tx, owner, artifactRef))
 }
 
-// readAnchorArtifact is loadAnchorArtifact's read of the document, a deleted one among them. It
-// takes any queryer, so the delegation gate can read the document's project before the write
-// takes owner's lock: a document's owner never changes. It refuses no deleted document; the
-// write does, under that lock (lockOwnerForWrite for a project document, loadAnchorArtifact for
-// any document).
 func (s *server) readAnchorArtifact(ctx context.Context, q queryer, owner owner, artifactRef string) (model.Artifact, error) {
 	if owner.IssueKey != nil {
 		return docs.ScanArtifact(q.QueryRow(ctx, `
@@ -135,18 +108,6 @@ func (s *server) readAnchorArtifact(ctx context.Context, q queryer, owner owner,
 	return artifact, nil
 }
 
-// anchorBlock is where anchor's block stands in its document, for the single-record comment and
-// ask reads: no position for no anchor, an anchor naming no block, or a block the live document no
-// longer holds (a deleted row's cell). The position is one derived field of the read, so a
-// document it cannot read leaves the read standing: no position, and an AnchorBlockError naming
-// the error as writeHandlerError names a document error (documentErrorCode, in its order), or
-// INTERNAL, as it answers an unclassified failure, logged at WARN. Nor does it wait for a failed
-// room's recovery (docs.WithoutRecoveryWait), and a failed room is DOC_SERVICE_UNAVAILABLE whatever
-// failed it, ahead of a missing block: the room's cause is another operation's, and this read
-// never renders, so it says nothing of whether the block can be placed once the room is evicted.
-// Only a request that has gone away fails the read, and the request's own context says so: a
-// failed room's cause can carry another request's cancellation (a writer whose client went away
-// during its commit), which says nothing of this one.
 func (s *server) anchorBlock(ctx context.Context, anchor *model.Anchor) (model.AnchorPosition, error) {
 	if anchor == nil || anchor.BlockID == nil || *anchor.BlockID == "" {
 		return model.AnchorPosition{}, nil
@@ -166,7 +127,6 @@ func (s *server) anchorBlock(ctx context.Context, anchor *model.Anchor) (model.A
 	default:
 		code = apicode.InternalError
 	}
-	// The field names the code by the name both versions give a document code and INTERNAL.
 	slog.Warn("dispatch: answer a comment or ask read without its anchor's block position",
 		"artifact", anchor.ArtifactID, "block", *anchor.BlockID, "anchor_block_error", code.V1Name(), "error", docs.LoggedError(err))
 	return model.AnchorPosition{AnchorBlockError: code.V1Name()}, nil

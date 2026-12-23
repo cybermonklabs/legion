@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// getLimits answers the bounds this server holds a write to (dispatchLimits), so a client prints
-// them (`dispatch limits`) rather than carrying a copy that can drift from what the server
-// refuses.
 func (s *server) getLimits(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return

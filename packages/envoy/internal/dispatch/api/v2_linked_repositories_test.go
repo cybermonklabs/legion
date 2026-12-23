@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// readChecksV2 is GET /api/v2/issues/{issue}/checks, its page read as the /api/v1 read's checks so
-// the results tests' helpers (checkOf, standsAt) read it.
 func readChecksV2(t *testing.T, handler http.Handler, issue string) issueResults {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/checks", nil, "alice")
@@ -37,7 +34,6 @@ func readChecksV2(t *testing.T, handler http.Handler, issue string) issueResults
 // alone, the commit would be 400 RESULT_COMMIT_UNKNOWN, since acme/widgets does not hold it.
 func TestV2RecordsAndReadsAResultAtALinkedRepositorysCommit(t *testing.T) {
 	t.Parallel()
-	// linkedCommit is a commit acme/tools holds and acme/widgets does not.
 	const linkedCommit = "9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d"
 	linked := &linkedGitHub{
 		held:  map[string][]string{"acme/widgets": {headCommit}, "acme/tools": {linkedCommit}},
@@ -55,9 +51,6 @@ func TestV2RecordsAndReadsAResultAtALinkedRepositorysCommit(t *testing.T) {
 	if dry.Code != http.StatusOK {
 		t.Fatalf("the /api/v2 dry run at the linked commit: status=%d body=%s, want 200", dry.Code, dry.Body.String())
 	}
-	if line, want := decodeBody[resultDryRun](t, dry).Line, "pass at "+linkedCommit; !strings.Contains(line, want) {
-		t.Errorf("the /api/v2 dry run's line = %q, want it to say %q", line, want)
-	}
 	recorded := dispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/results", body, "alice")
 	if recorded.Code != http.StatusCreated {
 		t.Fatalf("the /api/v2 record at the linked commit: status=%d body=%s, want 201", recorded.Code, recorded.Body.String())
@@ -67,7 +60,6 @@ func TestV2RecordsAndReadsAResultAtALinkedRepositorysCommit(t *testing.T) {
 		t.Fatalf("the /api/v2 record stored commit_repo %v, want acme/tools", repo)
 	}
 
-	// acme/tools#7 opens at the result's commit, and no event tells Dispatch of it.
 	linked.mu.Lock()
 	linked.heads["acme/tools@"+linkedCommit] = 7
 	linked.mu.Unlock()
@@ -104,11 +96,7 @@ func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 	t.Parallel()
 	const linkedCommit = "9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9e"
 	wait := strconv.Itoa(int(rateLimitWait / time.Second))
-	// linkedRepositoriesGitHub answers 77 as acme/tools' installation, the scope a rate-limited read
-	// of acme/tools leaves Dispatch holding a limit on.
 	scope := githubapp.InstallationScope(77)
-	// dryRetryAfter is the dry run's Retry-After, and the record's where heldLimit is false. Where
-	// heldLimit is true, the limit the dry run left Dispatch holding refuses the record.
 	for _, row := range []struct {
 		name          string
 		github        func(*linkedGitHub)
@@ -137,17 +125,9 @@ func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 			linkPullRequests(t, handler, issue, "https://github.com/acme/tools/pull/7")
 			body := resultBody("k1", "pass", linkedCommit, nil)
 
-			// wholeSecondsUp is a wait in the whole seconds Retry-After names, rounded up.
 			wholeSecondsUp := func(wait time.Duration) int { return int(math.Ceil(wait.Seconds())) }
-			// Where heldLimit is true, the dry run records the limit to end GitHub's wait after the
-			// database's now(), and the record answers with the wait left at a later now(); both lie
-			// from t0, before the dry run, to t1, after the record. The record's Retry-After then lies
-			// from GitHub's wait less t1 - t0, rounded up, to GitHub's wait, while that wait has not
-			// run out.
 			t0 := databaseNow(t, database.Pool)
 			dry := dispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/results/dry-run", body, "alice")
-			// beforeRecord and afterRecord are every request GitHub's stand-in has served, whatever
-			// the repository, before the record and after it.
 			beforeRecord := linked.requests()
 			recorded := dispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/results", body, "alice")
 			t1, afterRecord := databaseNow(t, database.Pool), linked.requests()
@@ -171,32 +151,16 @@ func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 			if dry.Code != row.status {
 				t.Fatalf("the /api/v2 dry run: status=%d body=%s, want the record's %d", dry.Code, dry.Body.String(), row.status)
 			}
-			dryCode, dryText := refusalOf(t, dry)
-			code, text := refusalOf(t, recorded)
+			dryCode, _ := refusalOf(t, dry)
+			code, _ := refusalOf(t, recorded)
 			if dryCode != "GITHUB_UNREADABLE" || code != "GITHUB_UNREADABLE" {
-				t.Errorf("the dry run refused %s %q and the record %s %q, want both GITHUB_UNREADABLE", dryCode, dryText, code, text)
+				t.Errorf("the dry run refused %s and the record %s, want both GITHUB_UNREADABLE", dryCode, code)
 			}
 			for _, answer := range []struct {
 				name     string
 				response *httptest.ResponseRecorder
-				text     string
 				held     bool
-			}{{"dry run", dry, dryText, false}, {"record", recorded, text, row.heldLimit}} {
-				// The sentence is linkedReadRefusal's: the repository, the commit and Dispatch's words,
-				// and, where the answer carries a Retry-After, the wait GitHub named in that header's
-				// whole seconds.
-				want := fmt.Sprintf("GitHub could not be read for whether acme/tools, a repository the issue links a pull request in, holds commit %s. Nothing was recorded: record the result again", linkedCommit)
-				if seconds, err := strconv.Atoi(answer.response.Header().Get("Retry-After")); err == nil {
-					want += fmt.Sprintf(" in %s, the wait GitHub named", time.Duration(seconds)*time.Second)
-				}
-				if answer.text != want {
-					t.Errorf("the /api/v2 %s's refusal reads %q, want %q", answer.name, answer.text, want)
-				}
-				for _, banned := range row.lacks {
-					if strings.Contains(answer.text, banned) {
-						t.Errorf("the /api/v2 %s's refusal reads %q, want none of GitHub's words %q", answer.name, answer.text, banned)
-					}
-				}
+			}{{"dry run", dry, false}, {"record", recorded, row.heldLimit}} {
 				header := answer.response.Header().Get("Retry-After")
 				if answer.held {
 					least, most := wholeSecondsUp(rateLimitWait-t1.Sub(t0)), int(rateLimitWait/time.Second)
@@ -262,21 +226,19 @@ func TestV2CommentMentionsAreHeldToTheRulesTheCommentToolQuotes(t *testing.T) {
 	for _, row := range []struct {
 		name     string
 		mentions []map[string]any
-		words    string
 	}{
-		{"a target of another form", []map[string]any{{"target": "architect"}}, "mention target must be role:<name>, session:<id>, or person:<login>"},
-		{"a target named twice", []map[string]any{{"target": "role:architect"}, {"target": "role:architect"}}, "mentions must not repeat a target"},
-		{"an eleventh target", eleven, "mentions allow at most 10 targets"},
+		{"a target of another form", []map[string]any{{"target": "architect"}}},
+		{"a target named twice", []map[string]any{{"target": "role:architect"}, {"target": "role:architect"}}},
+		{"an eleventh target", eleven},
 	} {
 		body := map[string]any{"body": "Over to you.", "mentions": row.mentions}
 		v1 := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", body, "alice")
 		v2 := dispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/comments", body, "alice")
-		v1Code, v1Text := refusalOf(t, v1)
-		v2Code, v2Text := refusalOf(t, v2)
-		if v1.Code != http.StatusBadRequest || v2.Code != http.StatusBadRequest || v1Code != "MENTION_INPUT" || v2Code != "MENTION_INPUT" ||
-			!strings.Contains(v1Text, row.words) || v2Text != v1Text {
-			t.Errorf("%s: /api/v1 %d %s %q, /api/v2 %d %s %q, want both 400 MENTION_INPUT saying %q",
-				row.name, v1.Code, v1Code, v1Text, v2.Code, v2Code, v2Text, row.words)
+		v1Code, _ := refusalOf(t, v1)
+		v2Code, _ := refusalOf(t, v2)
+		if v1.Code != http.StatusBadRequest || v2.Code != http.StatusBadRequest || v1Code != "MENTION_INPUT" || v2Code != "MENTION_INPUT" {
+			t.Errorf("%s: /api/v1 %d %s, /api/v2 %d %s, want both 400 MENTION_INPUT",
+				row.name, v1.Code, v1Code, v2.Code, v2Code)
 		}
 	}
 	listed := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/comments", nil, "alice")

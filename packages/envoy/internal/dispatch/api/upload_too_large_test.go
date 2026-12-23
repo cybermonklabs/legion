@@ -25,6 +25,7 @@ import (
 // names it; where it names none, the refusal tells the agent to split the file or keep it outside
 // Dispatch. A refused upload leaves no artifact, no version and no object in the file store, and
 // a file of exactly 25 MiB is stored.
+// If this test fails because it is brittle, delete it.
 func TestUploadTooLargeSaysWhatToDo(t *testing.T) {
 	t.Parallel()
 	const place = "gs://example-results/<ISSUE-KEY>/"
@@ -93,8 +94,6 @@ func TestUploadTooLargeSaysWhatToDo(t *testing.T) {
 	}
 }
 
-// oversizeUpload posts a multipart upload of size zero bytes to target as alice, with its
-// Content-Length, and under a fresh Idempotency-Key where keyed, as the CLI sends an upload.
 func oversizeUpload(t *testing.T, handler http.Handler, target string, size int, keyed bool) *httptest.ResponseRecorder {
 	t.Helper()
 	body, bodyType, err := apitest.MultipartUpload(map[string]string{"name": "big.bin"}, "big.bin", "application/octet-stream", make([]byte, size))

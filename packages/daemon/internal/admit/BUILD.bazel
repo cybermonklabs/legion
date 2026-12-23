@@ -1,6 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# These concurrency tests must run with the race detector.
 # keep
 OPERATION_RACE_TESTS = [
     "TestConcurrentFactsKeepAdmissionPassStateSeparate",
@@ -51,9 +50,6 @@ go_test(
     ],
     deadline = 300,  # keep
     embed = [":admit"],
-    # Its pool is the target's nats_jetstream service (testnats), and its Postgres the target's
-    # postgres service, a server of its own (bazel/postgres/pg_server.sh), so it reads no server a
-    # job runs and Bazel may reuse its result.
     services = [
         "nats_jetstream",
         "postgres",
@@ -125,7 +121,6 @@ go_test_part(
     tags = ["x86_64"],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     ["admit.go"],

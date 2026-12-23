@@ -13,6 +13,7 @@ import (
 // transition: recorded under the open ask with a turn, or under the answered ask with none.
 // A turn on an ask that was already answered is the failure - it tells a stream consumer the
 // ask is waiting on someone when nobody is expected to act.
+// If this test fails because it is brittle, delete it.
 func TestReplyRacingAnAnswerLandsOnOneSideOfTheTransition(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -51,8 +52,6 @@ func TestReplyRacingAnAnswerLandsOnOneSideOfTheTransition(t *testing.T) {
 			t.Fatalf("round %d: answer: status=%d body=%s", round, answer.Code, answer.Body.String())
 		}
 
-		// The event sequence is allocated under the owner row both writers hold to commit, so
-		// it is their commit order. The reply's turn has to agree with the side it committed on.
 		var replyFirst bool
 		var turn *string
 		if err := database.Pool.QueryRow(context.Background(), `

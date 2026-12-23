@@ -20,14 +20,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"A project-scoped credential gets 403 PROJECT_SCOPE_DEPLOYMENT, even for the named project. This " +
 			"write appends no event. The settings row records who created it and when it last changed. Needs " +
 			"the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise).",
-		Handler:  s.putLegionSetting,
-		Refusals: slices.Concat(handlerJSONBodyRefusals, []apicode.Refusal{legionStateURLInvalidRefusal, pathProjectMalformedRefusal, projectMissingRefusal}),
-		Body:     requestBody{Kind: bodyJSON, Type: putLegionSettingInput{}},
-		Shape:    routeShape{Status: http.StatusOK, Response: legion.Settings{}},
-		// Which daemon a project's Legion state is read from is addressed under the project it
-		// serves and does not belong to it: pointing Dispatch at a host is the deployment's
-		// write, so a credential whose scope names one project is refused it by name, the
-		// project its path names included.
+		Handler:     s.putLegionSetting,
+		Refusals:    slices.Concat(handlerJSONBodyRefusals, []apicode.Refusal{legionStateURLInvalidRefusal, pathProjectMalformedRefusal, projectMissingRefusal}),
+		Body:        requestBody{Kind: bodyJSON, Type: putLegionSettingInput{}},
+		Shape:       routeShape{Status: http.StatusOK, Response: legion.Settings{}},
 		Scope:       scopeDeployment,
 		OAuthScopes: settingsScope,
 		OfINFRA979:  true,

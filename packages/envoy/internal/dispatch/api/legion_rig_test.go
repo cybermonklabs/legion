@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The names of the four credentials of the inventory that a test selects by name.
 const (
 	legionSharedToken       = "the shared token"
 	legionDaemonToken       = "the daemon's broker token"
@@ -26,57 +25,31 @@ const (
 	legionPersonScopedToken = "a broker token scoped to a person"
 )
 
-// legionVerdict is what the checks in front of the handler do with a credential's write.
 type legionVerdict int
 
 const (
-	// The zero value is a credential that the checks in front of the handler let through.
 	_ legionVerdict = iota
-	// legionRefusedFirst is a credential that a check in front of the handler refuses for every
-	// write, with a code of its own.
 	legionRefusedFirst
 )
 
-// legionCredential is one credential of the inventory.
 type legionCredential struct {
 	name    string
 	verdict legionVerdict
-	// code is the code of the check in front of the handler, for a legionRefusedFirst credential.
-	code string
-	// send sends one request with the credential. A bearer that proves no session of its own
-	// must name one in the body's actor, so send adds the actor when the body names none.
-	send func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder
+	code    string
+	send    func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder
 }
 
-// legionStatusRig is a server whose broker-token check asks a stub broker, the project
-// brokerTestProject, and the inventory of credentials that may write in that project.
 type legionStatusRig struct {
 	*brokerTokenRig
 	credentials []legionCredential
-	// made counts the issues the rig made, so that each title is a new one.
-	made int
+	made        int
 }
 
-// newLegionStatusRig builds the server with the test server's default options
-// (newLegionStatusRigOn).
 func newLegionStatusRig(t *testing.T) *legionStatusRig {
 	t.Helper()
 	return newLegionStatusRigOn(t, testServerOptions{})
 }
 
-// newLegionStatusRigOn builds the server from serving, with the project and the inventory:
-//
-//   - The checks in front of the handler let through: the shared token; the shared token whose
-//     body's actor names the daemon's session, since a bearer's body can name any session and
-//     proves none; a personal token that holds no scope; a project's broker token, named and
-//     acting for a person; a job's broker token, named (of the rig's project) and public, each
-//     naming a service and no person and holding no scope, which the sign-in check lets write as
-//     its service; a pod's own Kubernetes token; a browser sign-in; a personal token that holds
-//     person; a broker token scoped to a person; the daemon's broker token, named, of the daemon's
-//     session, whose scope is legion-status.
-//   - A check in front of the handler refuses, each with its own code: a read-only broker token
-//     (403 READ_ONLY_TOKEN), and the broker token of a machine nobody signed in on, which names a
-//     service and no person under the project scope person (403 SIGN_IN_REQUIRED).
 func newLegionStatusRigOn(t *testing.T, serving testServerOptions) *legionStatusRig {
 	t.Helper()
 	issuer := newServiceTokenIssuer(t)
@@ -121,8 +94,6 @@ func newLegionStatusRigOn(t *testing.T, serving testServerOptions) *legionStatus
 	return rig
 }
 
-// bearer sends a request with token as its bearer, naming actor in the body where the body names
-// no actor: a bearer that proves no session names the one it acts as.
 func (rig *legionStatusRig) bearer(token string, actor map[string]any) func(*testing.T, string, string, map[string]any) *httptest.ResponseRecorder {
 	return func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
 		named := maps.Clone(body)
@@ -136,7 +107,6 @@ func (rig *legionStatusRig) bearer(token string, actor map[string]any) func(*tes
 	}
 }
 
-// credential is the credential of the inventory named name.
 func (rig *legionStatusRig) credential(t *testing.T, name string) legionCredential {
 	t.Helper()
 	for _, credential := range rig.credentials {
@@ -148,15 +118,11 @@ func (rig *legionStatusRig) credential(t *testing.T, name string) legionCredenti
 	return legionCredential{}
 }
 
-// title is a new issue title.
 func (rig *legionStatusRig) title() string {
 	rig.made++
 	return fmt.Sprintf("Legion status probe %d", rig.made)
 }
 
-// issue makes an issue of brokerTestProject as a person: with labels, under parent (a root when
-// parent is empty), and then moved to status. An empty status keeps triage, the status of every
-// new issue.
 func (rig *legionStatusRig) issue(t *testing.T, labels []string, parent, status string) string {
 	t.Helper()
 	body := map[string]any{"project": brokerTestProject, "title": rig.title(), "force": true}
@@ -179,7 +145,6 @@ func (rig *legionStatusRig) issue(t *testing.T, labels []string, parent, status 
 	return key
 }
 
-// requireRefused fails unless response is a refusal with status and code.
 func requireRefused(t *testing.T, response *httptest.ResponseRecorder, status int, code string) {
 	t.Helper()
 	var refusal refusalAnswer
@@ -189,14 +154,8 @@ func requireRefused(t *testing.T, response *httptest.ResponseRecorder, status in
 	}
 }
 
-// legionOtherProject is a project beside brokerTestProject. A parent may be an issue of another
-// project (validateIssueParent).
 const legionOtherProject = "OTH"
 
-// brokerCredential readies a broker-issued token on the rig's stub broker and answers its
-// credential: liveNamedToken, a token of brokerTestProject that acts for brokerTestPerson and
-// holds no scope, with shape applied to it. Each call presents a token and a key of its own, so
-// no answer that the server keeps for one token answers another.
 func (rig *legionStatusRig) brokerCredential(t *testing.T, name string, shape func(answer *ciphertoken.Introspection)) legionCredential {
 	t.Helper()
 	caller := newBrokerCaller(t)
@@ -209,15 +168,11 @@ func (rig *legionStatusRig) brokerCredential(t *testing.T, name string, shape fu
 	}}
 }
 
-// provenSession is a broker-issued token of brokerTestProject that proves session and holds no
-// scope: the token an architect's claim presents once it is ready.
 func (rig *legionStatusRig) provenSession(t *testing.T, session string) legionCredential {
 	t.Helper()
 	return rig.brokerCredential(t, "the broker token of "+session, func(answer *ciphertoken.Introspection) { answer.Session = session })
 }
 
-// publishRoles publishes holders as the role holders of issue from the daemon's own broker
-// token (putIssueRoleHolders).
 func (rig *legionStatusRig) publishRoles(t *testing.T, issue string, holders ...issueRoleHolder) {
 	t.Helper()
 	if holders == nil {
@@ -229,10 +184,8 @@ func (rig *legionStatusRig) publishRoles(t *testing.T, issue string, holders ...
 	}
 }
 
-// architectOf is the pair that names session as an issue's architect.
 func architectOf(session string) issueRoleHolder {
 	return issueRoleHolder{Role: "architect", Session: session}
 }
 
-// legionStatusChangePath is the status-change route of key.
 func legionStatusChangePath(key string) string { return "/api/v1/issues/" + key + "/status-change" }

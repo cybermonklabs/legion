@@ -115,8 +115,6 @@ func TestTheStateRouteRefusesACopiedAskBlockNamingItsSourceAsk(t *testing.T) {
 func TestTheStateRouteRefusesAnUnclaimedCopyNamingTheAskItsOpeningLineNames(t *testing.T) {
 	t.Parallel()
 	copied := uploadAskBlockCopy(t, "An unclaimed copy of a question")
-	// A settlement is what states the claim: once the copy owes none, no later pass runs over it
-	// that could state the claim again after the tuples below are taken off.
 	awaitSettledVersionHolding(t, copied.handler, copied.database, copied.document.ID, `copied_from="`+copied.askID+`"`)
 	if removed, err := copied.database.Pool.Exec(context.Background(), `delete from graph_tuples where from_kind = $1 and from_id = $2 and kind = $3`,
 		refs.BlockNodeKind, copied.blockNode, graphstore.TupleCopiedFrom); err != nil || removed.RowsAffected() == 0 {
@@ -139,10 +137,6 @@ func TestTheStateRouteRefusesAnUnclaimedCopyNamingTheAskItsOpeningLineNames(t *t
 	copied.requireProposedRefused(t, "proposed on the unclaimed copy's ask block")
 }
 
-// askBlockCopy is an issue whose spec holds the `:::ask` block q1, which settlement has indexed
-// as an ask, and a copy of the spec's text uploaded as a second document of the same issue
-// (uploadAskBlockCopy): the handler and the store that hold them, the issue's key, the ask's id
-// and its dispatch address, the copy, and the store address of the copy's block node q1.
 type askBlockCopy struct {
 	handler           http.Handler
 	database          *store.Store
@@ -151,9 +145,6 @@ type askBlockCopy struct {
 	blockNode         string
 }
 
-// uploadAskBlockCopy seeds an issue titled title whose spec holds the `:::ask` block q1, waits
-// for settlement to index its ask (seedBlockAsk), and uploads the spec's text as spec-record.md,
-// a second document of the same issue, as sessionActor.
 func uploadAskBlockCopy(t *testing.T, title string) askBlockCopy {
 	t.Helper()
 	handler, database := blockAskHandler(t)
@@ -175,10 +166,6 @@ func uploadAskBlockCopy(t *testing.T, title string) askBlockCopy {
 	}
 }
 
-// requireProposedRefused writes proposed on the copy's block q1, by the block's dispatch address
-// and as alice's cookie, and requires the write's 409 ASK_HOLDS_STATE naming the block and the
-// spec's ask (requireRefusedNaming, logged under name), and that the refusal left both nodes' states and
-// state tuple counts as they were.
 func (c askBlockCopy) requireProposedRefused(t *testing.T, name string) {
 	t.Helper()
 	block := refs.BlockRef("dispatch://"+c.issue+"/artifact/"+c.document.Slug, "q1")

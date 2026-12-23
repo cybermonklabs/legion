@@ -17,7 +17,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Refusals:    slices.Concat(handlerJSONBodyRefusals, []apicode.Refusal{sourceInputRefusal, deliverySettingsInvalidRefusal, deliveryRepositoryUnreadableRefusal}),
 		Body:        requestBody{Kind: bodyJSON, Type: deliverySettingsInput{}},
 		Shape:       routeShape{Status: http.StatusOK, Response: delivery.DeliverySettings{}},
-		// A deployment-wide setting, which a credential scoped to one project may not change.
 		Scope:       scopeDeployment,
 		OAuthScopes: settingsScope,
 		OfINFRA979:  true,

@@ -285,8 +285,6 @@ type writtenRefusal struct {
 	body   string
 }
 
-// writeUnder answers a request with write, through withAPIVersion(version) as the mount serves a
-// route, or with no version on the request at all for version 0.
 func writeUnder(t *testing.T, version apiVersion, write http.HandlerFunc) writtenRefusal {
 	t.Helper()
 	handler := write

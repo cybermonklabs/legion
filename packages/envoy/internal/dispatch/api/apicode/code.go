@@ -1,8 +1,5 @@
 package apicode
 
-// code.go is a Code and how a declaration makes one: codes.go and the *_code.go files declare every
-// code (All).
-
 import (
 	"fmt"
 	"net/http"
@@ -16,16 +13,10 @@ import (
 // Code is one refusal code. Its zero value is no code at all: the API's writers answer it 500
 // INTERNAL and log where it was written.
 type Code struct {
-	// name and status are what /api/v2 answers; name is empty for a code /api/v2 never answers.
-	name   string
-	status int
-	// v1Name and v1Status are what /api/v1 answers; v1Name is empty for a code /api/v1 never
-	// answers.
+	name     string
+	status   int
 	v1Name   string
 	v1Status int
-	// fromCall marks the code whose status is the call's rather than the code's
-	// (AnswerNotKept): its statuses are 0, and writeErrorAt writes it. title is its problem's
-	// title (Title), "" for every other code.
 	fromCall bool
 	title    string
 	// kind is what a code no API version answers is (serverKind, frameKind, relayedKind), and
@@ -190,9 +181,6 @@ func (c Code) String() string {
 	return fmt.Sprintf("v2 %s, v1 %s", pair(c.name, c.status), pair(c.v1Name, c.v1Status))
 }
 
-// all is every code the package declares, in the order Go initializes the files that declare
-// them, which no reader may depend on, and sites is where each is declared, at the same index: a
-// list of its own rather than a field of Code, which IsZero compares with ==.
 var (
 	all   []Code
 	sites []site
@@ -226,66 +214,43 @@ func declare(skip int, c Code) Code {
 	return c
 }
 
-// both is a code both versions answer with one name and one status.
 func both(name string, status int) Code {
 	return declare(1, Code{name: name, status: status, v1Name: name, v1Status: status})
 }
 
-// renamed is a code /api/v2 answers under another name than /api/v1 does, at one status.
 func renamed(v1Name string, status int, name string) Code {
 	return declare(1, Code{name: name, status: status, v1Name: v1Name, v1Status: status})
 }
 
-// v2Only is a code only /api/v2 answers.
 func v2Only(name string, status int) Code {
 	return declare(1, Code{name: name, status: status})
 }
 
-// v1Only is a code only /api/v1 answers.
 func v1Only(name string, status int) Code {
 	return declare(1, Code{v1Name: name, v1Status: status})
 }
 
-// statusFromCall is a code both versions answer by one name, with the status its call names, and
-// the title of its problem.
 func statusFromCall(name, title string) Code {
 	return declare(1, Code{name: name, v1Name: name, fromCall: true, title: title})
 }
 
-// server is a code answered off the API under one name and one status whatever the version
-// (ServerName, ServerStatus), such as a refusal of the router's /auth routes, its dashboard files
-// or its dev sign-in, one of the GitHub proxy's own, whose every other answer is GitHub's, passed
-// through, or one of a test hook's beside TestHookFailed and StreamUnavailable, which both versions
-// answer. No API version answers a server code, so InV1 and InV2 are false for each, and the v1
-// list, the v2 code list and the OpenAPI document do not hold it.
 func server(name string, status int) Code {
 	return declare(1, Code{kind: serverKind, otherName: name, otherStatus: status})
 }
 
-// frame is the name a live socket's error frame carries. A frame has no status, and no HTTP writer
-// answers one (InV1 and InV2 are false, and a writer given a frame code answers 500 INTERNAL).
 func frame(name string) Code {
 	return declare(1, Code{kind: frameKind, otherName: name})
 }
 
-// Relayed is the code of a refusal another system answered and Dispatch passes on, with the name
-// and status that system gave it. It is no declared code: it is made at the call that relays,
-// from text this package never saw, so it is not in All and no list of names holds it, and a
-// writer answers it only when name has a code's shape (IsValidCodeShape) and status is an HTTP
-// status.
 func Relayed(name string, status int) Code {
 	return Code{kind: relayedKind, otherName: name, otherStatus: status}
 }
 
-// ByName is the code /api/v2 answers under name, and false where it answers none: of the codes
-// that share a name, which answer at one status (TestAV2NameHasOneStatus) and carry no title of
-// their own, the first that All lists.
 func ByName(name string) (Code, bool) {
 	code, found := byName[name]
 	return code, found
 }
 
-// byName is ByName's map, built once every code is declared.
 var byName = map[string]Code{}
 
 func init() {

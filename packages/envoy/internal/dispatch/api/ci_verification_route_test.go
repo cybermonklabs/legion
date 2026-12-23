@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// countedCIStamps reads a CI bucket's records through a cistore.Reader and answers their stamps,
-// as cmd/dispatch's ciRecordStamps does, counting each read.
 type countedCIStamps struct {
 	reader *cistore.Reader
 	calls  atomic.Int64
@@ -121,8 +119,6 @@ func requireCIStamp(t *testing.T, response *httptest.ResponseRecorder, revision,
 	}
 }
 
-// requireNoCIStamp requires the read named what to answer status and code with no stamp: a refusal
-// that hides the head (404) or a read that failed (500).
 func requireNoCIStamp(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code string) {
 	t.Helper()
 	answer := decodeBody[map[string]json.RawMessage](t, response)

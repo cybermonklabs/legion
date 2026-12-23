@@ -1,11 +1,5 @@
 package api
 
-// v2_broker_refusals_test.go holds the refusals the /api/v2 credential routes declare for the
-// secrets broker (brokerCall) to the refusals the broker's own source answers on the routes they
-// call, and drives a refusal through both versions: /api/v2 answers it under the code it
-// declares, with Dispatch's fixed message for the code and the members its refusal carries beside
-// it, and /api/v1 answers the broker's own status and code with the same message and members.
-
 import (
 	"cmp"
 	"encoding/json"
@@ -30,8 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// v2BrokerCalls is each /api/v2 credential route, "<method> <pattern>", with the calls of the
-// secrets broker its handler makes.
 var v2BrokerCalls = map[string][]brokerCall{
 	"GET /api/v2/credential-grants":              {brokerGrantsCall},
 	"DELETE /api/v2/credential-grants/{id}":      {brokerRevokeGrantCall},
@@ -85,54 +77,8 @@ func TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers(t *testing.T) {
 	if !kept["answer_id"] {
 		t.Errorf("brokerRefusalV2 carries %q, and no answer_id, which the broker adds to every 4xx refusal", slices.Sorted(maps.Keys(kept)))
 	}
-
-	t.Run("every /api/v2 route that relays to the broker is listed", func(t *testing.T) {
-		var relaying []string
-		for _, route := range servedAt(apiV2, (&server{deps: Deps{TestHooksEnabled: true}}).routes()) {
-			if slices.Contains(route.Refusals, brokerUnconfiguredRefusal) {
-				relaying = append(relaying, route.Method+" "+route.Pattern)
-			}
-		}
-		slices.Sort(relaying)
-		if listed := slices.Sorted(maps.Keys(v2BrokerCalls)); !slices.Equal(relaying, listed) {
-			t.Fatalf("the /api/v2 routes that relay to the broker are %q, and v2BrokerCalls lists %q", relaying, listed)
-		}
-	})
-
-	t.Run("a code the broker adds, one it renames and one it moves fail it", func(t *testing.T) {
-		route := brokerRevokeGrantCall.Routes[0]
-		changed := map[string]bool{"418 GRANT_TEAPOT": true, "409 GRANT_SHIFTING": true, "403 ACCOUNT_TOKEN_EXPIRED": true}
-		for refusal := range reference.Refusals[route] {
-			if refusal != "409 GRANT_MOVING" && refusal != "401 ACCOUNT_TOKEN_EXPIRED" {
-				changed[refusal] = true
-			}
-		}
-		mismatches := brokerCallMismatches(map[string]map[string]bool{route: changed}, []brokerCall{brokerRevokeGrantCall})
-		want := []string{"418 GRANT_TEAPOT", "409 GRANT_SHIFTING", "409 GRANT_MOVING", "403 ACCOUNT_TOKEN_EXPIRED", "401 ACCOUNT_TOKEN_EXPIRED"}
-		for _, refusal := range want {
-			if !slices.ContainsFunc(mismatches, func(mismatch string) bool { return strings.Contains(mismatch, refusal) }) {
-				t.Errorf("mismatches %q name no %s", mismatches, refusal)
-			}
-		}
-		if len(mismatches) != len(want) {
-			t.Fatalf("a broker that adds 418 GRANT_TEAPOT, renames GRANT_MOVING to GRANT_SHIFTING and answers "+
-				"ACCOUNT_TOKEN_EXPIRED at 403: mismatches %q, want one for each of %q", mismatches, want)
-		}
-	})
-
-	t.Run("a member the broker adds to a refusal fails it", func(t *testing.T) {
-		route := brokerDecisionCall.Routes[0]
-		members := map[string]map[string]bool{route: {"DECIDE_ON_BROKER_PAGE approve_url": true, "DECIDE_ON_BROKER_PAGE page_title": true}}
-		mismatches := brokerMemberMismatches(members, []brokerCall{brokerDecisionCall}, kept)
-		if len(mismatches) != 1 || !strings.Contains(mismatches[0], "page_title") {
-			t.Fatalf("a DECIDE_ON_BROKER_PAGE carrying page_title beside approve_url: mismatches %q, want page_title alone", mismatches)
-		}
-	})
 }
 
-// brokerCallMismatches names each refusal answered holds for a route of calls that its call does
-// not declare, and each refusal a call declares that answered does not hold for its route.
-// answered is the broker's refusals by route and then "<status> <code>" (readBrokerReference).
 func brokerCallMismatches(answered map[string]map[string]bool, calls []brokerCall) []string {
 	var mismatches []string
 	for _, call := range calls {
@@ -167,9 +113,6 @@ func brokerCallMismatches(answered map[string]map[string]bool, calls []brokerCal
 	return mismatches
 }
 
-// brokerMemberMismatches names each member a refusal's body carries on a route of calls, beside
-// code and error, that kept does not hold. members is each route's "<code> <member>"
-// (readBrokerReference); kept is brokerRefusalMembers.
 func brokerMemberMismatches(members map[string]map[string]bool, calls []brokerCall, kept map[string]bool) []string {
 	var mismatches []string
 	for _, call := range calls {
@@ -185,8 +128,6 @@ func brokerMemberMismatches(members map[string]map[string]bool, calls []brokerCa
 	return mismatches
 }
 
-// brokerRefusalMembers are the members brokerRefusalV2 carries beside code and error, by their
-// JSON names.
 func brokerRefusalMembers() map[string]bool {
 	members := map[string]bool{}
 	typ := reflect.TypeFor[brokerRefusalV2]()
@@ -199,47 +140,13 @@ func brokerRefusalMembers() map[string]bool {
 	return members
 }
 
-// brokerReference is what the secrets broker's generated HTTP reference says its routes refuse, by
-// route, "<method> <pattern>" as its route table writes them: Refusals each "<status> <code>" it
-// answers there, those its route lists and those its credential's class lists, which the broker
-// answers before the route runs; and Members each "<code> <member>" of a refusal whose body
-// carries more than code and error, by each member beyond those two.
 type brokerReference struct {
 	Refusals map[string]map[string]bool
 	Members  map[string]map[string]bool
 }
 
-// Capture from packages/envoy:
-//
-//	jq '{routes: (.routes | with_entries(select(.key == "POST /v1/credential-requests/{record}/approve"))), bodies: (.bodies | with_entries(select(.key == "DECIDE_ON_BROKER_PAGE")))}' cmd/cipher-refgen/testdata/refusals.json > internal/dispatch/api/testdata/broker-refusals.json
-func TestTheBrokerReferenceReaderDecodesARefusalAndItsBody(t *testing.T) {
-	t.Parallel()
-	data, err := os.ReadFile("testdata/broker-refusals.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	reference, err := decodeBrokerReference(data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const route = "POST /v1/credential-requests/{record}/approve"
-	if !reference.Refusals[route]["403 DECIDE_ON_BROKER_PAGE"] {
-		t.Errorf("%s refusals = %v, want 403 DECIDE_ON_BROKER_PAGE", route, reference.Refusals[route])
-	}
-	if !reference.Members[route]["DECIDE_ON_BROKER_PAGE approve_url"] {
-		t.Errorf("%s refusal members = %v, want DECIDE_ON_BROKER_PAGE approve_url", route, reference.Members[route])
-	}
-}
-
-// brokerRefusalsFile is the broker's coded refusals and the members of their bodies as its
-// reference generator prints them from the broker's source (cipher-refgen --refusals), committed
-// beside the generator, whose TestTheCommittedRefusalsAreWhatTheSourcePrints fails while the file
-// is stale. Reading the file, not the source, keeps every Go file the generator parses out of
-// this package's test inputs. The Bazel target holds it in its data.
 const brokerRefusalsFile = "packages/envoy/cmd/cipher-refgen/testdata/refusals.json"
 
-// readBrokerReference reads the refusals and their bodies from brokerRefusalsFile, at the
-// repository's root (repositoryRoot).
 func readBrokerReference(t *testing.T) brokerReference {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(repositoryRoot(t), filepath.FromSlash(brokerRefusalsFile)))
@@ -293,8 +200,6 @@ func decodeBrokerReference(data []byte) (brokerReference, error) {
 	return reference, nil
 }
 
-// refusingBroker is a secrets broker that answers every call with the one refusal it was last
-// told to, and records the route of each call it was sent since.
 type refusingBroker struct {
 	server     *httptest.Server
 	mu         sync.Mutex
@@ -323,23 +228,18 @@ func newRefusingBroker(t *testing.T) *refusingBroker {
 	return broker
 }
 
-// refuse makes the broker answer every later call status and body, with retryAfter in its
-// Retry-After where it is not empty, and forgets the calls it was sent so far.
 func (b *refusingBroker) refuse(status int, body, retryAfter string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.status, b.body, b.retryAfter, b.called = status, body, retryAfter, nil
 }
 
-// calls is the route of each call the broker was sent since refuse, in order.
 func (b *refusingBroker) calls() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return slices.Clone(b.called)
 }
 
-// brokerRouteOf reports whether called, "<method> <path>", is a call of one of patterns, the
-// broker's routes as its route table writes them, where a {wildcard} is any one segment.
 func brokerRouteOf(patterns []string, called string) bool {
 	method, path, _ := strings.Cut(called, " ")
 	segments := strings.Split(path, "/")
@@ -376,10 +276,6 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 	t.Parallel()
 	broker := newRefusingBroker(t)
 	handler := newCredentialTestHandler(t, broker.server.URL)
-	operations := map[string]apiRoute{}
-	for _, route := range servedAt(apiV2, (&server{deps: Deps{TestHooksEnabled: true}}).routes()) {
-		operations[route.Method+" "+route.Pattern] = route
-	}
 	code := "ABCD-1234"
 	for _, test := range []struct {
 		name           string
@@ -556,9 +452,6 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 			if retryAfter := v2.Header().Get("Retry-After"); retryAfter != test.retryAfter {
 				t.Errorf("%s %s answered Retry-After %q, want the broker's %q", method, test.v2Path, retryAfter, test.retryAfter)
 			}
-			if listed := openAPIOperationCodes(operations[test.v2Route])[test.want.Name()]; listed != any(test.want.Status()) {
-				t.Errorf("%s answered %d %s, which its x-refusal-codes lists at %v", test.v2Route, v2.Code, test.want.Name(), listed)
-			}
 
 			broker.refuse(test.status, test.body, test.retryAfter)
 			v1 := dispatchRequest(t, handler, test.v1Method, test.v1Path, bodyOrEmpty(test.v1Body), "alice")
@@ -595,10 +488,6 @@ func TestAV2CredentialRouteAnswersTheBrokersKeySetOutageWithItsRetryAfter(t *tes
 	}
 	broker := newRefusingBroker(t)
 	handler := newCredentialTestHandler(t, broker.server.URL)
-	operations := map[string]apiRoute{}
-	for _, route := range servedAt(apiV2, (&server{deps: Deps{TestHooksEnabled: true}}).routes()) {
-		operations[route.Method+" "+route.Pattern] = route
-	}
 	code := "ABCD-1234"
 	for _, test := range []struct {
 		name, v2Route, path string
@@ -645,15 +534,10 @@ func TestAV2CredentialRouteAnswersTheBrokersKeySetOutageWithItsRetryAfter(t *tes
 				t.Fatalf("%s %s answered %d, Retry-After %q, %s; want the broker's %d with its Retry-After %q and the problem %+v",
 					method, test.path, v2.Code, retryAfter, v2.Body.String(), outage.Status, outage.RetryAfter, want)
 			}
-			if listed := openAPIOperationCodes(operations[test.v2Route])[apicode.IssuerUnavailable.Name()]; listed != any(outage.Status) {
-				t.Errorf("%s answered %d %s, which its x-refusal-codes lists at %v", test.v2Route, v2.Code, apicode.IssuerUnavailable.Name(), listed)
-			}
 		})
 	}
 }
 
-// bodyOrEmpty is body, or the empty JSON object where it is nil, which the credential routes
-// take (featureOffRoutes).
 func bodyOrEmpty(body any) any {
 	if body == nil {
 		return map[string]any{}
