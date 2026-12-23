@@ -11,15 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-// A priority's description is markdown of any length (createPriorityInput.Description), and the
-// priorities page shows it to every reader. Each read of it - the listing, and the answers of the
-// create and of the write that stored it - carries the tree the reader is shown as
-// `description_tree` under `Dispatch-Trees: 1`, as a comment's read carries `body_tree`, so the
-// page parses no description. Emphasis nested 4,000 deep is the shape the browser's parser spends
-// the square of its depth on (672,095,992 steps, about 55 s: cybermonklabs/legion#4437). The
-// server's display read holds marks to maxInlineNesting and reads text nested past it as its own
-// characters, so the tree holds every character of the description as text, under no mark. Each
-// write stores that tree, and a read without the header carries none.
 func TestAPriorityDescriptionNested4000DeepReadsBackAsATreeOfItsOwnText(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

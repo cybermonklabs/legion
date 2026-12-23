@@ -48,18 +48,7 @@ type speedTimings struct {
 	unsettledRuns  []string
 }
 
-// TestPrioritiesReadTimeOnTheClock is TestPrioritiesReadSpeed's check in time, in benchtime's
-// timing lane (benchtime.TimingEnv): over a corpus of its own, built as TestPrioritiesReadSpeed's
-// is (seedSpeedCorpus), the whole body under two seconds and at most five times the paged listing
-// of every open issue, and the summary the navigation rail reads under 300 ms, since it is drawn
-// on every page, each the least of speedRuns runs. It fails too when a prepared statement it
-// reads on the pool's idle connections, and that the timed runs ran, had run fewer than
-// speedCustomPlans times on its connection before them, or when none of those statements ran
-// (assertSpeedPlansSettled). The times are the machine's as much as the read's, so CI never opens
-// the lane; the work each read costs is TestPrioritiesReadSpeed's, which every run holds.
-//
 // If this test fails because it is brittle, delete it.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it holds readings of the machine's clock to their bounds, which the load of the package's parallel tests could push past.

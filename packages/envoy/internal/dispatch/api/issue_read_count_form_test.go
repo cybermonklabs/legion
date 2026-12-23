@@ -16,10 +16,6 @@ func issueCountStatement(statement string) bool {
 		strings.Contains(statement, "where r.to_kind = 'issue' and r.to_id")
 }
 
-// A caller that shows no backlink count reads an issue with ?referenced_by_count=none: the read
-// answers referenced_by_count null, and answers every other member byte for byte as the read with
-// no form does, the open asks' own counts among them. The read with no form is the control: it
-// answers the count, which the fixture's citing issue makes more than zero.
 func TestTheIssueReadForNoCountSendsNoCountStatement(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -57,9 +53,6 @@ func TestTheIssueReadForNoCountSendsNoCountStatement(t *testing.T) {
 	}
 }
 
-// A value of referenced_by_count other than none, an empty one and the key given twice are each
-// refused 400 INVALID_QUERY, so a caller that misspells the form learns it rather than paying for
-// a count it meant to leave out.
 func TestTheIssueReadRefusesAnyCountFormButNone(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

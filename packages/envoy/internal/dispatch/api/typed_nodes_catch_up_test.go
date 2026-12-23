@@ -205,24 +205,6 @@ func seedTheCatchUp(t *testing.T, firstAuthors string) catchUpSeed {
 	return seeded
 }
 
-// A build without the typed-node pass, during a roll or after a rollback, accepts a decision, a
-// reading or an ask's shaped in a document that already holds that element, and states none of
-// its typed facts, while its index of the version moves store_version as this build's does. It
-// settles the document's row of refs_forms_owed as it indexes the version, which the relay of
-// migration 20261126040100 turns into a row of the live queue of the Decisions page's reading,
-// refs_decisions_forms_owed. This build's drain of that queue indexes the document with this
-// build's own pass, which states them.
-//
-// The test writes, through an agent's session, a spec whose answered ask a1 gives shaped and
-// closes with the reading g3, and whose decision d1 settles a1 and holds the reading g1. The
-// agent then adds the decision d2, the reading g2 in d1 and a2's shaped, and the test rewrites by
-// SQL what that write stated into what such a build leaves (withoutTheTypedNodePass), with the
-// version's store_version at its version, no mark, and the relayed row of the live queue. The
-// drain's passes then index the spec once, and the store holds d2 as a decision node with its
-// decided_by, its values, its from_ask and its shaped, g2 as a reading node with its authored_by,
-// one shaped into r2 from a2's ask and none from a2's block node, with the row naming the ask's
-// node, d1's decided_by and from_ask standing again, and g3 under a1's ask. Each author is the
-// agent's session, the one writer of the version that first holds the block.
 func TestATypedFactABuildWithoutTheTypedNodePassLeftOutIsStatedByTheDrain(t *testing.T) {
 	t.Parallel()
 	seeded := seedTheCatchUp(t, "")
@@ -268,17 +250,6 @@ func TestATypedFactABuildWithoutTheTypedNodePassLeftOutIsStatedByTheDrain(t *tes
 	}
 }
 
-// The drain names the author of a decision or a reading no write recorded by the one writer of
-// the first version that holds the block only where that writer is a session (docs.blockAuthors).
-// That writer is inferred, not recorded, and is not always the block's author, and a person named
-// so would make the decision that person's own, which waits for nobody's review.
-//
-// Each row seeds the spec as the catch-up test does (seedTheCatchUp) and then sets the authors of
-// the version that first holds d2 and g2: to the JSON null, which a row of artifact_versions can
-// hold and which is no array; to alice alone; to two sessions, neither of which wrote it alone;
-// and to the empty array, which names no author. The drain's passes index the spec once and
-// settle its row; d2 is a decision node no decided_by names and g2 a reading node no authored_by
-// names; and the Decisions read answers d2 waiting for a person's review, decided by nobody.
 func TestTheDrainNamesNoAuthorOfABlockByAFirstVersionNoSessionWroteAlone(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, authors string }{
@@ -321,17 +292,6 @@ func TestTheDrainNamesNoAuthorOfABlockByAFirstVersionNoSessionWroteAlone(t *test
 	}
 }
 
-// The drain names the author of a decision or a reading no write recorded by the one writer of
-// the first version that holds the block (docs.blockAuthors), not by the writer of a later
-// version, who kept a block that was already there.
-//
-// The test seeds the spec as the catch-up test does (seedTheCatchUp), where the agent's session
-// wrote version written, the first and the latest that holds d2 and g2. It then copies by SQL the
-// texts the block index stated of d2 and g2 at that version to the version before it, the
-// agent's first upload, and sets that version's authors to the session ses_first_writer alone.
-// That version is then the first that holds both blocks, and version written, which the agent's
-// session wrote alone, is still the latest. After the drain's passes d2's one decided_by and g2's
-// one authored_by name the session ses_first_writer, not the agent's session.
 func TestTheDrainNamesTheSessionThatWroteTheFirstVersionHoldingTheBlock(t *testing.T) {
 	t.Parallel()
 	const firstWriter = "ses_first_writer"

@@ -48,8 +48,6 @@ func readEventLogBehindHorizon(t *testing.T, handler http.Handler, database *sto
 	return read.rows, read.byID
 }
 
-// The event log is every event whatever owns it: a project's own event, an issue's and a project
-// document's all appear, in id order, each exactly as its owner's event list serves it.
 func TestEventLogPagesEveryEventAcrossOwnersInIDOrder(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -106,8 +104,6 @@ func TestEventLogPagesEveryEventAcrossOwnersInIDOrder(t *testing.T) {
 	}
 }
 
-// Paging by the last id read with a small limit yields the same events as one page: no gap and
-// no repeat, ending on a short page.
 func TestEventLogPagesByAfterWithoutGapOrRepeat(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -164,8 +160,6 @@ func TestEventLogRefusesAnInvalidQuery(t *testing.T) {
 	}
 }
 
-// The log admits exactly whom the live socket admits: any signed-in human or agent, and no
-// anonymous caller.
 func TestEventLogRefusesAnUnauthenticatedCallerAsTheLiveSocketDoes(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)

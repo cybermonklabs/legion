@@ -249,11 +249,6 @@ func sentStatementsSince(t *testing.T, sent *storetest.SentStatements, mark int)
 	return out
 }
 
-// TestIssueReadCostDoesNotGrowWithTheIssue (check c-db-calls, R2): over five seeded issue sizes
-// (small, medium, large, deep, wide), every issue read, document read, version read and coverage
-// read sends the same number of database statements across every size, and artifact_versions
-// index entries and table rows stay bounded per P6 and P9 (at the present and at a cut, plus the
-// out-of-order race case and count(*) control).
 func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	t.Parallel()
 

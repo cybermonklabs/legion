@@ -1,9 +1,3 @@
-// priority_node_test.go drives the four routes of a priority (priorities.go) against the
-// database store/storetest's Open clones from the server's migrated template, through the
-// handler the neighbouring tests drive (newTestHandlerWithStore, dispatchRequest).
-//
-// It reads the two credential refusals the deployment class brings with it too, and that the
-// shared token every pod carries is unaffected by either (project_scope.go:383-386).
 package api
 
 import (
@@ -180,11 +174,6 @@ func TestPriorityNode(t *testing.T) {
 	refuseScopedCredentials(t)
 }
 
-// TestPriorityGoneTakesNoWrite reads that a deleted priority is no priority to a write (R4: "A
-// priority whose state is gone is no priority"). Its page answers that no priority of the id is
-// written, the listing leaves it out and a relation to it is refused, so a rename or a second
-// delete answered as a success writes history nobody can see and tells the caller a deleted
-// priority was changed.
 // If this test fails because it is brittle, delete it.
 func TestPriorityGoneTakesNoWrite(t *testing.T) {
 	t.Parallel()
@@ -217,11 +206,6 @@ func TestPriorityGoneTakesNoWrite(t *testing.T) {
 	}
 }
 
-// TestPriorityWriteAppendsOneQuietOwnerlessEvent reads the event each priority write announces
-// itself with to every other reader's open page: a create, a rename, a rank move and a delete
-// each append exactly one `priority.updated` naming the priority and the write, with no owner,
-// since a priority belongs to no project, and `notify` false, so it wakes nobody. A write the
-// route refuses rolls its transaction back and appends none.
 func TestPriorityWriteAppendsOneQuietOwnerlessEvent(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -311,12 +295,6 @@ func TestPriorityWriteAppendsOneQuietOwnerlessEvent(t *testing.T) {
 	none("a second delete", dispatchRequest(t, handler, http.MethodDelete, "/api/v1/priorities/fix-the-rail", nil, "alice"))
 }
 
-// TestPriorityIDRefusesTheNoneKeyword reads that no priority takes the id `none`: the issue
-// listing reads `advances=none` as the work under no priority (parseAdvancesFilter), so a
-// priority of that id would have its own page and row list the work under no priority, and no
-// filter could ask for the work under it. A body naming the id is refused; a title whose slug is
-// the word takes the hashed id instead (priorityIDFromTitle), trimmed title and all. An id that
-// merely begins with the word is a slug like any other and is written.
 func TestPriorityIDRefusesTheNoneKeyword(t *testing.T) {
 	t.Parallel()
 	assertPriorityKeywordID(t, noAdvancesFilter, "Whatever is left", map[string]string{
@@ -325,12 +303,6 @@ func TestPriorityIDRefusesTheNoneKeyword(t *testing.T) {
 	}, "None left behind", "none-left-behind")
 }
 
-// TestPriorityIDRefusesTheAnyKeyword reads that no priority takes the id `any`, for the reason it
-// takes no `none`: the issue listing reads `advances=any` as the work under any live priority
-// (parseAdvancesFilter), so a priority of that id would have its own page and row list the work
-// under every priority, and no filter could ask for the work under it. A body naming the id is
-// refused; a title whose slug is the word takes the hashed id instead. An id that merely begins
-// with the word is a slug like any other and is written.
 func TestPriorityIDRefusesTheAnyKeyword(t *testing.T) {
 	t.Parallel()
 	assertPriorityKeywordID(t, anyAdvancesFilter, "Whatever matters", map[string]string{
@@ -371,12 +343,6 @@ func assertPriorityKeywordID(t *testing.T, keyword, namedTitle string, hashed ma
 	}
 }
 
-// TestPriorityTitleAndIDAreBounded reads the two bounds a priority write holds its text to. The
-// title is at most contracts.IssueTitleMax, as an issue title is, on a create and a rename alike.
-// The id is at most priorityIDMax: it is a btree key, so an id with no bound reached the insert
-// and failed it as a 500. Each is refused 400 PRIORITY_INPUT naming its bound, and a refused
-// write leaves the store as it was. An id derived from a longer title is cut to the bound, so
-// that create is written.
 func TestPriorityTitleAndIDAreBounded(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
-// TestModelHeader is the header that names a model of DISPATCH_TEST_MODELS for one request.
 const TestModelHeader = "Dispatch-Test-Model"
 
 var testModelRefusal = apicode.Refusal{Condition: apicode.TestModelUnserved, Code: apicode.TestModelRefused}
