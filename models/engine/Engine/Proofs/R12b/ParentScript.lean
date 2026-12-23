@@ -107,9 +107,9 @@ private theorem tailNative (faulty : Bool) (n : Nat) : nativeInputAt (parentAfte
 
 private theorem tailTimed (faulty : Bool) (n : Nat) :
     timedEvent (parentAfterPrefixEvent faulty n) = some
-      (if n % 2 = 0 then if faulty then .base (.engine (.enqueue duty)) else .base (.engine (.engine .reboot)) else .tick) := by
+      (if faulty && decide (n % 2 = 0) then .base (.engine (.enqueue duty)) else .tick) := by
   unfold parentAfterPrefixEvent
-  cases faulty <;> split <;> rfl
+  split <;> rfl
 
 private theorem startsSent (merge : OpaqueMerge.State) (faulty : Bool) : StartSent (parentRun merge faulty) 5 3 root := by
   have cut := (parentRunBefore merge faulty).1 6 (by decide)

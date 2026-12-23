@@ -93,7 +93,7 @@ theorem nextClock (s : RuleRunner.State) (rules : Rules) (n : Nat)
 theorem settledReboot (s : RuleRunner.State)
     (unattached : s.modeIssue = none) (ungapped : s.gap = none)
     (unbuffered : s.native.pendingInput = none) (noQueuedRelease : s.native.pendingRelease = none)
-    (configured : s.native.limits.isSome = true) :
+    (configured : s.native.limits.isSome = true) (recorded : s.fleet.recoverySnapshot = some s.fleet.fleet) :
     RuleRunner.Step Original s .daemon (.fleet (.base (.engine (.engine .reboot)))) s := by
   let e : TimedFleet.Event := .base (.engine (.engine .reboot))
   have queues (i) (addr : NativeDrain.Addr) : NativeDrain.captureQueue s.native.drain s.fleet s.fleet e i addr = none := by
@@ -121,8 +121,15 @@ theorem settledReboot (s : RuleRunner.State)
       cases cfg
       cases noQueuedRelease
       rfl
-    have fleetStep : TimedFleet.Step s.fleet .daemon e s.fleet :=
-      .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.reboot _) rfl) trivial trivial) trivial trivial
+    have fleetStep : TimedFleet.Step s.fleet .daemon e s.fleet := by
+      have same : s.fleet.afterBase (.engine (.engine .reboot)) s.fleet.fleet = s.fleet := by
+        change { s.fleet with recoverySnapshot := some s.fleet.fleet } = s.fleet
+        rw [← recorded]
+      have actual : TimedFleet.Step s.fleet .daemon e
+          (s.fleet.afterBase (.engine (.engine .reboot)) s.fleet.fleet) :=
+        .base s.fleet .daemon (.engine (.engine .reboot)) s.fleet.fleet
+          (.engine _ _ _ _ (.engine _ _ _ _ (.reboot _) rfl) trivial trivial) trivial trivial
+      simpa only [same] using actual
     have native : Original.permitsNativeFleet s e s.fleet := by
       simp only [RuleRunner.Rules.permitsNativeFleet, cfg, e, RuleRunner.Rules.allowsNormal, unbuffered]
       exact ⟨trivial, trivial⟩

@@ -624,7 +624,8 @@ private theorem wakeChoiceStable (merge : OpaqueMerge.State) (n : Nat) :
       · exact old
       · exact (empty k stamp candidate).elim
     · exact Or.inl
-  have frame : ({ choice with candidate := (choice.capture s.fleet s.fleet).candidate
+  have frame : ({ choice with
+      candidate := (choice.capture s.fleet s.fleet).candidate
       superseded := (choice.capture s.fleet s.fleet).superseded } : NativeChoice.State) = choice := by
     rw [candidates, superseded]
     cases choice
@@ -652,11 +653,12 @@ theorem retainedAnswerWakeStutters (merge : OpaqueMerge.State) (n : Nat) :
   have cfg : s.native.limits = some {} := rfl
   have pending : s.native.pendingRelease = none := rfl
   have frame : s.native.captureFleet s.fleet event s.fleet = s.native := by
-    have choice := wakeChoiceStable merge n
+    have choice : s.native.choice.capture s.fleet s.fleet = s.native.choice := wakeChoiceStable merge n
     have observes : NativeChoice.observesFleet event = true := rfl
     have duties : s.native.duties.captureFleet s.fleet s.fleet event = s.native.duties := rfl
     simp only [RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet, cfg, Option.isSome, ite_true,
-      meter, drain, pending, observes, Bool.and_true, duties, choice, event, RuleRunner.NativeState.captureWorkerEnd]
+      meter, drain, pending, observes, Bool.and_true, duties, choice, event, RuleRunner.NativeState.captureWorkerEnd,
+      Option.bind]
     generalize s.native = previous at cfg pending ⊢
     cases previous; cases cfg; cases pending
     rfl
@@ -746,13 +748,15 @@ theorem wakeMutantDoesNotLoseRegistration (merge : OpaqueMerge.State) (n : Nat) 
     (world ((wakeMutantRun merge).state n)).daemon.personWaits 0 = some 2 ∧
     (world ((wakeMutantRun merge).state n)).dispatch.issues 0 = some parent := by
   by_cases early : n < 29
-  · rw [((wakeRunBefore merge true).1 n (by omega)).1]
+  · have same : (wakeMutantRun merge).state n = (wakeMatchedPrefix merge true).state n :=
+      ((wakeRunBefore merge true).1 n (by omega)).1
+    rw [same]
     rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _
       | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later <;> first | omega | exact ⟨rfl, rfl⟩
   · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show 29 ≤ n by omega)
-    have tail := (wakeMatchedPrefix merge true).joinStateAtTail (retainedWaitTail merge) rfl
-      (wakeMatchedPrefixEnds merge true).1.symm (wakeMatchedPrefixEnds merge true).2.symm k
-    change (world ((wakeRun merge true).state (29 + k))).daemon.personWaits 0 = some 2 ∧ _
+    have tail : (wakeMutantRun merge).state (29 + k) = (retainedWaitTail merge).state k :=
+      (wakeMatchedPrefix merge true).joinStateAtTail (retainedWaitTail merge) rfl
+        (wakeMatchedPrefixEnds merge true).1.symm (wakeMatchedPrefixEnds merge true).2.symm k
     rw [tail]
     exact ⟨rfl, rfl⟩
 
@@ -767,16 +771,20 @@ private theorem wakeMutantNativeOwner (merge : OpaqueMerge.State) (n : Nat) (ear
     RuleRunner.nativeDeciderOwns s.native.drain s.fleet debtKey ∧
     (s.native.drain.ledger s.fleet 0).phase = .active .a2 ∧ s.gap = none := by
   by_cases early : n < 29
-  · have state := ((wakeRunBefore merge true).1 n (by omega)).1
-    change RuleRunner.nativeDeciderOwns _ _ _ ∧ _ = _ ∧ _
+  · have state : (wakeMutantRun merge).state n = (wakeMatchedPrefix merge true).state n :=
+      ((wakeRunBefore merge true).1 n (by omega)).1
+    change RuleRunner.nativeDeciderOwns ((wakeMutantRun merge).state n).native.drain
+      ((wakeMutantRun merge).state n).fleet debtKey ∧ _ = _ ∧ _
     rw [state]
     rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _
       | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later <;>
       first | omega | exact ⟨⟨parent, rfl, rfl, rfl, rfl, rfl⟩, rfl, rfl⟩
   · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show 29 ≤ n by omega)
-    have state := (wakeMatchedPrefix merge true).joinStateAtTail (retainedWaitTail merge) rfl
-      (wakeMatchedPrefixEnds merge true).1.symm (wakeMatchedPrefixEnds merge true).2.symm k
-    change RuleRunner.nativeDeciderOwns _ _ _ ∧ _ = _ ∧ _
+    have state : (wakeMutantRun merge).state (29 + k) = (retainedWaitTail merge).state k :=
+      (wakeMatchedPrefix merge true).joinStateAtTail (retainedWaitTail merge) rfl
+        (wakeMatchedPrefixEnds merge true).1.symm (wakeMatchedPrefixEnds merge true).2.symm k
+    change RuleRunner.nativeDeciderOwns ((wakeMutantRun merge).state (29 + k)).native.drain
+      ((wakeMutantRun merge).state (29 + k)).fleet debtKey ∧ _ = _ ∧ _
     rw [state]
     exact ⟨⟨parent, rfl, rfl, rfl, rfl, rfl⟩, rfl, rfl⟩
 
@@ -787,7 +795,9 @@ theorem wakeMutantNeverWakes (merge : OpaqueMerge.State) :
   have unchanged : (world ((wakeMutantRun merge).state n)).dispatch.issues 0 = some parent := by
     by_cases exactly : n = 12
     · subst n
-      rw [((wakeRunBefore merge true).1 12 (by decide)).1]
+      have same : (wakeMutantRun merge).state 12 = (wakeMatchedPrefix merge true).state 12 :=
+        ((wakeRunBefore merge true).1 12 (by decide)).1
+      rw [same]
       rfl
     · exact (wakeMutantDoesNotLoseRegistration merge n (by omega)).2
   constructor
@@ -799,7 +809,8 @@ theorem wakeMutantNeverWakes (merge : OpaqueMerge.State) :
     · exact rekeyed rfl
   · intro woke
     have still := (wakeMutantDoesNotLoseRegistration merge (n + 1) (by omega)).1
-    exact Option.noConfusion (still.symm.trans woke.2.2.1)
+    have impossible : some 2 = (none : Option Nat) := still.symm.trans woke.2.2.1
+    cases impossible
 
 theorem wakeMutantRefutesReplay (merge : OpaqueMerge.State) (input : InputTrace) :
     ¬ replay (wakeMutantRun merge) (project (wakeMutantRun merge) input) := by
@@ -818,9 +829,9 @@ theorem wakeMutantRefutesReplay (merge : OpaqueMerge.State) (input : InputTrace)
   rcases safe.1.2.2.1 13 debtKey 2 registered answered with exit | progress
   · obtain ⟨m, post, replaced | handoff⟩ := exit
     · exact (wakeMutantNeverWakes merge m (by omega)).1 replaced
-    · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, legacy, _⟩ := handoff
+    · obtain ⟨switched, _, nativeSwitch, _, fence, epoch, old, target, abort, res, payload, owed, record, tail⟩ := handoff
       have phase := (wakeMutantNativeOwner merge m post).2.1
-      cases phase.symm.trans legacy
+      cases phase.symm.trans tail.2.2.2.1
   · have jointly : JointWakeAvailability r 13 debtKey 2 := by
       intro lower begin recurrent k next
       obtain ⟨m, later, runnable⟩ := recurrent k next
@@ -828,7 +839,8 @@ theorem wakeMutantRefutesReplay (merge : OpaqueMerge.State) (input : InputTrace)
       exact ⟨m, later, runnable, owns, fun _ tracked => by cases gap.symm.trans tracked⟩
     obtain ⟨m, post, woke, _⟩ := progress jointly
     have still := (wakeMutantDoesNotLoseRegistration merge (m + 1) (by omega)).1
-    exact Option.noConfusion (still.symm.trans woke.2.2.2.1)
+    have impossible : some 2 = (none : Option Nat) := still.symm.trans woke.2.2.2.1
+    cases impossible
 
 #print axioms wakeMutantNeverWakes
 #print axioms wakeMutantRefutesReplay

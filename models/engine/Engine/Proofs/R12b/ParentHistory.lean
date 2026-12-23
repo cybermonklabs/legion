@@ -1040,12 +1040,16 @@ def parentWaitMutantTail (merge : OpaqueMerge.State) : Runner (rules .dropsOverd
     (fun n => ⟨personWaitMutantEnqueueStutters merge n, rfl, Or.inr (Or.inl trivial)⟩)
     (fun n => ⟨personWaitClockStep merge .dropsOverdueChildDuty n, rfl, Or.inr (Or.inl trivial)⟩)
 
-def parentWaitOriginalTail (merge : OpaqueMerge.State) : Runner Original :=
-  let s := personWaitingDelivered merge
-  pulseTail s (parentTailMail false) 1 (.fleet (.base (.engine (.engine .reboot))))
-    (fun _ => ⟨Settled.settledReboot _ rfl rfl rfl rfl rfl, rfl, Or.inr (Or.inl trivial)⟩)
-    (fun n => ⟨settledClockStep s (1 + n) rfl rfl rfl rfl (parentWaitHasNoWorker merge),
-      rfl, Or.inr (Or.inl trivial)⟩)
+def parentWaitOriginalTail (merge : OpaqueMerge.State) : Runner Original where
+  state n := atClock (personWaitingDelivered merge) (1 + n)
+  sender _ := parentTailMail false
+  owner _ := .daemon
+  event _ := .fleet .tick
+  senderEvent _ := none
+  valid n := by
+    simp only [Nat.not_lt_zero, ite_false]
+    exact CloseMail.normalLocalStep (settledClockStep (rules := Original) (personWaitingDelivered merge)
+      (1 + n) rfl rfl rfl rfl (parentWaitHasNoWorker merge)) trivial
 
 theorem parentMutantTailRetainsUnpaidDuty (merge : OpaqueMerge.State) (n : Nat) :
     duty.current (world ((parentWaitMutantTail merge).state n)) ∧
@@ -1465,9 +1469,7 @@ theorem parentRunBefore (merge : OpaqueMerge.State) (faulty : Bool) :
   · exact mutantRunBefore merge
 
 def parentAfterPrefixEvent (faulty : Bool) (n : Nat) : RuleRunner.Event :=
-  if n % 2 = 0 then
-    if faulty then .fleet enqueueLabel else .fleet (.base (.engine (.engine .reboot)))
-  else .fleet .tick
+  if faulty && decide (n % 2 = 0) then .fleet enqueueLabel else .fleet .tick
 
 theorem parentRunAfter (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) :
     (parentRun merge faulty).owner (27 + n) = .daemon ∧
@@ -1478,14 +1480,15 @@ theorem parentRunAfter (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) :
     let t := parentWaitOriginalTail merge
     have start := parentOriginalTailStarts merge
     have mail := (parentMatchedPrefixEnds merge false).2.symm
-    exact ⟨(p.joinOwnerAtTail t rfl start mail n).trans (by change (if n % 2 = 0 then Part.daemon else .daemon) = _; split <;> rfl),
+    exact ⟨(p.joinOwnerAtTail t rfl start mail n).trans rfl,
       (p.joinEventAtTail t rfl start mail n).trans rfl, p.joinSenderEventAtTail t rfl start mail n⟩
   · let p := parentMatchedPrefix merge true
     let t := parentWaitMutantTail merge
     have start := parentMutantTailStarts merge
     have mail := (parentMatchedPrefixEnds merge true).2.symm
     exact ⟨(p.joinOwnerAtTail t rfl start mail n).trans (by change (if n % 2 = 0 then Part.daemon else .daemon) = _; split <;> rfl),
-      (p.joinEventAtTail t rfl start mail n).trans rfl, p.joinSenderEventAtTail t rfl start mail n⟩
+      (p.joinEventAtTail t rfl start mail n).trans (by unfold parentAfterPrefixEvent; rfl),
+      p.joinSenderEventAtTail t rfl start mail n⟩
 
 #print axioms parentRun
 #print axioms parentRunBefore
@@ -1861,11 +1864,13 @@ private theorem parentDispatchQuiet (merge : OpaqueMerge.State) (faulty : Bool) 
     all_goals cases step
     all_goals cases ‹NativeDrain.Step _ _ _ _ _ _›
     all_goals expose_names
+    case boot =>
+      have impossible := (parentTailLedgerRunning merge faulty n _).symm.trans down
+      cases impossible
     all_goals first
       | exact parentTailNoDrain (merge := merge) (faulty := faulty) (n := n) (by assumption)
       | (obtain ⟨_, old, target, phase⟩ := (‹NativeDrain.InDrain _ _ _›)
          exact parentTailNoDrain (merge := merge) (faulty := faulty) (n := n) phase)
-      | (have same := (parentTailLedgerRunning merge faulty n _).symm.trans down; cases same)
 
 private theorem parentQuietPoint (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) :
     QuietAtExcept (rules (parentArm faulty)) (parentTailPoint merge faulty n) (parentTailMail faulty)
@@ -1885,13 +1890,13 @@ private theorem parentQuietPoint (merge : OpaqueMerge.State) (faulty : Bool) (n 
 private theorem parentTailOriginalTemporal (merge : OpaqueMerge.State) : Temporal (parentWaitOriginalTail merge) := by
   apply temporalFromPulseTail (finish := 0) (pulse := parentPulse false)
   · intro n _
-    change QuietAtExcept Original (parentTailPoint merge false (n / 2)) (parentTailMail false) (parentPulse false)
-    exact parentQuietPoint merge false (n / 2)
+    change QuietAtExcept Original (parentTailPoint merge false n) (parentTailMail false) (parentPulse false)
+    exact parentQuietPoint merge false n
   · intro e selected
     cases selected.1
   · intro n deadline
-    refine ⟨2 * (deadline + n), by omega, ?_⟩
-    change deadline ≤ 1 + 2 * (deadline + n) / 2
+    refine ⟨deadline + n, by omega, ?_⟩
+    change deadline ≤ 1 + (deadline + n)
     omega
   · intro n episode active
     cases active
