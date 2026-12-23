@@ -139,9 +139,9 @@ func itemBlocksCheck(t *testing.T, database *store.Store) storetest.CheckCase {
 }
 
 // excerptMarkingCheck: a batch of the excerpt reconciliation's marking, read on the pool, waits for
-// the owner of its document, CORE-50, whose holder deletes the document meanwhile. The batch's
-// statement reads under the lock whether the document is still stale and marks none of its
-// mentions owed.
+// the owner of its document, CORE-50, whose holder, a reconciliation, brings the document's one cut
+// mention to its latest version meanwhile. The batch's statement reads under the lock whether the
+// document is still stale and marks none of its mentions owed.
 func excerptMarkingCheck(t *testing.T, database *store.Store) storetest.CheckCase {
 	createMarkingProject(t, database)
 	writeMarkedDocuments(t, database, markedHeldDocument)
@@ -153,7 +153,7 @@ func excerptMarkingCheck(t *testing.T, database *store.Store) storetest.CheckCas
 			owed, err := MarkStaleExcerpts(poolguard.WithTransactionTracking(ctx), database.Pool)
 			return fmt.Sprintf("err=%s owed=%d", storetest.CheckErr(err), owed)
 		},
-		Change: changing(`delete from artifacts where id = $1::uuid`, markedHeldDocument.id),
+		Change: changing(`update refs set excerpt_version = 2 where from_kind = 'artifact' and from_id = $1`, markedHeldDocument.id),
 		Want:   "err=nil owed=0",
 	}
 }
