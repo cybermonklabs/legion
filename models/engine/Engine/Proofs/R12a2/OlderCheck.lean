@@ -408,6 +408,238 @@ theorem configuredOlderCheckClearsBothSlots (merge : OpaqueMerge.State) :
     .next (.next (.next .initial (staleStopAfterWrongClose merge)) (retireBad merge)) db,
     rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+private def closePolicy (wrong : Bool) : Rules := if wrong then mutant else Original
+private def closeResult (merge : OpaqueMerge.State) (wrong : Bool) : RuleRunner.State :=
+  if wrong then mutantAfterClose merge else originalAfterClose merge
+private def stopResult (merge : OpaqueMerge.State) (wrong : Bool) : RuleRunner.State :=
+  if wrong then stopBad merge else stopGood merge
+private def cleaned (merge : OpaqueMerge.State) (wrong : Bool) : RuleRunner.State :=
+  slotReleased (retirement (stopResult merge wrong))
+
+private def prefixState (merge : OpaqueMerge.State) (wrong : Bool) (n : Nat) : RuleRunner.State :=
+  if n ≤ 6 then grantLaunchState merge n else
+  match n with
+  | 7 => configuredReadyBuffer merge
+  | 8 => accepted merge
+  | 9 => based merge
+  | 10 => withOldMark merge
+  | 11 => submitted merge
+  | 12 => submittedBoth merge
+  | 13 => closeResult merge wrong
+  | 14 => stopResult merge wrong
+  | 15 => retirement (stopResult merge wrong)
+  | _ => cleaned merge wrong
+
+private def prefixOwner (n : Nat) : Part :=
+  if n < 6 then grantLaunchOwner n else
+  match n with
+  | 8 | 9 | 12 | 13 | 16 | 19 | 22 => .dispatch
+  | 10 | 11 | 20 | 21 | 23 | 24 => .agent
+  | _ => .daemon
+
+private def prefixSenderEvent : Nat → Option SenderAction
+  | 16 => some (.offer (.grant 3))
+  | 17 => some (.arrive (.grant 3))
+  | 18 => some (.receive (.grant 3))
+  | 19 => some (.offer (.terminal 7))
+  | 20 => some (.arrive (.terminal 7))
+  | 21 => some (.receive (.terminal 7))
+  | 22 => some (.offer (.terminal 8))
+  | 23 => some (.arrive (.terminal 8))
+  | 24 => some (.receive (.terminal 8))
+  | _ => none
+
+private def prefixEvent (n : Nat) : RuleRunner.Event :=
+  if n < 6 then grantLaunchEvent n else
+  match n with
+  | 6 => .ingress (.ready 3)
+  | 7 => .acceptReady 3
+  | 8 => .fleet recordBasis
+  | 9 => .duties (.check close.key oldCheck (some .holds) 10)
+  | 10 => .fleet submit
+  | 11 => .fleet stopSubmission
+  | 12 => .fleet answer
+  | 13 => .fleet stopAnswer
+  | 14 => .retireOlder 3
+  | 15 => .fleet slotRelease
+  | _ => .sender ((prefixSenderEvent n).getD (.offer (.grant 3)))
+
+private def grantReply : ReplyPayload := .grant (.committed ⟨0, 2⟩)
+private def closeReply (wrong : Bool) : ReplyPayload := .terminal (if wrong then .committed else .refused)
+private def stopReply (wrong : Bool) : ReplyPayload := .terminal (if wrong then .refused else .committed)
+private def grantRead : SenderState := CloseMail.received {} (.grant 3) grantReply
+private def closeRead (wrong : Bool) : SenderState :=
+  CloseMail.received grantRead (.terminal 7) (closeReply wrong)
+private def allRead (wrong : Bool) : SenderState :=
+  CloseMail.received (closeRead wrong) (.terminal 8) (stopReply wrong)
+
+private def prefixSender (wrong : Bool) (n : Nat) : SenderState :=
+  if n ≤ 16 then {} else
+  match n with
+  | 17 => CloseMail.offered {} (.grant 3)
+  | 18 => CloseMail.arrived {} (.grant 3)
+  | 19 => grantRead
+  | 20 => CloseMail.offered grantRead (.terminal 7)
+  | 21 => CloseMail.arrived grantRead (.terminal 7)
+  | 22 => closeRead wrong
+  | 23 => CloseMail.offered (closeRead wrong) (.terminal 8)
+  | 24 => CloseMail.arrived (closeRead wrong) (.terminal 8)
+  | _ => allRead wrong
+
+private theorem normalComposed {rules : Rules} {s t : RuleRunner.State} {p e mailbox}
+    (move : RuleRunner.Step rules s p e t) (quiet : s.native.pendingInput = none) :
+    ComposedStep rules s mailbox p e none t mailbox :=
+  ⟨move, rfl, .inr (.inl (by simp [Rules.allowsNormal, quiet]))⟩
+
+private theorem closeMutantFleet {s t : RuleRunner.State} {p e}
+    (move : RuleRunner.Step Original s p (.fleet e) t)
+    (timing : ∀ f, Original.permitsNativeFleet s e f → mutant.permitsNativeFleet s e f) :
+    RuleRunner.Step mutant s p (.fleet e) t := by
+  cases move with
+  | fleet raw mode gap permit parent native drain =>
+    exact .fleet _ (.native (Audit.originalStep raw)) mode gap permit parent (timing _ native) drain
+  | admission raw mode gap permit parent native drain =>
+    exact .admission _ raw mode gap permit parent (timing _ native) drain
+  | parent raw mode gap permit native drain =>
+    exact .parent _ raw mode gap permit (timing _ native) drain
+
+private theorem closeMutantGrant (merge : OpaqueMerge.State) (n : Nat) (within : n < 6) :
+    RuleRunner.Step mutant (grantLaunchState merge n) (grantLaunchOwner n) (grantLaunchEvent n)
+      (grantLaunchState merge (n + 1)) := by
+  have move := grantLaunchStep merge n within
+  rcases n with _ | _ | _ | _ | _ | _ | n
+  · exact closeMutantFleet move (fun _ h => h)
+  · cases move
+    exact .eligibility _ _ (by assumption) (.native (Audit.originalStep (by assumption)))
+      (by assumption) (by assumption) (by assumption) (by assumption)
+  · exact closeMutantFleet move (fun _ h => h)
+  · exact closeMutantFleet move (fun _ h => h)
+  · exact closeMutantFleet move (fun _ h => h)
+  · apply closeMutantFleet move
+    intro f allowed
+    have cfg : (grantLaunchState merge 5).native.limits = some {} := rfl
+    simp only [Rules.permitsNativeFleet, cfg] at allowed ⊢
+    refine ⟨allowed.1, allowed.2.1, ?_⟩
+    intro attempt found
+    exact ⟨.inl (by
+      have same : (⟨close.key, .architect, .pending⟩ : Attempt) = attempt := Option.some.inj found
+      subst attempt
+      exact ⟨active, rfl, rfl, .inl rfl⟩), (allowed.2.2 attempt found).2⟩
+  · omega
+
+private theorem sharedGrantEdges (merge : OpaqueMerge.State) (wrong : Bool) (n : Nat) (within : n < 6) :
+    ComposedStep (closePolicy wrong) (prefixState merge wrong n) (prefixSender wrong n) (prefixOwner n)
+      (prefixEvent n) (prefixSenderEvent n) (prefixState merge wrong (n + 1)) (prefixSender wrong (n + 1)) := by
+  have quiet : (grantLaunchState merge n).native.pendingInput = none := by
+    rcases n with _ | _ | _ | _ | _ | _ | n <;> first | rfl | omega
+  have tag : prefixSenderEvent n = none := by
+    rcases n with _ | _ | _ | _ | _ | _ | n <;> first | rfl | omega
+  have a : n ≤ 6 := by omega
+  have b : n + 1 ≤ 6 := by omega
+  have c : n ≤ 16 := by omega
+  have d : n + 1 ≤ 16 := by omega
+  simp only [prefixState, a, b, prefixOwner, prefixEvent, within, ite_true, prefixSender, c, d, tag]
+  cases wrong
+  · exact normalComposed (grantLaunchStep merge n within) quiet
+  · exact normalComposed (closeMutantGrant merge n within) quiet
+
+private theorem allMailEdges (merge : OpaqueMerge.State) (wrong : Bool) :
+    let s := cleaned merge wrong
+    let rules := closePolicy wrong
+    (ComposedStep rules s {} .dispatch (.sender (.offer (.grant 3))) (some (.offer (.grant 3))) s
+      (CloseMail.offered {} (.grant 3)) ∧
+    ComposedStep rules s (CloseMail.offered {} (.grant 3)) .daemon (.sender (.arrive (.grant 3)))
+      (some (.arrive (.grant 3))) s (CloseMail.arrived {} (.grant 3)) ∧
+    ComposedStep rules s (CloseMail.arrived {} (.grant 3)) .daemon (.sender (.receive (.grant 3)))
+      (some (.receive (.grant 3))) s grantRead) ∧
+    (ComposedStep rules s grantRead .dispatch (.sender (.offer (.terminal 7))) (some (.offer (.terminal 7))) s
+      (CloseMail.offered grantRead (.terminal 7)) ∧
+    ComposedStep rules s (CloseMail.offered grantRead (.terminal 7)) .agent (.sender (.arrive (.terminal 7)))
+      (some (.arrive (.terminal 7))) s (CloseMail.arrived grantRead (.terminal 7)) ∧
+    ComposedStep rules s (CloseMail.arrived grantRead (.terminal 7)) .agent (.sender (.receive (.terminal 7)))
+      (some (.receive (.terminal 7))) s (closeRead wrong)) ∧
+    (ComposedStep rules s (closeRead wrong) .dispatch (.sender (.offer (.terminal 8))) (some (.offer (.terminal 8))) s
+      (CloseMail.offered (closeRead wrong) (.terminal 8)) ∧
+    ComposedStep rules s (CloseMail.offered (closeRead wrong) (.terminal 8)) .agent (.sender (.arrive (.terminal 8)))
+      (some (.arrive (.terminal 8))) s (CloseMail.arrived (closeRead wrong) (.terminal 8)) ∧
+    ComposedStep rules s (CloseMail.arrived (closeRead wrong) (.terminal 8)) .agent (.sender (.receive (.terminal 8)))
+      (some (.receive (.terminal 8))) s (allRead wrong)) := by
+  have grant : ∀ id, RequestRef.grant 3 ≠ .work id := by intro _ impossible; cases impossible
+  have terminal (request : Nat) : ∀ id, RequestRef.terminal request ≠ .work id := by intro _ impossible; cases impossible
+  have recorded {req : RequestRef} (present : req = .grant 3 ∨ req = .terminal 7 ∨ req = .terminal 8) :
+      RequestRecorded (cleaned merge wrong) req := by
+    rcases present with rfl | rfl | rfl <;> cases wrong <;> intro impossible <;> cases impossible
+  have quiet : (cleaned merge wrong).native.pendingInput = none := by cases wrong <;> rfl
+  refine ⟨CloseMail.exchange grant (recorded (.inl rfl)) (by cases wrong <;> rfl)
+      (CloseMail.vacantEmpty _) quiet,
+    CloseMail.exchange (terminal 7) (recorded (.inr (.inl rfl))) (by cases wrong <;> rfl)
+      ⟨rfl, rfl, rfl⟩ quiet,
+    CloseMail.exchange (terminal 8) (recorded (.inr (.inr rfl))) (by cases wrong <;> rfl)
+      ⟨rfl, rfl, rfl⟩ quiet⟩
+
+private theorem closePrefixStep (merge : OpaqueMerge.State) (wrong : Bool) (n : Nat) (bound : n < 25) :
+    ComposedStep (closePolicy wrong) (prefixState merge wrong n) (prefixSender wrong n) (prefixOwner n)
+      (prefixEvent n) (prefixSenderEvent n) (prefixState merge wrong (n + 1)) (prefixSender wrong (n + 1)) := by
+  by_cases boot : n < 6
+  · exact sharedGrantEdges merge wrong n boot
+  have phases : n = 6 ∨ n = 7 ∨ n = 8 ∨ n = 9 ∨ n = 10 ∨ n = 11 ∨ n = 12 ∨ n = 13 ∨
+      n = 14 ∨ n = 15 ∨ n = 16 ∨ n = 17 ∨ n = 18 ∨ n = 19 ∨ n = 20 ∨ n = 21 ∨
+      n = 22 ∨ n = 23 ∨ n = 24 := by omega
+  rcases phases with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  · exact normalComposed (configuredReadyIngress merge _) rfl
+  · exact ⟨configuredReadyHandler merge _ (by cases wrong <;> rfl), rfl, .inr (.inr ⟨_, rfl, .inl rfl⟩)⟩
+  · cases wrong
+    · exact normalComposed (basisStep merge) rfl
+    · exact normalComposed (closeMutantFleet (basisStep merge) (fun _ h => h)) rfl
+  · cases wrong
+    · exact normalComposed (markOld merge) rfl
+    · have move := markOld merge
+      cases move
+      exact normalComposed (.duties _ (by assumption) (by assumption) (by assumption)) rfl
+  · cases wrong
+    · exact normalComposed (submitClose merge) rfl
+    · exact normalComposed (closeMutantFleet (submitClose merge) (fun _ h => h)) rfl
+  · cases wrong
+    · exact normalComposed (submitStop merge) rfl
+    · exact normalComposed (closeMutantFleet (submitStop merge) (fun _ h => h)) rfl
+  · cases wrong
+    · exact normalComposed (forkClose merge).1 rfl
+    · exact normalComposed (forkClose merge).2 rfl
+  · cases wrong
+    · exact normalComposed (stopAfterRefusal merge) rfl
+    · exact normalComposed (staleStopAfterWrongClose merge) rfl
+  · cases wrong
+    · exact normalComposed (retireGood merge) rfl
+    · exact normalComposed (retireBad merge) rfl
+  · cases wrong
+    · exact normalComposed (releaseObsolete (row := stopped) rfl rfl rfl rfl rfl
+        (by intro impossible; cases impossible) rfl rfl) rfl
+    · exact normalComposed (releaseObsolete (row := closed) rfl rfl rfl rfl rfl
+        (by intro impossible; cases impossible) rfl rfl) rfl
+  · exact (allMailEdges merge wrong).1.1
+  · exact (allMailEdges merge wrong).1.2.1
+  · exact (allMailEdges merge wrong).1.2.2
+  · exact (allMailEdges merge wrong).2.1.1
+  · exact (allMailEdges merge wrong).2.1.2.1
+  · exact (allMailEdges merge wrong).2.1.2.2
+  · exact (allMailEdges merge wrong).2.2.1
+  · exact (allMailEdges merge wrong).2.2.2.1
+  · exact (allMailEdges merge wrong).2.2.2.2
+
+/-- The same composed tape is shared through the close answer. The
+independent mailbox records agree on request and arrival in both arms. -/
+def olderCheckPrefix (merge : OpaqueMerge.State) (wrong : Bool) :
+    FairContinuation.Prefix (closePolicy wrong) 25 where
+  state := prefixState merge wrong
+  sender := prefixSender wrong
+  owner := prefixOwner
+  event := prefixEvent
+  senderEvent := prefixSenderEvent
+  valid := closePrefixStep merge wrong
+
+#print axioms olderCheckPrefix
+
 #print axioms configuredOlderCheckClearsBothSlots
 
 #print axioms configuredOlderCheckFork
