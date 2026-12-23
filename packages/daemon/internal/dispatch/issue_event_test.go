@@ -18,6 +18,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/cipherclient"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
 // feedCapture is one answer of Dispatch's event feed to GET /api/v1/issues/{key}/events?ids={id},
@@ -142,7 +144,7 @@ func TestTheClientReadsOneStoredEventByItsIssueAndID(t *testing.T) {
 
 	t.Run("one event of the id and the issue asked is a hit", func(t *testing.T) {
 		feed := newFeedServer(t, answering(http.StatusOK, feedCapture(t, "issue-updated.ids.json")))
-		event, found, err := New(feed.URL, BearerTransport(dispatchToken, nil)).IssueEvent(ctx, "ACME-1", 4)
+		event, found, err := New(feed.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).IssueEvent(ctx, "ACME-1", 4)
 		if err != nil || !found || !bytes.Equal(event, updated) {
 			t.Errorf("IssueEvent(ACME-1, 4) = %s, %t, %v; want the stored event %s, found", event, found, err, updated)
 		}
@@ -158,7 +160,7 @@ func TestTheClientReadsOneStoredEventByItsIssueAndID(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			feed := newFeedServer(t, answering(http.StatusOK, feedCapture(t, tc.capture)))
-			event, found, err := New(feed.URL, BearerTransport(dispatchToken, nil)).IssueEvent(ctx, tc.key, tc.id)
+			event, found, err := New(feed.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).IssueEvent(ctx, tc.key, tc.id)
 			if err != nil || found || event != nil {
 				t.Errorf("IssueEvent(%s, %d) over Dispatch's [] = %s, %t, %v; want no event, not found, no error", tc.key, tc.id, event, found, err)
 			}
@@ -186,7 +188,7 @@ func TestTheClientReadsOneStoredEventByItsIssueAndID(t *testing.T) {
 	} {
 		t.Run(tc.name+" is a failed read", func(t *testing.T) {
 			feed := newFeedServer(t, answering(tc.status, tc.body))
-			event, found, err := New(feed.URL, BearerTransport(dispatchToken, nil)).IssueEvent(ctx, tc.key, tc.id)
+			event, found, err := New(feed.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).IssueEvent(ctx, tc.key, tc.id)
 			if err == nil || found || event != nil {
 				t.Errorf("IssueEvent(%s, %d) over %d %s = %s, %t, %v; want an error, neither a hit nor a miss", tc.key, tc.id, tc.status, tc.body, event, found, err)
 			}
@@ -203,7 +205,7 @@ func TestTheClientReadsOneStoredEventByItsIssueAndID(t *testing.T) {
 			w.Header().Set("Location", "/elsewhere/events?ids=4")
 			w.WriteHeader(http.StatusTemporaryRedirect)
 		})
-		event, found, err := New(feed.URL, BearerTransport(dispatchToken, nil)).IssueEvent(ctx, "ACME-1", 4)
+		event, found, err := New(feed.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).IssueEvent(ctx, "ACME-1", 4)
 		var refusal *Error
 		if !errors.As(err, &refusal) || refusal.Status != http.StatusTemporaryRedirect || found || event != nil {
 			t.Errorf("IssueEvent(ACME-1, 4) over a 307 to [] = %s, %t, %v; want Dispatch's 307 as an error, neither a hit nor a miss", event, found, err)
@@ -214,7 +216,7 @@ func TestTheClientReadsOneStoredEventByItsIssueAndID(t *testing.T) {
 	for _, id := range []int64{0, -1} {
 		t.Run(fmt.Sprintf("an id of %d is refused with no request", id), func(t *testing.T) {
 			feed := newFeedServer(t, answering(http.StatusOK, feedCapture(t, "issue-updated.ids.json")))
-			event, found, err := New(feed.URL, BearerTransport(dispatchToken, nil)).IssueEvent(ctx, "ACME-1", id)
+			event, found, err := New(feed.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).IssueEvent(ctx, "ACME-1", id)
 			if err == nil || found || event != nil {
 				t.Errorf("IssueEvent(ACME-1, %d) = %s, %t, %v; want it refused", id, event, found, err)
 			}
@@ -238,7 +240,7 @@ func TestTheClientReadsOneStoredEventByItsIssueAndID(t *testing.T) {
 			}
 			answering(http.StatusOK, feedCapture(t, "issue-updated.ids.json"))(w, r, attempt)
 		})
-		event, found, err := New(feed.URL, cipherclient.NewDPoPTransport(key, http.DefaultTransport)).IssueEvent(ctx, "ACME-1", 4)
+		event, found, err := New(feed.URL, dispatchtest.Contract, cipherclient.NewDPoPTransport(key, http.DefaultTransport)).IssueEvent(ctx, "ACME-1", 4)
 		if err != nil || !found || !bytes.Equal(event, updated) {
 			t.Errorf("IssueEvent(ACME-1, 4) through the signing transport = %s, %t, %v; want the stored event %s, found", event, found, err, updated)
 		}

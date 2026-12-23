@@ -497,7 +497,10 @@ func (r *roleProfileRun) startListener() {
 	if err != nil {
 		t.Fatalf("start the listener %s: %v", bin, err)
 	}
-	t.Cleanup(func() { _ = cmd.Process.Signal(os.Interrupt); _ = cmd.Wait() })
+	t.Cleanup(func() {
+		_ = cmd.Process.Signal(os.Interrupt)
+		testwait.Returns(t, "the listener to exit after its interrupt", func() { _ = cmd.Wait() })
+	})
 	r.listener = "http://" + net.JoinHostPort(r.host, strconv.Itoa(port))
 	deadline := time.Now().Add(90 * time.Second)
 	for {
@@ -1037,7 +1040,8 @@ func (l *roleProfileLeg) daemonEnviron() []string {
 func (l *roleProfileLeg) tmuxRuntime(environ []string, lookup func(string) (string, bool), getenv func(string) string, log *slog.Logger) runtimeFactory {
 	r := l.run
 	return func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source, _ appauth.RoleApps,
-		_ func(context.Context, string) (ghrepo.Repository, string, error), _ *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
+		_ func(context.Context, string) (ghrepo.Repository, string, error), _ *store.Store, _ func() []ghrepo.Repository,
+		_ func() bool) (runtime.Runtime, error) {
 		reads, err := resolveLaunchers(l.cfg, lookup, getenv, true)
 		if err != nil {
 			return nil, err
@@ -1306,7 +1310,7 @@ func (l *roleProfileLeg) awaitFirst(c *roleProfileCheck, w *roleProfileClaim, ma
 	if r.tmux {
 		stop, done := make(chan struct{}), make(chan struct{})
 		go func() { defer close(done); l.keepPanes(stop) }()
-		defer func() { close(stop); <-done }()
+		defer func() { close(stop); testwait.Receive(r.t, "the pane keeper to stop", done) }()
 	}
 	for time.Now().Before(deadline) {
 		if first := w.first(); first != nil && first.seq > mark {

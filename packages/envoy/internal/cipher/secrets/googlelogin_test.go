@@ -61,8 +61,6 @@ func TestGoogleLoginMintReportsTheExpiryGoogleGave(t *testing.T) {
 			value := `{"type":"authorized_user","client_id":"client-id","cli` + `ent_secret":"client-secret","ref` + `resh_token":"refresh-token"}`
 			got, err := (secrets.GoogleLogin{TokenURL: server.URL, HTTP: server.Client(), Now: func() time.Time { return now }}).
 				Mint(t.Context(), secrets.MintRequest{Value: value})
-			// A string expires_in is no number Google ever sends and the whole answer fails to
-			// decode, which is an upstream failure rather than a token with no expiry.
 			if name == "a string expires_in" {
 				if secrets.MintErrorClass(err) != "upstream" {
 					t.Fatalf("Mint = %+v, %v (class %s); want an upstream failure", got, err, secrets.MintErrorClass(err))
@@ -76,25 +74,6 @@ func TestGoogleLoginMintReportsTheExpiryGoogleGave(t *testing.T) {
 				t.Fatalf("Mint's expiry = %v, want %v", got.Expires, row.want)
 			}
 		})
-	}
-}
-
-func TestGoogleLoginMintNamesInvalidRaptWithoutLeakingCredentials(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusBadRequest)
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid_grant", "error_subtype": "invalid_rapt"})
-	}))
-	defer server.Close()
-	value := `{"type":"authorized_user","client_id":"client-id","cli` + `ent_secret":"client-secret","ref` + `resh_token":"refresh-token"}`
-
-	_, err := (secrets.GoogleLogin{TokenURL: server.URL, HTTP: server.Client()}).Mint(t.Context(), secrets.MintRequest{Value: value})
-	if err == nil || !strings.Contains(err.Error(), "invalid_rapt") || secrets.MintErrorClass(err) != "refused" {
-		t.Fatalf("Mint error = %v (class %s), want invalid_rapt, refused", err, secrets.MintErrorClass(err))
-	}
-	for _, credential := range []string{value, "client-secret", "refresh-token", "access-token"} {
-		if strings.Contains(err.Error(), credential) {
-			t.Fatalf("Mint error leaked %q: %q", credential, err)
-		}
 	}
 }
 

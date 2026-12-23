@@ -12,8 +12,7 @@
  * Hosts: the issue page (`IssuePage` in `features/issue-page/IssuePage.tsx`, the route element
  * of `/issues/:key/*`), which draws today's page (`features/issue/IssuePage.tsx`) and in it the
  * Conversation tab (`ConversationTab`) with its docked composer and, on a phone, its thread
- * view's composer. The rows are the issue page's own moves the composer census found above
- * `ConversationTab`:
+ * view's composer. The rows exercise the issue page around `ConversationTab`:
  *
  * | Host · move                                         | typed  | refused | stopped |
  * | --------------------------------------------------- | ------ | ------- | ------- |
@@ -44,13 +43,8 @@
  * its refusal or stopped note. The phone thread's tab move is made through the address, as the
  * browser's Back and Forward make it, since the thread view covers the tab list.
  *
- * The forms the composer census found: none in `IssuePage` or `IssueDetail`, which draw the page
- * the same at every width. The layout's forms under them are `ConversationTab`'s, which the docked
- * and phone thread files map, and the app shell's above them are the sign-in file's.
- *
- * The numbered reasons - the moves the census found that these rows do not make - are `REASONS`
- * in `draft-matrix.issue-page.coverage.ts`, which holds each census item this file answers for to
- * a test above or to one of them.
+ * `IssuePage` and `IssueDetail` draw no forms themselves. The docked and phone thread tests
+ * cover `ConversationTab`'s forms below them. The sign-in tests cover the app shell above them.
  */
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
 import { type MutationKey, QueryClientProvider } from "@tanstack/react-query";

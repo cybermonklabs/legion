@@ -146,6 +146,21 @@ type displayTreeReader struct {
 	// so a shaper that fans out gathers its parts before it registers them or calls resolve.
 	texts []readDisplayText
 	at    map[texttrees.Key]int
+	// read is the stored trees the request's own statement already read, which resolve takes in
+	// place of a query of its own where primed (primeDisplayTrees): GET /api/v2/me/inbox reads the
+	// trees of its page in its ask and thread statements.
+	read   map[texttrees.Key]json.RawMessage
+	primed bool
+}
+
+// primeDisplayTrees has r take stored, the trees of the request's texts that the request's own
+// statement read, in place of the query resolve would send; a text stored holds no tree of is read
+// for display and stored back, as every reader's misses are.
+func (r *displayTreeReader) primeDisplayTrees(stored map[texttrees.Key]json.RawMessage) {
+	if r == nil {
+		return
+	}
+	r.read, r.primed = stored, true
 }
 
 // readDisplayText is one distinct text of a request in one mode, the fields its tree fills, and
@@ -428,6 +443,9 @@ func (r *displayTreeReader) resolve() {
 // failed - each of which leaves every text to be read for display, as it was before there was a
 // table.
 func (r *displayTreeReader) storedTrees(keys []texttrees.Key) map[texttrees.Key]json.RawMessage {
+	if r.primed {
+		return r.read
+	}
 	if r.server == nil || len(keys) == 0 || poolguard.HoldsPooledConnection(r.ctx) {
 		return nil
 	}

@@ -72,6 +72,7 @@ func filteredSuite(t *testing.T) filteredAnswers {
 // TestTheFilteredAnswersAreWhatTheFilterEmits: the golden the renderer's test reads is what this
 // filter emits today. It fails naming the probe whose text moved, because a renderer's verdict on
 // a stale file says nothing about the filter that is in the tree.
+// If this test fails because it is brittle, delete it.
 func TestTheFilteredAnswersAreWhatTheFilterEmits(t *testing.T) {
 	got := filteredSuite(t)
 	encoded, err := json.MarshalIndent(got, "", "  ")

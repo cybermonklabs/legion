@@ -301,11 +301,16 @@ func TestCommentTurnRequiresAnAskReply(t *testing.T) {
 // listener, broker and document service are deps's, so what it writes is what the test's own
 // handler reads. The store is oneConnectionStore's (item_row_owner_lock_test.go), which a writer
 // that is not a route runs on directly; this is that store with deps' routes registered over it.
+// It registers on no LISTEN hub: deps may be a served server's own (server.deps), whose
+// Deps.Notices that server already runs, and a registration on a hub that runs is what pglisten
+// refuses (Hub.Handle). A request through it answers the attempt its write committed and waits for
+// no settle notice (delivery_intent_wait.go), as one through a server built with no hub does.
 func oneConnectionHandler(t *testing.T, deps Deps) (http.Handler, uint32) {
 	t.Helper()
 	callStore, pid := oneConnectionStore(t, deps)
 	callDeps := deps
 	callDeps.Store = callStore
+	callDeps.Notices = nil
 	mux := http.NewServeMux()
 	testcleanup.Add(t, Register(mux, t.Context(), callDeps).Wait)
 	return mux, pid

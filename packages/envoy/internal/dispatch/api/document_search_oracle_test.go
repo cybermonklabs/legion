@@ -22,7 +22,7 @@ import (
 // compare the rows.
 //
 // Every piece is a literal copy, including the pieces this change does not touch (the fused
-// score, searchPageAndTailSQL, the meaning CTEs, relatedCoordinationRank) and the three
+// score, searchPageAndTailReading's page, the meaning CTEs, relatedCoordinationRank) and the three
 // expressions the package builds in Go (store.CastableUUID's cast, askBlockNodeSQL and
 // askSearchTextOf), so that nothing of the oracle is built from the package's own helpers: an
 // oracle sharing a helper with the statement under test changes with it, and the comparison then
@@ -132,7 +132,8 @@ var mainSearchKeywordLegsSQL = mainSearchKeywordLegs(func(searchColumn string) s
 	return "ts_rank_cd(" + searchColumn + ", q.tsq, 32)"
 })
 
-// mainSearchPageAndTailSQL is main's searchPageAndTailSQL, which this change leaves as it is: its
+// mainSearchPageAndTailSQL is main's page tail of the present (searchPageAndTailReading over
+// searchPresentTexts), which this change leaves as it is: its
 // own lateral over artifact_versions reads the page's documents' markdown for the snippet, and
 // tests no tsquery.
 //

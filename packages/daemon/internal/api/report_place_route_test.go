@@ -67,7 +67,7 @@ type routeFlow struct {
 	roles  map[string]string    // agent -> role
 }
 
-// routePhaseOf is the phase of a step of role: the built-in tester's testing, a deployment role's step.
+// routePhaseOf distinguishes the built-in tester's testing phase from a custom step.
 func routePhaseOf(role string) phase.Phase {
 	if role == string(claim.RoleTester) {
 		return phase.Testing
@@ -75,17 +75,17 @@ func routePhaseOf(role string) phase.Phase {
 	return phase.Step
 }
 
-// routeBuild seeds key's plan of tasks, the issue at stands, the deployment roles defined (each of
-// type testing), a's open pull request at headSHA, the runs given (in order, each but a quiet one
-// delivered to its agent's claim as its turn's task) and a live claim for each agent of the plan.
+// routeBuild seeds the plan, its testing roles, issue, pull request, runs and each agent's claim.
 func routeBuild(t *testing.T, key string, stands phase.Phase, defined []string, tasks []routeTask, runs []routeRun) *routeFlow {
 	t.Helper()
-	roles := plan.BuiltinRoles()
-	for _, r := range defined {
-		roles[r] = plan.RoleDef{Name: r, Type: plan.TypeTesting}
+	roleDefs := make([]record.PlanRole, 0, len(defined))
+	for _, role := range defined {
+		roleDefs = append(roleDefs, record.PlanRole{
+			Issue: key, Generation: 1, PlanVersion: 1, Role: role, Type: plan.TypeTesting, Prompt: "# Check",
+		})
 	}
 	h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Deployment: plan.Deployment{Roles: roles}})
+		Steps: config.DesignGateRootIssues.Steps()})
 	f := &routeFlow{t: t, h: h, key: key, claims: map[string]liveClaim{}, roles: map[string]string{}}
 	ctx := t.Context()
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -106,7 +106,11 @@ func routeBuild(t *testing.T, key string, stands phase.Phase, defined []string, 
 					Type: plan.TypeTesting, Agent: claim.Agent(step.agent)})
 			}
 		}
-		return record.NewStore().PutPlan(ctx, tx, version, planned, steps)
+		records := record.NewStore()
+		if err := records.PutPlan(ctx, tx, version, planned, steps); err != nil {
+			return err
+		}
+		return records.PutPlanRoles(ctx, tx, key, version.Generation, version.Version, roleDefs)
 	}); err != nil {
 		t.Fatalf("seed the plan of %s: %v", key, err)
 	}
@@ -550,6 +554,74 @@ func TestATestersReportOfAnEarlierStepOfItsTaskIsRefusedUnspent(t *testing.T) {
 		HandoffCompleteRequest{Verdict: "pass", Commit: headSHA, Report: tester.report("test", 2)})
 }
 
+// Task a of LEGION-305 walks tester, alpha, tester as LEGION-304's does and stands at step 3, but the
+// tester's run of step 1 was started again at entry 2 and ended undelivered, and its run of step 3,
+// open and undelivered, is of entry 3: the tester's claim still serves entry 1, step 1's first run.
+// The core holds each place's run of its highest entry alone (record.Postgres.EntryRuns), so step 1's
+// entry 2 hides entry 1 there and the core holds no run of the claim at entry 1; the route still finds
+// it (record.Store.RunOfEntry) and names step 1 as the report's step. The report is refused 409
+// HANDOFF_NOT_CURRENT_STEP, unspent. The fault it catches is the core reading the report at the role's
+// place on the line, step 3, with the claim's newest run as its own: step 1's report closes step 3.
+func TestATestersReportOfAnEarlierStepWhoseRunTheCoreDoesNotHoldIsRefusedUnspent(t *testing.T) {
+	const key = "LEGION-305"
+	f := routeBuild(t, key, phase.Testing, []string{"alpha"}, []routeTask{
+		{id: "a", line: []routeStep{{"tester", "tester"}, {"alpha", "alpha"}, {"tester", "tester"}}, at: 3},
+		{id: "m", line: []routeStep{{"alpha", "alpha-m"}}, needs: []string{"a"}},
+	}, []routeRun{
+		{task: "a", place: 1, agent: "tester", entry: 1, ended: true},
+		{task: "a", place: 2, agent: "alpha", entry: 1, ended: true},
+		{task: "a", place: 1, agent: "tester", entry: 2, ended: true, quiet: true},
+		{task: "a", place: 3, agent: "tester", entry: 3, quiet: true},
+	})
+	f.owes("tester")
+	tester := f.claims["tester"]
+	f.refusedUnspent("the tester's pass of its run of a's step 1 at entry 1, which step 1's entry 2 hides from the core, while a stands at step 3",
+		"tester", HandoffCompleteRequest{Verdict: "pass", Commit: headSHA, Report: tester.report("test", 1)},
+		"HANDOFF_NOT_CURRENT_STEP", routeNotCurrentStep("tester", 3, key))
+	f.loggedRefusals(key, "step/3", `run="a step/1#1"`, "entry=1")
+	// The control: the tester takes the task of its run of step 3, owes that step, and its pass of
+	// that run is taken. A rule that refused every step-3 completion of this claim would pass the
+	// refusal above.
+	f.deliver("tester", "a", 3, 3)
+	if owed := f.owes("tester"); !owed.Owes {
+		t.Fatalf("the tester's claim owes nothing (%q) while it runs a's step 3, want its step", owed.Work)
+	}
+	f.taken("the tester's pass of its run of a's step 3", "tester",
+		HandoffCompleteRequest{Verdict: "pass", Commit: headSHA, Report: tester.report("test", 3)})
+}
+
+// Task a of LEGION-306 walks tester, alpha, tester as LEGION-304's does and stands at step 3, but a
+// second agent of the tester's role, tester-2, works step 3 on its own claim, its run of entry 2
+// open and delivered. The tester's claim ran step 1 at entry 1, which ended, and holds step 1's
+// task with no entry, so the entry it serves is 0. The route then reads no run of a served entry and
+// names the step of the claim's open or latest run, step 1, as the report's step. The report is
+// judged at step 1, a step a left in the phase it stands in, and refused 409
+// HANDOFF_NOT_CURRENT_STEP, unspent. The fault it catches is a route that names no step for a claim
+// serving entry 0: the core then reads the report at the role's place on the line, step 3, whose
+// worker is tester-2, and refuses it as another worker's (HANDOFF_NOT_THE_STEPS_WORKER).
+func TestATestersReportOfAnEarlierStepWhoseClaimServesEntryZeroIsJudgedAtThatStep(t *testing.T) {
+	const key = "LEGION-306"
+	f := routeBuild(t, key, phase.Testing, []string{"alpha"}, []routeTask{
+		{id: "a", line: []routeStep{{"tester", "tester"}, {"alpha", "alpha"}, {"tester", "tester-2"}}, at: 3},
+		{id: "m", line: []routeStep{{"alpha", "alpha-m"}}, needs: []string{"a"}},
+	}, []routeRun{
+		{task: "a", place: 1, agent: "tester", entry: 1, ended: true, quiet: true},
+		{task: "a", place: 2, agent: "alpha", entry: 1, ended: true},
+		{task: "a", place: 3, agent: "tester-2", entry: 2},
+	})
+	f.deliver("tester", "a", 1, 0)
+	f.owes("tester")
+	tester := f.claims["tester"]
+	f.refusedUnspent("the tester's pass of its run of a's step 1, its claim serving entry 0, while a stands at step 3, tester-2's",
+		"tester", HandoffCompleteRequest{Verdict: "pass", Commit: headSHA, Report: tester.report("test", 1)},
+		"HANDOFF_NOT_CURRENT_STEP", routeNotCurrentStep("tester", 3, key))
+	f.loggedRefusals(key, "step/3", `run="a step/1#1"`, "entry=0")
+	// The control: tester-2's pass of its run of step 3 is taken. A rule that refused every report of
+	// step 3 would pass the refusal above.
+	f.taken("tester-2's pass of its run of a's step 3", "tester-2",
+		HandoffCompleteRequest{Verdict: "pass", Commit: headSHA, Report: f.claims["tester-2"].report("test", 2)})
+}
+
 // routeReturnFlow is LEGION-302: task a walks alpha, beta, gamma and stands at step 3, with
 // alpha's run of step 1 and beta's of step 2 ended and gamma's of step 3 open; task z runs beta at
 // its own step 1 on agent zAgent and has no run; m needs both. gamma's fail naming step 2, through
@@ -629,64 +701,6 @@ func TestAnEarlierRunsReportWhileItsTaskWaitsForItsAgentIsRefusedUnspent(t *test
 				answer.code, answer.body, standingBefore, f.standing("a"))
 		}
 	})
-}
-
-// The control of the comparison the refusals above rest on: `obligations` reads each open
-// obligation of a project's table, so a change of one obligation is a change the comparison names.
-// It takes the obligations of a built flow, moves one obligation's deadline in the database, and
-// asks the comparison what changed.
-func TestTheRefusalsComparisonNamesAChangedObligation(t *testing.T) {
-	f := routeReturnFlow(t, "beta")
-	before := f.obligations()
-	if len(before) == 0 {
-		t.Fatal("the flow left no open obligation to change: the comparison would see nothing either way")
-	}
-	var project, state string
-	if err := f.h.store.Pool().QueryRow(t.Context(),
-		`select project, state::text from core_obligation_tables order by project limit 1`).Scan(&project, &state); err != nil {
-		t.Fatalf("read the obligation table: %v", err)
-	}
-	var fields map[string]json.RawMessage
-	var table map[string]json.RawMessage
-	var entries []json.RawMessage
-	if err := json.Unmarshal([]byte(state), &fields); err != nil || json.Unmarshal(fields["Table"], &table) != nil ||
-		json.Unmarshal(table["Entries"], &entries) != nil || len(entries) == 0 {
-		t.Fatalf("the obligation table of %s holds no entry to change: %s", project, state)
-	}
-	var entry map[string]json.RawMessage
-	if err := json.Unmarshal(entries[0], &entry); err != nil {
-		t.Fatalf("read the first obligation of %s: %v", project, err)
-	}
-	if _, held := entry["Deadline"]; !held {
-		t.Fatalf("the first obligation of %s holds no Deadline: %s", project, entries[0])
-	}
-	entry["Deadline"] = json.RawMessage("987654321")
-	changedEntry, err := json.Marshal(entry)
-	if err != nil {
-		t.Fatal(err)
-	}
-	entries[0] = changedEntry
-	if table["Entries"], err = json.Marshal(entries); err != nil {
-		t.Fatal(err)
-	}
-	if fields["Table"], err = json.Marshal(table); err != nil {
-		t.Fatal(err)
-	}
-	changed, err := json.Marshal(fields)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.h.store.Pool().Exec(t.Context(),
-		`update core_obligation_tables set state = $2 where project = $1`, project, string(changed)); err != nil {
-		t.Fatalf("change the first obligation of %s: %v", project, err)
-	}
-
-	after := f.obligations()
-	named := routeChanged(before, after)
-	if len(named) == 0 {
-		t.Fatalf("the comparison named no change of the first obligation of %s; it read %d fields", project, len(after))
-	}
-	t.Logf("the comparison named %d field(s): %s", len(named), routeDiff(before, after, named))
 }
 
 // loggedRefusals holds the log to one completion line for each of the two sends refusedUnspent

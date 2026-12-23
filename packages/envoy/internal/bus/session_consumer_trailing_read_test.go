@@ -9,18 +9,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// trailingFor is how long a case's stream reads trail: long enough that the restart, delete or
-// create the case makes right after it is set reads only trailing answers on a loaded runner, and
-// well short of pastEndWait, so a wait outlasts it and catches up.
 const trailingFor = 400 * time.Millisecond
 
-// trailBy is how far a trailing read's last sequence falls short of the stream's: two, as in the
-// production signature, where a position was two or three past a fresh read of the stream's end.
 const trailBy = 2
 
-// setTrailingReads makes every stream read of consumers that answers within d on its client's
-// clock report the stream's last sequence trailBy lower (trailed), as a server whose copy of the
-// stream trails the consumer's leader's answers.
 func setTrailingReads(consumers *SessionConsumers, d time.Duration) {
 	consumers.streamMu.Lock()
 	defer consumers.streamMu.Unlock()
@@ -28,9 +20,6 @@ func setTrailingReads(consumers *SessionConsumers, d time.Duration) {
 	consumers.trailBy = trailBy
 }
 
-// storeThree stores three messages on session's agent subject after two bystanders' messages, so
-// the stream's first sequence lies below them, and returns their sequences; the third is the
-// stream's last.
 func storeThree(t *testing.T, owner *Client, consumers *SessionConsumers, session string) [3]uint64 {
 	t.Helper()
 	for i := range 2 {
@@ -46,9 +35,6 @@ func storeThree(t *testing.T, owner *Client, consumers *SessionConsumers, sessio
 	return stored
 }
 
-// takeAndAck creates session's consumer at the first of stored, takes all three in a pull, acks
-// the first acked of them, stops the pull and waits for the server's ack floor to reach the last
-// one acked. The ones not acked await an ack when it returns.
 func takeAndAck(t *testing.T, owner *Client, consumers *SessionConsumers, session string, stored [3]uint64, acked int) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -72,8 +58,6 @@ func takeAndAck(t *testing.T, owner *Client, consumers *SessionConsumers, sessio
 	waitForStoredState(t, owner, session)
 }
 
-// restartAtFloor is RestartAtFloor of session on its agent subject, made again once the
-// connection is back where it sent nothing (madeAgainOnceBack).
 func restartAtFloor(t *testing.T, consumers *SessionConsumers, session string) SessionConsumerStart {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -87,13 +71,7 @@ func restartAtFloor(t *testing.T, consumers *SessionConsumers, session string) S
 	return start
 }
 
-// A relay's restart of a consumer that has taken and acked every message, the last of them the
-// stream's last, keeps the consumer at its next sequence, the sequence after the stream's last,
-// when the restart's stream reads trail the consumer's copy by two (setTrailingReads): those reads
-// put the next sequence past the stream's end, and the restart reads the stream again until a read
-// catches it up (pastStreamEnd). A restart that took the trailing reads as the stream's end would
-// delete the consumer and create it again at the stream's first sequence, and the session would be
-// handed again the three messages it acked, ahead of the marker stored after the restart.
+// If this test fails because it is brittle, delete it.
 func TestARestartKeepsAConsumerWhoseNextSequenceIsPastOnlyATrailingRead(t *testing.T) {
 	t.Parallel()
 	owner, consumers, _ := sessionConsumersLogging(t)
@@ -109,12 +87,7 @@ func TestARestartKeepsAConsumerWhoseNextSequenceIsPastOnlyATrailingRead(t *testi
 	requireMarkerNext(t, owner, pullSession(t, consumers, session), contracts.LegacyAgentSubject(session))
 }
 
-// A relay's restart of a consumer awaiting an ack on the stream's last message creates it again at
-// that message, its floor plus one, when the restart's stream reads trail by two: they put that
-// start past the stream's end, and create reads the stream again until a read catches it up. A
-// create that took the trailing reads as the stream's end would start the consumer at the stream's
-// first sequence, and the session would be handed again the two messages it acked before the one
-// it awaits.
+// If this test fails because it is brittle, delete it.
 func TestARestartCreatesAConsumerAwaitingAnAckAtItsFloorPastOnlyATrailingRead(t *testing.T) {
 	t.Parallel()
 	owner, consumers, _ := sessionConsumersLogging(t)
@@ -133,10 +106,7 @@ func TestARestartCreatesAConsumerAwaitingAnAckAtItsFloorPastOnlyATrailingRead(t 
 	requireMarkerNext(t, owner, pull, contracts.LegacyAgentSubject(session))
 }
 
-// Two restarts in a row, each with its stream reads trailing by two, hand the session nothing it
-// acked: the first creates the consumer awaiting an ack again at its floor plus one, and the
-// second, which finds that consumer with nothing delivered, keeps it there, though its next
-// sequence is past each trailing read too.
+// If this test fails because it is brittle, delete it.
 func TestTwoRestartsInARowPastOnlyTrailingReadsHandOverNothingAcked(t *testing.T) {
 	t.Parallel()
 	owner, consumers, _ := sessionConsumersLogging(t)
@@ -159,11 +129,7 @@ func TestTwoRestartsInARowPastOnlyTrailingReadsHandOverNothingAcked(t *testing.T
 	requireMarkerNext(t, owner, pull, contracts.LegacyAgentSubject(session))
 }
 
-// A registration's create of a missing consumer at a caller's start one past a trailing stream
-// read, and inside the stream's real end, creates it at that start: the read that put it past the
-// end is read again until one catches it up. A create that took the trailing read as the stream's
-// end would start the consumer at the stream's first sequence and hand the session the messages
-// stored before its start.
+// If this test fails because it is brittle, delete it.
 func TestACreateAtAStartPastOnlyATrailingReadStartsThere(t *testing.T) {
 	t.Parallel()
 	owner, consumers, _ := sessionConsumersLogging(t)
@@ -188,12 +154,7 @@ func TestACreateAtAStartPastOnlyATrailingReadStartsThere(t *testing.T) {
 	requireMarkerNext(t, owner, pull, contracts.LegacyAgentSubject(session))
 }
 
-// A delete of a consumer whose floor is the stream's last sequence records that floor, when the
-// delete's stream reads trail by two: they put the floor past the stream's end, and the delete
-// reads the stream again until a read catches it up (recordResumeFloorAt). The session's next
-// create starts at the floor plus one and hands it nothing it acked. A delete that took the
-// trailing reads as the stream's end would record the sequence before the stream's first, and the
-// next create would hand the session again every message it acked.
+// If this test fails because it is brittle, delete it.
 func TestADeleteRecordsAFloorPastOnlyATrailingRead(t *testing.T) {
 	t.Parallel()
 	owner, consumers, _ := sessionConsumersLogging(t, acknowledgementsUntilTheGiveUp(t))

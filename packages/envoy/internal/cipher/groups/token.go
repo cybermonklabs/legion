@@ -69,13 +69,10 @@ func (d directoryToken) Token() (*oauth2.Token, error) {
 	if d.o.Account == "" {
 		return nil, ErrNoDirectoryAccount
 	}
-	// A token source's error can quote the credential it read, so only its class is reported.
 	own, err := d.o.Default.Token()
 	if err != nil {
 		return nil, errors.New("the pod's own Google credentials gave no token")
 	}
-	// Only the email is escaped, and the verb is appended after, as the service-account minter
-	// builds its URL: an escaped colon reads to Google as a resource of its own.
 	endpoint := cmp.Or(d.o.IAMCredentialsURL, secrets.GoogleIAMCredentialsURL) +
 		"/v1/projects/-/serviceAccounts/" + url.PathEscape(d.o.Account) + ":generateAccessToken"
 	scopes := d.o.Scopes
@@ -97,7 +94,6 @@ func (d directoryToken) Token() (*oauth2.Token, error) {
 	if json.Unmarshal(payload, &minted) != nil || minted.AccessToken == "" {
 		return nil, fmt.Errorf("the token mint for %s answered no access token", d.o.Account)
 	}
-	// A token with no end would be handed out forever, past the hour Google gives it.
 	expiry, err := time.Parse(time.RFC3339, minted.ExpireTime)
 	if err != nil {
 		return nil, fmt.Errorf("the token mint for %s answered no expireTime", d.o.Account)

@@ -105,7 +105,6 @@ describe("per-session state", () => {
     expect(read.offset).toBe(resultsEnd(dir));
     expect(problems).toHaveLength(1);
     expect(problems[0]).toContain(`${join(dir, "results.jsonl")}:2`);
-    // The line is behind the returned offset, so the next read neither returns nor names it again.
     expect(readResultsSince(dir, read.offset, (problem) => problems.push(problem)).entries).toEqual(
       []
     );
@@ -151,9 +150,6 @@ describe("per-session state", () => {
     expect(loadSessionMemory(dir, "s9").has("ask-9")).toBe(true);
   });
 
-  // A ledger line and a long result are read after the call, when a post they hold may since have
-  // been edited or deleted, so each says when it was written: the line its `at`, the result its
-  // file's name. A later reader of either knows it holds an earlier read.
   test("each ledger line carries the time of its call, and a long result's file is named by its time", () => {
     const dir = sessionDirectory({ DISPATCH_STATE_DIR: root() }, "s10");
     const before = Date.now();
@@ -171,7 +167,6 @@ describe("per-session state", () => {
       expect(at).toBeLessThanOrEqual(after);
     }
 
-    // `out/<ISO time, each ":" written "-">-<pid>.md`.
     expect(dirname(path)).toBe(join(dir, "out"));
     const name = /^(\d{4}-\d{2}-\d{2}T\d{2})-(\d{2})-(\d{2}\.\d{3}Z)-(\d+)\.md$/.exec(
       basename(path)

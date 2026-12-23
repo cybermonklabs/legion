@@ -18,9 +18,9 @@ import (
 // with no correction included, and each send of the same task adds the stray path once more.
 //
 // A task of this release's shape, which opens with the line, is written whole. A task an earlier
-// release composed, which holds the line after its continue line, is written whole or left as it
-// was kept: nothing says where such a line ends but the directory itself, so leaving it is no
-// defect, and a stray path after it is.
+// release composed holds the line after its continue line, with nothing after it but a space: its
+// directory ends at its one `/<issue key>.`, where every workspace directory ends, so it is written
+// whole too.
 func TestAWorkingCopyDirectoryThatHoldsAFullStopAndASpaceIsWrittenWhole(t *testing.T) {
 	t.Parallel()
 	const (
@@ -43,13 +43,11 @@ func TestAWorkingCopyDirectoryThatHoldsAFullStopAndASpaceIsWrittenWhole(t *testi
 		kept string
 		// at is where the daemon's working copy line stands in the kept task.
 		at int
-		// earlier is whether an earlier release composed the task, which a send may leave as kept.
-		earlier bool
 	}{
 		{name: "a start", kept: task(composed, at, record.PhaseRow{}, "")},
 		{name: "a resume", kept: resumeText(composed, at)},
 		{name: "a task an earlier release composed", kept: earlierOpening + old + " Resume the existing phase work.",
-			at: len(earlierOpening), earlier: true},
+			at: len(earlierOpening)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if len(tc.kept) < tc.at+len(old) || tc.kept[tc.at:tc.at+len(old)] != old {
@@ -60,12 +58,59 @@ func TestAWorkingCopyDirectoryThatHoldsAFullStopAndASpaceIsWrittenWhole(t *testi
 			}
 			whole := tc.kept[:tc.at] + now + tc.kept[tc.at+len(old):]
 			sent := engine.WorkingCopyAtSend(tc.kept, composed.Key, moved)
-			if sent != whole && (!tc.earlier || sent != tc.kept) {
+			if sent != whole {
 				t.Errorf("the task sent after the correction = %q,\nwant %q: the working copy of zeta/tools in the daemon's line and every other byte as composed", sent, whole)
 			}
 			if again := engine.WorkingCopyAtSend(sent, composed.Key, moved); again != sent {
 				t.Errorf("the same task sent a second time = %q,\nwant it as the first send left it, %q: a send of a line that already names the process's directory changes nothing", again, sent)
 			}
 		})
+	}
+}
+
+func TestAnInlineWorkingCopyWithAFullStopIsReplacedWhole(t *testing.T) {
+	t.Parallel()
+	engine := stepEngine(nil)
+	engine.cfg.WorkspaceDir = func(key string, repo ghrepo.Repository) string {
+		return "/work/" + repo.String() + "/" + key
+	}
+	const (
+		branch = "Working copy: branch legion/LEGION-208, directory "
+		old    = "/srv/legion v2. state/workspaces/acme/widgets/legion-208."
+		now    = "/work/zeta/tools/LEGION-208."
+		resume = " Resume the existing phase work."
+	)
+	moved := ghrepo.MustParse("zeta/tools")
+	kept := earlierOpening + branch + old + resume
+	for _, tc := range []struct{ name, kept, want string }{
+		{"a directory holding a full stop and a space", kept, earlierOpening + branch + now + resume},
+		{"a key followed by more of its path is no end",
+			earlierOpening + branch + "/srv/legion-208.old/acme/widgets/legion-208." + resume, earlierOpening + branch + now + resume},
+		{"a line break after the directory",
+			earlierOpening + branch + old + "\nResume the existing phase work.", earlierOpening + branch + now + "\nResume the existing phase work."},
+		{"a line that names the branch alone",
+			earlierOpening + "Working copy: branch legion/LEGION-208." + resume, earlierOpening + branch + now + resume},
+		{"a key with no slash before it is no end",
+			earlierOpening + branch + "/srv/state/xlegion-208." + resume, earlierOpening + branch + "/srv/state/xlegion-208." + resume},
+		{"another issue's longer key is no end",
+			earlierOpening + branch + "/srv/state/legion-2080." + resume, earlierOpening + branch + "/srv/state/legion-2080." + resume},
+	} {
+		if got := engine.WorkingCopyAtSend(tc.kept, "LEGION-208", moved); got != tc.want {
+			t.Errorf("%s: task sent to zeta/tools = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+
+	ambiguous := kept + " Read /tmp/legion-208. Keep the rest of the task."
+	if got := engine.WorkingCopyAtSend(ambiguous, "LEGION-208", moved); got != ambiguous {
+		t.Fatalf("task with two possible inline directory ends = %q, want it unchanged: %q", got, ambiguous)
+	}
+	withOwners := ambiguous + "\n" + ownersText("Fix the widget.") + "Report when you are done."
+	if _, _, _, ok := ownersPart(withOwners); !ok {
+		t.Fatalf("the task %q holds no owners part: the case's own premise", withOwners)
+	}
+	const preface = "A later report.\n\n"
+	first := len(ambiguous) + 1
+	if got, want := WithTaskPreface(withOwners, "LEGION-208", preface), withOwners[:first]+preface+withOwners[first:]; got != want {
+		t.Fatalf("report on a task whose inline directory has two ends = %q, want it after the continue line's line break: %q", got, want)
 	}
 }

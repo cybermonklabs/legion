@@ -44,7 +44,7 @@ func promptSignalIgnored(sig syscall.Signal) (bool, error) {
 	if err := sigaction(sig, nil, &old); err != nil {
 		return false, fmt.Errorf("read the handler of %s: %w", sig, err)
 	}
-	return old.handler == 1, nil // SIG_IGN
+	return old.handler == 1, nil
 }
 
 // stopBy stops the process by the job-control signal sig at its default action, and returns once

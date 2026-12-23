@@ -81,37 +81,48 @@ func EligibleAfterStagingHolds(members []Member, base string, holds []StagingMem
 }
 
 func eligibleAfterStagingHolds(members []Member, base string, holds []StagingMemberHold, cooldowns bool) []Member {
+	eligible, _ := splitByStagingHolds(members, base, holds, cooldowns)
+	return eligible
+}
+
+// splitByStagingHolds splits members by holds: the members no hold blocks, and, by number, the
+// hold that blocks each of the others.
+func splitByStagingHolds(members []Member, base string, holds []StagingMemberHold, cooldowns bool) ([]Member, map[int]StagingMemberHold) {
 	if len(holds) == 0 {
-		return members
+		return members, nil
 	}
 	for _, h := range holds {
 		if h.Whole && h.blocks(base, cooldowns) && sameStagingMembers(h.Members, members) {
-			return nil
+			blocked := make(map[int]StagingMemberHold, len(members))
+			for _, m := range members {
+				blocked[m.Number] = h
+			}
+			return nil, blocked
 		}
 	}
-	var blocked map[int]bool
+	var blocked map[int]StagingMemberHold
 	for _, unit := range StagingUnits(members) {
 		for _, h := range holds {
 			if h.Whole || !h.blocks(base, cooldowns) || len(h.Members) > len(unit) || !sameStagingMembers(h.Members, unit[:len(h.Members)]) {
 				continue
 			}
 			if blocked == nil {
-				blocked = map[int]bool{}
+				blocked = map[int]StagingMemberHold{}
 			}
 			for _, m := range unit {
-				blocked[m.Number] = true
+				blocked[m.Number] = h
 			}
 			break
 		}
 	}
 	if len(blocked) == 0 {
-		return members
+		return members, nil
 	}
 	out := make([]Member, 0, len(members))
 	for _, m := range members {
-		if !blocked[m.Number] {
+		if _, held := blocked[m.Number]; !held {
 			out = append(out, m)
 		}
 	}
-	return out
+	return out, blocked
 }

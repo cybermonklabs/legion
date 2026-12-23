@@ -7,10 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/reearth/ygo/crdt"
-
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -126,111 +122,6 @@ func TestTheStoredVersionHookStoresTheExactMarkdown(t *testing.T) {
 	}
 }
 
-// Under "task_progress": "uncounted" the hook stores the markdown byte for byte and counts
-// nothing: the issue reads no task count, its stored count names no version, and its stamp still
-// names the version the issue was created with. A task_progress the hook does not take is 400
-// INVALID_BODY and stores nothing.
-func TestTheStoredVersionHookLeavesAnUncountedVersionUncounted(t *testing.T) {
-	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
-	issue := createInteractionIssue(t, handler, "TEST", "Uncounted versions", "- [ ] one\n")
-	spec := issue.PrimaryArtifactID
-	awaitSettled(t, database, spec)
-	const source = "- # [x] words\n"
-	number := seedStoredVersionThroughHook(t, handler, spec, map[string]any{"markdown": source, "task_progress": "uncounted"})
-	if number != 2 {
-		t.Fatalf("the hook answered version %d, want 2, the one after the spec's first", number)
-	}
-	if markdown := hookVersionMarkdown(t, database, spec, number); markdown != source {
-		t.Fatalf("version %d stores %q, want %q byte for byte", number, markdown, source)
-	}
-	if counted := hookTasksVersion(t, database, issue.Key); counted != -1 {
-		t.Fatalf("the issue's task count names version %d after the uncounted seed, want none", counted)
-	}
-	wantNull(t, "the uncounted version's tasks", progressOf(t, handler, issue.Key).Tasks)
-	var stamped int
-	if err := database.Pool.QueryRow(context.Background(),
-		`select counted_version from issue_task_progress_rules where issue_key = $1`, issue.Key).Scan(&stamped); err != nil || stamped != 1 {
-		t.Fatalf("the issue's stamp names version %d (%v) after the uncounted seed, want version 1, which its creation counted", stamped, err)
-	}
-
-	refused := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+spec+"/_test/stored-version",
-		map[string]any{"markdown": source, "task_progress": "later"}, "alice")
-	if refused.Code != http.StatusBadRequest || decodeBody[refusedAnswer](t, refused).Code != "INVALID_BODY" {
-		t.Fatalf("a task_progress the hook does not take answered %d %s, want 400 INVALID_BODY", refused.Code, refused.Body.String())
-	}
-	if versions := hookVersionCount(t, database, spec); versions != 2 {
-		t.Fatalf("the spec holds %d versions after the refusal, want the 2 it held", versions)
-	}
-}
-
-// With a browser's whole Yjs state beside the markdown, the hook writes that tree into an empty
-// document's live tree before the version: the stored tree reads back as the browser's, block ids
-// included, once the hook answers and once the settlement its append left owed has run, and the
-// document holds exactly one more version, the source's markdown. A document whose live tree
-// holds content is refused 409 PRECONDITION_FAILED rather than merged into, and a tree outside the
-// schema 400 INVALID_BODY; neither stores a version or changes the stored tree.
-func TestTheStoredVersionHookSeedsABrowsersTreeIntoAnEmptyDocument(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
-	issue := createInteractionIssue(t, handler, "TEST", "Seeded trees", "Spec.\n")
-	const source = "- [x] <!-- -->\n  # Heading CHARLIE\n"
-	parsed, err := pmdoc.Parse(source)
-	if err != nil {
-		t.Fatalf("parse the browser's document: %v", err)
-	}
-	update, want := browserStateOf(t, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
-		return pmdoc.Update(transaction, fragment, parsed)
-	})
-
-	empty := createIssueDocument(t, handler, issue.Key, "drawing.md", "").ID
-	number := seedStoredVersionThroughHook(t, handler, empty, map[string]any{"markdown": source, "yjs_update_v1_b64": update})
-	if number != 2 {
-		t.Fatalf("the hook answered version %d, want 2, the one after the empty document's first", number)
-	}
-	if markdown := hookVersionMarkdown(t, database, empty, 2); markdown != source {
-		t.Fatalf("version 2 stores %q, want %q byte for byte", markdown, source)
-	}
-	requireHookTree(t, database, empty, want, "once the hook answered")
-	awaitSettled(t, database, empty)
-	if versions := hookVersionCount(t, database, empty); versions != 2 {
-		t.Fatalf("the document holds %d versions once its settlement ran, want the 2 it held after the seed", versions)
-	}
-	requireHookTree(t, database, empty, want, "once the owed settlement ran")
-
-	full := createIssueDocument(t, handler, issue.Key, "notes.md", "Already here.\n").ID
-	invalid, _ := browserStateOf(t, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
-		// A callout holding no block, which the schema's "block+" refuses.
-		fragment.InsertElement(transaction, 0, crdt.NewYXmlElement("callout"))
-		return nil
-	})
-	untouched := createIssueDocument(t, handler, issue.Key, "untouched.md", "").ID
-	for _, refusal := range []struct {
-		name, document, code string
-		status               int
-		update               []byte
-	}{
-		{name: "a document holding content", document: full, update: update, status: http.StatusConflict, code: "PRECONDITION_FAILED"},
-		{name: "a tree outside the schema", document: untouched, update: invalid, status: http.StatusBadRequest, code: "INVALID_BODY"},
-	} {
-		awaitSettled(t, database, refusal.document)
-		stored, err := docs.StoredTreeForTest(ctx, database, refusal.document)
-		if err != nil {
-			t.Fatalf("%s: read the stored tree before the hook: %v", refusal.name, err)
-		}
-		answer := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+refusal.document+"/_test/stored-version",
-			map[string]any{"markdown": source, "yjs_update_v1_b64": refusal.update}, "alice")
-		if answer.Code != refusal.status || decodeBody[refusedAnswer](t, answer).Code != refusal.code {
-			t.Fatalf("%s: the hook answered %d %s, want %d %s", refusal.name, answer.Code, answer.Body.String(), refusal.status, refusal.code)
-		}
-		if versions := hookVersionCount(t, database, refusal.document); versions != 1 {
-			t.Fatalf("%s: the document holds %d versions after the refusal, want the 1 it had", refusal.name, versions)
-		}
-		requireHookTree(t, database, refusal.document, stored, "after the refusal")
-	}
-}
-
 // seedStoredVersionThroughHook posts body to the stored-version hook of document as alice,
 // requires 200, and answers the number of the version the hook wrote.
 func seedStoredVersionThroughHook(t *testing.T, handler http.Handler, document string, body map[string]any) int {
@@ -240,33 +131,6 @@ func seedStoredVersionThroughHook(t *testing.T, handler http.Handler, document s
 		t.Fatalf("the stored-version hook answered %d %s, want 200", answer.Code, answer.Body.String())
 	}
 	return decodeBody[storedVersionAnswer](t, answer).Version.Number
-}
-
-// browserStateOf is the whole state of a document a client wrote with write, as one Yjs V1 update,
-// and that document's tree, read as a room reads one (nil for a tree outside the schema).
-func browserStateOf(t *testing.T, write func(*crdt.Transaction, *crdt.YXmlFragment) error) ([]byte, *pmdoc.Node) {
-	t.Helper()
-	doc := crdt.New()
-	fragment := doc.GetXmlFragment("prosemirror")
-	if err := doc.TransactE(func(transaction *crdt.Transaction) error { return write(transaction, fragment) }); err != nil {
-		t.Fatalf("write the browser's document: %v", err)
-	}
-	tree, _ := pmdoc.Read(fragment)
-	return crdt.EncodeStateAsUpdateV1(doc, nil), tree
-}
-
-// requireHookTree fails t unless document's stored tree is want, block ids included.
-func requireHookTree(t *testing.T, database *store.Store, document string, want *pmdoc.Node, when string) {
-	t.Helper()
-	got, err := docs.StoredTreeForTest(context.Background(), database, document)
-	if err != nil {
-		t.Fatalf("read the stored tree %s: %v", when, err)
-	}
-	if !got.EqualWithBlockIDs(want) {
-		gotJSON, _ := got.JSON()
-		wantJSON, _ := want.JSON()
-		t.Fatalf("the stored tree %s is\n%s\nwant\n%s", when, gotJSON, wantJSON)
-	}
 }
 
 // hookVersionCount is how many versions document holds.

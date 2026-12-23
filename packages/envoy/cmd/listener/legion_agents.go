@@ -330,7 +330,10 @@ func refuseRegistryWrite(w http.ResponseWriter, r *http.Request, logger *logging
 // legionAgentSessionHandler serves /v1/legion/agents/sessions/<session_id>. GET answers the
 // session's entry, its replacement within its role token, whether it is live and whether its
 // project answers, or `404 {"error":"unknown legion agent <id>"}` when the bucket holds no entry
-// for it. PUT records the one entry its body holds, whose session_id must be the path's, and
+// for it, or when the read's scope does not show it: the edge's (edgeScope.showsAgentConfirmed), or
+// on every other listener a broker token's private rule, which hides an agent of a private project
+// the token does not name (privateHold.agentRefusal) and answers 503 private_projects_unknown while
+// it cannot tell. PUT records the one entry its body holds, whose session_id must be the path's, and
 // answers it as stored, unless it is refused as every registry write may be (refuseRegistryWrite).
 func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -360,6 +363,11 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 					err = confErr
 				} else if !shown {
 					err = legionagents.ErrNotFound
+				} else if refusal := d.privateProjects.holdOf(r).agentRefusal(agent.LegionAgentEntry); errors.Is(refusal, errHiddenAgent) {
+					err = legionagents.ErrNotFound
+				} else if refusal != nil {
+					privateProjectsUnknownRefusal().write(w)
+					return
 				}
 			}
 			if errors.Is(err, legionagents.ErrNotFound) {
@@ -412,7 +420,9 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 // token's own project last stated in its answering record, entries or none
 // (listenerwire.LegionRoleAgentList). The edge answers that flag only for a role whose issue is of
 // one of its token's projects (edgeScope.showsIssue), the rule it shows the role's entries by, and
-// false for any other.
+// false for any other. On every other listener a broker token reads no entry of a private project
+// it does not name (privateHold.shownAgents), and no flag of a role whose issue is of one; while
+// the listener cannot tell, the read is the 503 private_projects_unknown.
 func legionAgentRoleHandler(d *listenerDeps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -435,15 +445,20 @@ func legionAgentRoleHandler(d *listenerDeps) http.HandlerFunc {
 			writeLegionAgentError(w, err)
 			return
 		}
-		scope := edgeScopeOf(r, nil)
+		scope, hold := edgeScopeOf(r, nil), d.privateProjects.holdOf(r)
 		agents, err = scope.agentsConfirmed(ctx, d.sessions, agents)
 		if err != nil {
 			writeLegionAgentError(w, err)
 			return
 		}
 		project, issue := legionagents.RoleTokenParts(token)
+		issueRefusal := hold.agentRefusal(legionagents.Entry{Issue: issue, RoleToken: token})
+		if agents, err = hold.shownAgents(agents); err != nil || (issueRefusal != nil && !errors.Is(issueRefusal, errHiddenAgent)) {
+			privateProjectsUnknownRefusal().write(w)
+			return
+		}
 		answering, projects := false, map[string]bool{}
-		if scope.showsIssue(issue) {
+		if scope.showsIssue(issue) && issueRefusal == nil {
 			if answering, err = legionProjectAnswers(ctx, registry, project); err != nil {
 				writeLegionAgentError(w, err)
 				return
@@ -460,7 +475,11 @@ func legionAgentRoleHandler(d *listenerDeps) http.HandlerFunc {
 }
 
 // legionAgentsHandler serves /v1/legion/agents. GET ?issue=<KEY> answers every session of the
-// issue, by role in workflow order, then newest first, `[]` when none. PUT records a batch,
+// issue, by role in workflow order, then newest first, `[]` when none, each held to the read's
+// scope: the edge's (edgeScope.agentsConfirmed), and on every other listener a broker token's
+// private rule, which leaves out each entry of a private project the token does not name
+// (privateHold.shownAgents) and answers 503 private_projects_unknown while it cannot tell. PUT
+// records a batch,
 // `{"entries":[…]}` of at most legionagents.MaxBatch entries in a body of at most apiBodyLimit
 // bytes, all validated and checked before the first write, so one bad entry refuses the batch
 // with nothing written. A batch that fails after that answers how many entries were written
@@ -489,6 +508,10 @@ func legionAgentsHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFu
 			agents, err = edgeScopeOf(r, nil).agentsConfirmed(ctx, d.sessions, agents)
 			if err != nil {
 				writeLegionAgentError(w, err)
+				return
+			}
+			if agents, err = d.privateProjects.holdOf(r).shownAgents(agents); err != nil {
+				privateProjectsUnknownRefusal().write(w)
 				return
 			}
 			list, err := answerLegionAgents(ctx, registry, d.sessions, agents, map[string]bool{})

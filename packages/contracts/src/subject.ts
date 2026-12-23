@@ -84,6 +84,17 @@ export function legionStateSubject<Token extends string>(token: Token): LegionSt
   return `${LEGION_NOTICE_TOPIC_PREFIX}${token}${LEGION_STATE_SUFFIX}`;
 }
 
+export const LEGION_WORKER_SUFFIX = ".worker" as const;
+
+export type LegionWorkerSubject<Token extends string = string> =
+  `${typeof LEGION_NOTICE_TOPIC_PREFIX}${Token}${typeof LEGION_WORKER_SUFFIX}`;
+
+export function legionWorkerSubject<Token extends string>(
+  token: Token
+): LegionWorkerSubject<Token> {
+  return `${LEGION_NOTICE_TOPIC_PREFIX}${token}${LEGION_WORKER_SUFFIX}`;
+}
+
 export type MergeBotRunSubject<
   Token extends string = string,
   Event extends string = string,
@@ -233,30 +244,47 @@ export const GITHUB_TOPIC_PREFIX = "notifications.github." as const;
  */
 export const GITHUB_CI_KIND = "ci" as const;
 
+/**
+ * The kind token of the events GitHub's Event Streams send of a watched pull request, which cipher
+ * publishes on GitHub's lane: `notifications.github.<owner>.<repo>.stream.<n>.<type>`.
+ */
+export const GITHUB_STREAM_KIND = "stream" as const;
+
+/**
+ * The kinds of GitHub's lane a session gets only by naming them: the CI kind, whose copies carry
+ * each CI delivery's body whole, and the Event Streams events. The Go twin is
+ * `contracts.GithubKindNamedOnly`.
+ */
+export const GITHUB_KINDS_NAMED_ONLY: readonly string[] = [GITHUB_CI_KIND, GITHUB_STREAM_KIND];
+
 /** The place of a GitHub subject's kind token, counting from zero. */
 const GITHUB_KIND_INDEX = 4;
 
 /**
- * Whether `subject` is under the CI kind on GitHub's lane, a copy or any other CI subject. The Go
- * twin is `contracts.IsGithubCIKindSubject`.
+ * The kind of `GITHUB_KINDS_NAMED_ONLY` that `subject` is under on GitHub's lane, any subject under
+ * it (a CI delivery's copy or another), or undefined. The Go twin is
+ * `contracts.IsGithubNamedOnlySubject`.
  */
-export function isGithubCIKindSubject(subject: string): boolean {
-  if (!subject.startsWith(GITHUB_TOPIC_PREFIX)) return false;
+export function githubNamedOnlyKind(subject: string): string | undefined {
+  if (!subject.startsWith(GITHUB_TOPIC_PREFIX)) return undefined;
   const tokens = subject.split(".");
-  return tokens.length > GITHUB_KIND_INDEX + 1 && tokens[GITHUB_KIND_INDEX] === GITHUB_CI_KIND;
+  const kind = tokens[GITHUB_KIND_INDEX];
+  return tokens.length > GITHUB_KIND_INDEX + 1 &&
+    kind !== undefined &&
+    GITHUB_KINDS_NAMED_ONLY.includes(kind)
+    ? kind
+    : undefined;
 }
 
 /**
- * Whether `topic`, a followed topic, is a topic of GitHub's lane that holds the CI kind itself in
- * the kind's place: the only topics that reach a subject under the CI kind. A `*` there or before
- * the owner's place, or a `>` at or before the kind's place, does not. The Go twin is
- * `contracts.NamesGithubCI`; the listener's subject index holds sessions to the same rule, and
- * `fixtures/github-ci-follow.json` is one table both run.
+ * Whether `topic`, a followed topic, is a topic of GitHub's lane that holds `kind` itself in the
+ * kind's place: for a kind of `GITHUB_KINDS_NAMED_ONLY`, the only topics that reach a subject under
+ * it. A `*` there or before the owner's place, or a `>` at or before the kind's place, does not. The
+ * Go twin is `contracts.NamesGithubNamedOnlyKind`; the listener's subject index holds sessions to
+ * the same rule, and `fixtures/github-named-only-follow.json` is one table both run.
  */
-export function topicNamesGithubCIKind(topic: string): boolean {
-  return (
-    topic.startsWith(GITHUB_TOPIC_PREFIX) && topic.split(".")[GITHUB_KIND_INDEX] === GITHUB_CI_KIND
-  );
+export function topicNamesGithubKind(topic: string, kind: string): boolean {
+  return topic.startsWith(GITHUB_TOPIC_PREFIX) && topic.split(".")[GITHUB_KIND_INDEX] === kind;
 }
 
 /**
@@ -625,6 +653,7 @@ export type Subject =
   | LegionNoticeSubject
   | LegionWakeSubject
   | LegionStateSubject
+  | LegionWorkerSubject
   | MergeBotRunSubject
   | AgentSubject
   | LegacyAgentSubject

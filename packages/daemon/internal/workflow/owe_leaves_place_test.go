@@ -12,27 +12,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// LEGION's decision of 2026-12-19 04:37:14Z, with Main's option (iii) (INFRA-6532, #10082 design
-// row 3): a step whose role or model the deployment lost fails to start, and the workflow core's
-// owe of it stays open with no run (Engine.refuseLostStart). A report read against a run below a
-// start the core owes its task at that place and role is refused 409 HANDOFF_RUN_SUPERSEDED,
-// unspent; and a completion of a task's step it no longer stands at is refused 409
-// HANDOFF_NOT_CURRENT_STEP, unspent, whatever another task's start (rule 9a). These tests walk the
-// two paths of #10082 on which a restart that loses a role reaches such an owe, with real facts.
-
-// lostCheckerKeepingLinter is an engine whose deployment defines the roles these tests name but the
-// checker: a restart under it loses the checker and keeps the linter.
-func lostCheckerKeepingLinter() *Engine {
-	engine := deploymentEngine()
-	roles := deploymentRoles().Roles
-	delete(roles, string(deploymentChecker))
-	engine.cfg.Deployment = plan.Deployment{Roles: roles}
-	return engine
-}
+// A step on an unlisted model can have an owed start but no run. Its previous run must not
+// report in place of the missing entry or a different step's current run.
 
 // openStepSubjects is the subject of each step obligation the workflow core holds open for key
 // (core_live_obligations), sorted: <issue>/<task>/<place>/<role>/<entry>.
@@ -66,34 +50,23 @@ func stepDone(key string, role claim.Role, by claim.Token, task string, entry in
 		Commit: stepHead, Verdict: verdict, HandoffVersion: 1, ReturnTo: returnTo}
 }
 
-// Path (a). Task a of LEGION-208 walks `implementer checker linter`: the checker's step at 2 runs
-// on entry 1 and passes, and a moves on to its linter's step 3. The daemon restarts under a
-// deployment that no longer defines the checker; the boot does not stop a, since its lost step is
-// behind its place (Walk.lostStep). The linter then fails a back to step 2 (returnTo 2): the core
-// owes the checker's start of entry 2 there, and the engine refuses that start, so the record holds
-// no run of entry 2. The checker's claim then completes again, read against its latest run, a's of
-// entry 1 at step 2, under a new key (the route's key is new, a's pass having risen). That
-// completion is refused 409 HANDOFF_RUN_SUPERSEDED, naming both entries, and left unspent: a stays
-// at step 2, the owe of entry 2 stays open with a at its place, and nothing else changes.
-//
-// The fault it catches is the core taking that completion at the old entry (0d2156a2): a moves on
-// to step 3 while the owe of entry 2 at step 2 stays open with a away from its place. Its control,
-// under a deployment that still defines the checker: the return starts the checker's entry 2, and
-// that current run's completion is taken as today, a moving on and the owe of entry 2 closed.
-func TestALostRolesCompletionAtAPlaceItsTaskReturnedToIsRefusedAsSuperseded(t *testing.T) {
+// The linter returns the task to the checker after the deployment drops the checker's model.
+// The checker has no run of the new entry, so its previous entry cannot complete it.
+func TestACompletionAtAPlaceItsTaskReturnedToIsRefusedAsSuperseded(t *testing.T) {
 	t.Parallel()
 	for _, lost := range []bool{true, false} {
-		name := "the checker lost"
+		name := "the model is no longer listed"
 		if !lost {
-			name = "control: the checker still defined"
+			name = "control: the model is still listed"
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			defined := deploymentEngine()
+			defined := listingModels("m-a", "m-b")
 			root := stepRoot(t, pool, phase.Implementing)
 			key := root.Key
 			seedStepsAt(t, pool, key, root.Generation, 1, map[string]string{"checker": "testing", "linter": "testing"}, "implementer", "checker", "linter")
+			loseCheckersModel(t, pool, key)
 			stepReports(t, pool, defined, key, claim.RoleImplementer, "built", "impl-1")
 			checkerClaim := wakeTokenOf(t, key, deploymentChecker)
 			first := taskRoleRun(t, pool, defined, key, "a", deploymentChecker).Entry.Entry
@@ -101,10 +74,9 @@ func TestALostRolesCompletionAtAPlaceItsTaskReturnedToIsRefusedAsSuperseded(t *t
 				stepDone(key, deploymentChecker, checkerClaim, "a", first, "pass", "Checked.", 0)))
 			assertWalksAt(t, pool, defined, key, phase.Step, stepPlace(3))
 
-			// The restart: a boot under the deployment of the new process.
-			engine := deploymentEngine()
+			engine := listingModels("m-a", "m-b")
 			if lost {
-				engine = lostCheckerKeepingLinter()
+				engine = lostChecker()
 			}
 			rebooted(t, pool)
 			applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
@@ -120,12 +92,7 @@ func TestALostRolesCompletionAtAPlaceItsTaskReturnedToIsRefusedAsSuperseded(t *t
 			second := first + 1
 			owedAt2 := fmt.Sprintf("%s/a/2/checker/%d", key, second)
 			if lost {
-				assertStartRefused(t, pool, engine, key, deploymentChecker, 2,
-					"step 2 names the role checker, which the deployment no longer defines; no agent starts for it until the "+
-						"deployment's `roles` setting defines the role again, or the owner gives the step another role")
-				if starts := roleStartsOf(t, pool, key, deploymentChecker); len(starts) != checkers {
-					t.Fatalf("the linter's fail started the checker %+v, want no new start", starts[checkers:])
-				}
+				assertStartRefused(t, pool, engine, key, deploymentChecker, 2, checkers, checkerRefused(2))
 				if run := taskRoleRun(t, pool, engine, key, "a", deploymentChecker); run.Entry.Entry != first {
 					t.Fatalf("the checker's run at step 2 after the refused start is of entry %d, want %d: the record holds no run of entry %d",
 						run.Entry.Entry, first, second)
@@ -175,28 +142,15 @@ func TestALostRolesCompletionAtAPlaceItsTaskReturnedToIsRefusedAsSuperseded(t *t
 	}
 }
 
-// Path (b). Tasks a and b of LEGION-208 each walk `checker linter`, each on agents of its own; z
-// needs both. Both checkers' steps run and pass, and both tasks stand at their linters' steps. The
-// daemon restarts under a deployment that no longer defines the checker (every checker step of the
-// issue is lost together, plan.go's Deployment); the boot stops neither task, since each one's lost
-// step is behind its place. a's linter then fails a back to its checker's step 1 (returnTo 1): the
-// core owes the checker's start there, and the engine refuses it, so a stands at step 1 with no run
-// of that entry. b's checker claim, whose latest run is b's, completes again, so the route gives
-// the completion to b, which stands at its linter's step with its own run. That completion is of
-// b's checker's step 1, behind b, so it is of no current run of b: rule 9a refuses it
-// HANDOFF_NOT_CURRENT_STEP, unspent, whatever a's start; b stays at its linter's step, and a's owe
-// stays open at a's place.
-//
-// The fault it catches is a report of another step read as current: the checker's late completion
-// is taken as b's current step's, and b moves on from its linter's step. Its control, on every
-// tree, is a held start: c's checker's step runs on agent checker, d's checker's start waits for
-// that agent (await_agent), and c's completion is taken and c moves on.
-func TestACompletionOfAStepBehindItsTaskIsRefusedBesideALostRolesStart(t *testing.T) {
+// Task a's refused start of the checker must not make task b's earlier checker run current.
+// The control is a held start on the same agent: c's current checker may still finish while
+// d waits for it.
+func TestACompletionOfAStepBehindItsTaskIsRefusedBesideAnUnlistedModelsStart(t *testing.T) {
 	t.Parallel()
 	t.Run("a refused start", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
-		defined := deploymentEngine()
+		defined := listingModels("m-a", "m-b")
 		root := stepRoot(t, pool, phase.Admitted)
 		key := root.Key
 		seedSlot(t, pool, record.Slot{Issue: key, Index: 0})
@@ -204,6 +158,7 @@ func TestACompletionOfAStepBehindItsTaskIsRefusedBesideALostRolesStart(t *testin
 			planTask{id: "a", steps: []string{"checker", "linter"}, agents: []claim.Agent{"checker", "linter"}, state: record.TaskWaiting},
 			planTask{id: "b", steps: []string{"checker", "linter"}, agents: []claim.Agent{"checker-2", "linter-2"}, state: record.TaskWaiting},
 			planTask{id: "z", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+		loseCheckersModel(t, pool, key)
 		firstStep(t, pool, defined, key)
 		tasks := tasksOf(t, pool, defined, key)
 		assertWaits(t, tasks, "a", stepPlace(1), record.StepWaitNone)
@@ -220,8 +175,7 @@ func TestACompletionOfAStepBehindItsTaskIsRefusedBesideALostRolesStart(t *testin
 		assertWaits(t, tasks, "a", stepPlace(2), record.StepWaitNone)
 		assertWaits(t, tasks, "b", stepPlace(2), record.StepWaitNone)
 
-		// The restart: a boot under a deployment that no longer defines the checker.
-		engine := lostCheckerKeepingLinter()
+		engine := lostChecker()
 		rebooted(t, pool)
 		applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
 		tasks = tasksOf(t, pool, engine, key)
@@ -232,14 +186,7 @@ func TestACompletionOfAStepBehindItsTaskIsRefusedBesideALostRolesStart(t *testin
 		aLinter := taskRoleRun(t, pool, engine, key, "a", "linter")
 		mustTake(t, "a's linter's fail naming step 1", complete(t, pool, engine, "a-linter-fail",
 			stepDone(key, "linter", aLinter.Claim, "a", aLinter.Entry.Entry, "fail", "Lint of a failed.", 1)))
-		if starts := roleStartsOf(t, pool, key, deploymentChecker); len(starts) != checkers {
-			t.Fatalf("a's linter's fail started the checker %+v, want no new start: the deployment no longer defines it", starts[checkers:])
-		}
-		const why = "step 1 names the role checker, which the deployment no longer defines; no agent starts for it until the " +
-			"deployment's `roles` setting defines the role again, or the owner gives the step another role"
-		if errors := startErrorsOf(t, pool, key); !slices.Equal(errors, []string{why}) {
-			t.Fatalf("the start errors of %s = %q, want the one refusal %q", key, errors, why)
-		}
+		assertStartRefused(t, pool, engine, key, deploymentChecker, 1, checkers, checkerRefused(1))
 		aOwed := fmt.Sprintf("%s/a/1/checker/%d", key, max(aFirst, bFirst)+1)
 		bLinter := fmt.Sprintf("%s/b/2/linter/%d", key, taskRoleRun(t, pool, engine, key, "b", "linter").Entry.Entry)
 		if owed := openStepSubjects(t, pool, key); !slices.Equal(owed, []string{aOwed, bLinter}) {
@@ -275,7 +222,7 @@ func TestACompletionOfAStepBehindItsTaskIsRefusedBesideALostRolesStart(t *testin
 	t.Run("control: a held start", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
-		engine := deploymentEngine()
+		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Admitted)
 		key := root.Key
 		seedSlot(t, pool, record.Slot{Issue: key, Index: 0})

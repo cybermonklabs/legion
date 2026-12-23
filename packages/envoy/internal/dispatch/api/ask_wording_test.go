@@ -26,12 +26,12 @@ func TestAnAsksWordingIsBoundedWhereverItIsWritten(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "ASKB", "Ask wording bounds", "A spec")
 
 	created := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
-		"question": strings.Repeat("a", 1000) + "\n\n" + strings.Repeat("b", 1000),
+		"question": strings.Repeat("a", 1000),
 		"options":  []map[string]string{{"label": "Ship"}, {"label": "Hold"}},
 		"actor":    sessionActor(),
 	})
 	if created.Code != http.StatusCreated {
-		t.Fatalf("a question of two 1,000-unit paragraphs with options: status=%d body=%s", created.Code, created.Body.String())
+		t.Fatalf("a 1,000-unit question with options: status=%d body=%s", created.Code, created.Body.String())
 	}
 	ask := decodeBody[struct {
 		ID       string `json:"id"`

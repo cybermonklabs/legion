@@ -7,13 +7,22 @@
 # row count), rows/<identity>.seconds (the seconds the run took) and its two row lists,
 # rows/<identity>.selection.jsonl and rows/<identity>.ran.jsonl (scripts/row-lists.ts).
 #
-# Run from packages/design, by the target (a test-browser leg, whose image holds the browsers at
-# PLAYWRIGHT_BROWSERS_PATH), or by hand with TEST_UNDECLARED_OUTPUTS_DIR and TEST_TMPDIR set.
+# Run from packages/design. Bazel supplies both browsers; the optional argument names its WebKit
+# tree. A manual run can omit it to use the Playwright install.
 set -euo pipefail
 
 leg=design-consumer-shard-1
 out=${TEST_UNDECLARED_OUTPUTS_DIR:?the target sets the undeclared outputs directory}
 work=${TEST_TMPDIR:?the target sets its temporary directory}
+if (($# != 0)); then
+  webkit_config=${TEST_SRCDIR:?Bazel must provide the runfiles directory}/$1
+  webkit=("${webkit_config%/*}"/webkit-*/pw_run.sh)
+  if ((${#webkit[@]} != 1)) || [[ ! -x ${webkit[0]} ]]; then
+    echo "consumer-browser.sh: expected one executable WebKit launcher next to $webkit_config" >&2
+    exit 2
+  fi
+  export DESIGN_CONSUMER_WEBKIT=${webkit[0]}
+fi
 mkdir -p "$out/blob-report" "$out/rows"
 export PLAYWRIGHT_BLOB_OUTPUT_DIR="$out/blob-report"
 export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-$leg.zip"

@@ -1,10 +1,5 @@
 package docs
 
-// The compaction sweep: the hourly pass over every document with rows to fold, as
-// doc_compaction_owed names them, which compacts what the compaction queue never saw or let go -
-// the rooms a restart, a Shutdown or a Quiesce dropped from it, and the documents another process
-// wrote and never loaded here.
-
 import (
 	"context"
 	"fmt"
@@ -17,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// compactionSweepLease names the lease a sweep pass runs under, and compactionSweepPeriod the
-// period one pass serves in production (duty.Exclusive): a pass reads the rows of every document
-// with rows to fold, so two envoy-dispatch processes sweeping, or one process sweeping again after
-// a restart, inside one aligned hour is that whole read again for what the queue already compacts.
 const (
 	compactionSweepLease  = "document-compaction"
 	compactionSweepPeriod = time.Hour
@@ -49,16 +40,6 @@ func (s *Service) RunCompactionSweepEvery(ctx context.Context, period time.Durat
 	duty.RunLeasedTo(ctx, s.logger, leases, compactionSweepLease, period, duty.TickAtStart, s.compactionSweepPass)
 }
 
-// compactionSweepPass lists the documents with rows to fold (compactionCandidates) and tries each
-// one's compaction as the queue's check does (tryCompaction): compacted when due, under the tail
-// rule and without waiting for its lock, one at a time on the compaction pool. The list is read
-// whole before the first compaction, so no cursor holds a connection while one runs. A listed
-// document with no row after its first - one a prune left, or one another process compacted - is
-// taken off the list (forgetCompactionCandidate). A try that should be made
-// again later - a compaction that found the room's lock held or another writer changing its rows
-// (compactBusy, compactDropped), or a check or compaction that failed - is handed to this service's
-// compaction queue rather than retried here: the queue retries it with backoff, and the pass goes
-// on to the next document. It ends at the document it is on once ctx ends.
 func (s *Service) compactionSweepPass(ctx context.Context) {
 	pool, err := s.store.Pool.Compaction()
 	if err != nil {
@@ -108,10 +89,6 @@ func (s *Service) compactionSweepPass(ctx context.Context) {
 		"forgotten", forgotten)
 }
 
-// compactionCandidates lists every document doc_compaction_owed names: the documents an append
-// gave a row after their first that no compaction has folded since (appendUpdatesStatement,
-// through appendWrites; writeCompaction). It reads that table alone, so the pass reads no row of a
-// document with nothing to fold, and it drains the list before it returns.
 func compactionCandidates(ctx context.Context, pool *pgxpool.Pool) ([]string, error) {
 	rows, err := pool.Query(ctx, `select artifact_id::text from doc_compaction_owed`)
 	if err != nil {
@@ -126,11 +103,6 @@ func compactionCandidates(ctx context.Context, pool *pgxpool.Pool) ([]string, er
 
 const warnCompactionForget = "dispatch: take a document with nothing to fold off the compaction sweep's list"
 
-// forgetCompactionCandidate takes room off the sweep's list when it holds no row after its first,
-// and reports whether it did. It deletes in one transaction on pool under the document's lock
-// (lockDocumentRoom), which every append that names a document takes too, so an append committing
-// meanwhile either committed before the delete reads the rows, which then keeps the entry, or
-// names the document again after it.
 func forgetCompactionCandidate(ctx context.Context, pool *pgxpool.Pool, room string) (bool, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {

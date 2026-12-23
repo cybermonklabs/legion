@@ -24,9 +24,6 @@ func check(args []string) error {
 	if len(args) != 1 {
 		return fmt.Errorf("usage: seaweedready <S3 port>")
 	}
-	// Match runner/service_instance.go:113-155 in rules_itest 0.0.61: the default
-	// transport and redirect policy, a 50 ms timeout, GET, and HTTP 200 or 204.
-	// Close rather than read the response body; a close error is logged, not a refusal.
 	client := http.Client{Timeout: 50 * time.Millisecond}
 	response, err := client.Get("http://127.0.0.1:" + args[0] + "/")
 	if err != nil {
@@ -48,8 +45,6 @@ func check(args []string) error {
 		return fmt.Errorf("TEST_TMPDIR is unset, so the server's timing handoff cannot be read")
 	}
 	cluster := filepath.Join(tmp, "seaweedfs")
-	// Serialize passing rechecks: none may return success before the first has appended.
-	// The starter keeps this lock file across restarts, and clears only the result markers.
 	lock, err := os.OpenFile(cluster+".timing-lock", os.O_WRONLY|os.O_CREATE, 0o600)
 	if err != nil {
 		return err
@@ -63,8 +58,6 @@ func check(args []string) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	// A measurement failure is permanent for this start. Retrying health checks must not
-	// hide an append error or emit a second pair after a result marker could not be written.
 	failed := func(err error) error {
 		if markErr := os.WriteFile(cluster+".timing-error", []byte(err.Error()), 0o600); markErr != nil {
 			return fmt.Errorf("%w; record that timing failure: %v", err, markErr)

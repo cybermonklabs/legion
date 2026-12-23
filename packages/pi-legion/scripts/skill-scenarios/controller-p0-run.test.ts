@@ -124,7 +124,7 @@ interface RigBuild {
 }
 
 /** rig.sh's own build of NAME, `go build PKG` in packages/envoy (rig_program), which builds ./cmd/dispatch
- *  with -tags testhooks, the test server every launcher of one builds. */
+ *  with -tags testhooks. */
 function envoyBuild(name: string, pkg: string, slowestMs: number): RigBuild {
   const tags = pkg === "./cmd/dispatch" ? ["-tags", "testhooks"] : [];
   return {

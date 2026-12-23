@@ -12,6 +12,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/issues", Auth: authAny, Versions: onlyV2,
+		Sight: sightOpenOnly,
 		Description: fmt.Sprintf("Create an issue, a bearer naming its session in actor: a "+
 			"native issue in project, or one imported from a GitHub owner/repo#n named in external into project. Every "+
 			"create names its project, an import included: external with no project, or an empty one, is 400 "+
@@ -39,7 +40,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"most like the new issue with each ask item's answer state, words to search with by hand (search_query), and "+
 			"under force the near copies forced past (title_matches). A dependency in needs or blocked_by that would make the new issue wait on "+
 			"itself through its parent is 409 ISSUE_CYCLE. A priority of 0 needs the p0 scope or the project's "+
-			"registered controller on its own broker credential. "+
+			"registered controller on its own broker credential; Dispatch binds a controller for P0 only when its "+
+			"project's daemon, running under dispatch_token_broker with controller_p0 on, publishes it. "+
 			"A create that names priority 0 without either authority is 403 OAUTH_SCOPE_REQUIRED naming p0, under "+
 			"a WWW-Authenticate challenge for p0, and writes nothing. A person at a browser holds p0, a personal token "+
 			"holds it only where its maker gave it, a Dispatch sign-in's token only where its person ticked it, and a "+
@@ -51,7 +53,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"must prove the registered session. The parent's architect must be a session in one of the parent's own "+
 			"architect rows of issue_role_session_holders (PUT /api/v2/issues/{key}/role-holder-session-set), in whatever project the "+
 			"parent is. If that project requires proven sessions, the architect's credential must prove that "+
-			"session. An architect further above, a holder of another role of the parent and the parent's claim "+
+			"session and the daemon must have published the holder with its own proved session. "+
+			"An architect further above, a holder of another role of the parent and the parent's claim "+
 			"holder do not qualify as the parent's architect. Without the p0 scope or either exception, Dispatch "+
 			"returns 403 OAUTH_SCOPE_REQUIRED with a WWW-Authenticate challenge for p0 before the near-copy check "+
 			"and writes nothing. A parent that does not exist, or one of a private project that the credential "+

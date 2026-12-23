@@ -22,7 +22,7 @@ func TestTheBotLogsTheCausesTheGateNames(t *testing.T) {
 			Results: func(context.Context, string, string, string, string, int, SnapshotChecks) (IssueResults, error) {
 				return answer, nil
 			}}
-		if _, err := b.readIssue(t.Context(), "acme/widgets", pr, "aaaa", "", nil); err != nil {
+		if _, err := b.readIssue(t.Context(), "acme/widgets", pr, "aaaa", ""); err != nil {
 			t.Fatalf("read the issue's results: %v", err)
 		}
 		return logged.String()

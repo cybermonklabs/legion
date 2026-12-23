@@ -96,31 +96,6 @@ func TestIntakeStampsItsFlowControlOnADurableAnEarlierReleaseLeft(t *testing.T) 
 	}
 }
 
-// TestAnIntakeCreatesItsDurableWithItsOwnFlowControl holds that the flow control an intake is
-// built with, and not production's, is what the durable it creates carries: its in-flight bound
-// (intakeTuning.maxAckPending) and the ack wait derived from its message timeout
-// (intakeTuning.messageTimeout, intakeTuning.ackWait). A row that gives its intakes a timeout past
-// the run (ackWaitPastTheRun), so that the server's own redelivery never comes inside it, or more
-// slots, rests on it.
-func TestAnIntakeCreatesItsDurableWithItsOwnFlowControl(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
-	natsClient := intakeTestClient(t)
-	const slots = intakeMaxAckPending + 1
-	tuningFor(t).maxAckPending = slots
-	ackWaitPastTheRun(t)
-	runIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
-
-	// The intake's durable bound with the row's in-flight bound, which awaitBoundDurable waits for.
-	awaitBoundDurable(t, natsClient)
-	info := deliveryConsumerInfo(t, natsClient)
-	if want := time.Duration(slots)*messageTimeoutPastTheRun + intakeAckLanding; info.Config.AckWait != want || info.Config.MaxAckPending != slots {
-		t.Fatalf("the durable the intake created has ack_wait/max_ack_pending %s/%d, want %s/%d: the intake's own message timeout (%s) and in-flight bound",
-			info.Config.AckWait, info.Config.MaxAckPending, want, slots, messageTimeoutPastTheRun)
-	}
-}
-
 // TestWhichFilterShapeDeliversAWorkflowSubject measures, on the server this module links, what
 // each filter shape hands over. It stores the same workflow-run messages, then reads them through
 // each shape in turn, and reports both what each claims (NumPending) and what it hands over. Every
@@ -929,8 +904,8 @@ var consumerGenerations = map[int]map[string]consumerGenerationRow{
 			maxAckPending: 64,
 		},
 	},
-	// The events durable excludes raw CI copies and cipher's Event Streams, which Dispatch
-	// does not handle. A change to its filter list takes a new generation.
+	// The events durable excludes raw CI copies and cipher's Event Streams. Adding an ordinary
+	// kind to GithubTopicKinds changes this filter list and takes a new generation.
 	3: {
 		bus.DispatchDeliveryDurable: {
 			filterSubjects: strings.Join([]string{

@@ -204,7 +204,7 @@ func TestARetryWhoseGrantEndedBeforeItsCheckGivesBackWhatItMinted(t *testing.T) 
 							return nil
 						}
 						if end == "revoke" {
-							return m.RevokeGrant(ctx, grantID, enr)
+							return m.RevokeGrant(ctx, grantID, enr, nil)
 						}
 						_, err := m.Store.Pool.Exec(ctx, `update grants set expires_at=now()-interval '1 second' where id=$1`, grantID)
 						return err

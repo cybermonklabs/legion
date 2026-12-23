@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -54,7 +55,7 @@ func (b *liveDispatch) showResults(answer dispatch.IssueResults) {
 }
 
 // serveVerification answers the close read's two reads of the Verification document a shown
-// results answer names (dispatch.Client's ApprovedVersionBefore and PlanDocument), as Dispatch
+// results answer names (dispatch.Client's ApprovedVersionBefore and VersionBlocks), as Dispatch
 // answers for a document whose version 1 a person approved and that holds no check block, and
 // says whether it did; every other request is the caller's. The close read reads the document's
 // approval (approve) first.
@@ -214,7 +215,7 @@ func TestTheDaemonsStatusWritesOfOneIssueEachLandOnTheLiveBoard(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		records := record.NewStore()
 		seedPlanningRoot(t, pool, records, issue)
-		return board, &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: dispatch.New(board.url, nil),
+		return board, &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: dispatch.New(board.url, api.DaemonAPIVersion(), nil),
 			now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	}
 	write := func(t *testing.T, runner *outbox, issue, status, observed string) {

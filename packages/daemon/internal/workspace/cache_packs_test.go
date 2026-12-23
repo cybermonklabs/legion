@@ -24,10 +24,10 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/repocache/fakegcs"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// testPacksBucket is the bucket the stand-in cache keeps its packs in: the placeholder bucket the
-// double's fixtures name.
+// testPacksBucket is the placeholder bucket the stand-in cache keeps its packs in.
 const testPacksBucket = "example-legion-packs"
 
 // testPacksPrefix is every object name of acme/widgets in the bucket begins with.
@@ -300,7 +300,12 @@ func (c *packsCache) elsewhere(t *testing.T, serve func(w http.ResponseWriter, r
 		w.WriteHeader(http.StatusOK)
 		serve(w, r, body)
 	}))
-	t.Cleanup(server.Close)
+	t.Cleanup(func() {
+		// Close waits for every handler in flight, and a stalled one returns only once its
+		// connection ends: sever them first, and bound the wait for the rest.
+		server.CloseClientConnections()
+		testwait.Returns(t, "the bucket double's handlers to return", server.Close)
+	})
 	return server.Listener.Addr().String()
 }
 

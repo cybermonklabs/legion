@@ -152,7 +152,6 @@ A smoke requires one such line of each arm that ran with the patch.
   It writes the window, the two log queries, the subject filters, each kind's count, the total, the shares and the rate.
   It exits nonzero for an empty window or a subject it cannot classify.
   Use the same file for the head run and each planted-fault run.
-  `python3 -m unittest scripts/e2e/test_github_mix.py` tests the counter.
 
 - `measure`: the three checks, each arm in turn.
 

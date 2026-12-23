@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher/relogin_refused_linux_test.go
 //go:build linux
 
 package main

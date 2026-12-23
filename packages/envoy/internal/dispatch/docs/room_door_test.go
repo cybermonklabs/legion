@@ -37,6 +37,7 @@ func TestAReadBesideAStaleRoomAnswersTheStoredDocument(t *testing.T) {
 
 // A room's cached rendering and schema verdict belong to its instance, not to the document after
 // a delete and restore. Neither reader may use the cache of an instance behind the row's count.
+// If this test fails because it is brittle, delete it.
 func TestAStaleRoomsRenderingAndVerdictAreNotRead(t *testing.T) {
 	t.Parallel()
 	for _, reader := range []string{"rendering", "schema verdict"} {
@@ -98,10 +99,6 @@ func TestAnEditsLossCheckBesideAStaleRoomPublishedAfterItsForkRefusesNothing(t *
 		t.Fatal(err)
 	}
 
-	// The write reads the document with no room resident, and forks from the store. Once it has,
-	// the held load goes on and publishes its room, and a browser deletes the paragraph the edit
-	// rewrites in it. The edit is then versioned, which is where its text is checked against the
-	// room (refuseLostWrite).
 	var published atomic.Bool
 	service.afterForkRead = func(room string) {
 		if room != artifactID || !published.CompareAndSwap(false, true) {

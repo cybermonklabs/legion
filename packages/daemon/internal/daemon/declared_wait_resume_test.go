@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // An implementer that declared a wait and whose process then ends is down while its wait's time
@@ -53,7 +54,7 @@ func TestAWorkerDownAtItsWaitsTimeIsWokenInItsSessionWithItsNextCheck(t *testing
 		Locator: *machine.Claim().Locator, Kind: runtime.Gone, At: r.clock.Now()}}); err != nil {
 		t.Fatalf("end the implementer's process: %v", err)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
 	r.clock.advance(2 * time.Hour)
 	r.drain()
 	r.bringUp(token, session)

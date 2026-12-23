@@ -284,8 +284,12 @@ func TestHeldCIWritePrecedesOptionalCopy(t *testing.T) {
 				}
 				return
 			}
-			if len(publisher.published) != 1 || publisher.published[0].Topic != topic {
-				t.Fatalf("publishes = %+v, want one attempt on %s", publisher.published, topic)
+			wantPublishes := 2
+			if row.copyErr != nil {
+				wantPublishes = 1
+			}
+			if len(publisher.published) != wantPublishes || publisher.published[0].Topic != topic {
+				t.Fatalf("publishes = %+v, want %d starting on %s", publisher.published, wantPublishes, topic)
 			}
 			copyLine := "github published "
 			if row.copyErr != nil {

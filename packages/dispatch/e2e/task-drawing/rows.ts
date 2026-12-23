@@ -16,6 +16,7 @@ import {
   createIssueArtifact,
   createMessage,
   createProject,
+  seedAskWithQuestion,
 } from "../api";
 import { webDistOf } from "../harness-processes";
 import { searchable } from "../search";
@@ -228,7 +229,7 @@ export async function seedAsks(fixtures: readonly DrawingFixture[]): Promise<See
   const issue = await createIssue({ force: true, project: PROJECT, title: "Drawn questions" });
   const asks: SeededAsk[] = [];
   for (const fixture of fixtures) {
-    const ask = await createAsk(issue.key, { question: fixture.markdown }, asker);
+    const ask = await seedAskWithQuestion(issue.key, { question: fixture.markdown }, asker);
     asks.push({ fixture, id: ask.id });
   }
   return asks;
@@ -299,13 +300,13 @@ export async function seedOriginAsks(
   }
   for (const name of names) {
     const source = askSource(originCase(name).source);
-    const ask = await createAsk(owner.key, {
+    const ask = await seedAskWithQuestion(owner.key, {
       question: source.question,
       ...(source.options === undefined ? {} : { options: [...source.options] }),
     });
     if (source.answer !== undefined) {
       await answerAsk(ask.id, {
-        expected_edited_at: null,
+        expected_edited_at: ask.edited_at ?? null,
         selected: [...source.answer.selected],
         ...(source.answer.text === undefined ? {} : { text: source.answer.text }),
       });

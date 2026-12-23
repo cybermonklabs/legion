@@ -459,7 +459,7 @@ func TestEachMergeOpensItsOwnProductionCheck(t *testing.T) {
 				}
 				var runs []record.SuperviseRequest
 				for _, start := range all {
-					if record.WhyLookDoesNotHold(&done, &check, supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, start.LookID) == "" {
+					if record.LookHolds(&done, &check, start.Role, supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, start.LookID) {
 						runs = append(runs, start)
 					}
 				}

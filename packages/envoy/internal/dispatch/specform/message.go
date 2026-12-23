@@ -83,7 +83,43 @@ func UnreadListFinding(document string, version int, issue, cause string) Findin
 		Detail: fmt.Sprintf("Dispatch cannot read this approved version (%s), so it cannot compare its terms with the definitions of this request. "+
 			"Write a new version of that document and request its approval. "+
 			"If Dispatch refuses that request for the same reason, write that version with no definition first", cause),
+		Issue: issue,
 	}
+}
+
+// WithheldFrom is the finding as it is told to reader, who may not read the other document it
+// names (Issue): "you", or "some readers of this request" for words every reader of a request
+// reads alike, which a full member who reads that document reads too. Its own text stays, so the
+// reader learns which of its texts breaks the form, and the words that name that document are
+// replaced by words that name none, which say that a document reader may not read is the cause:
+// the detail of a second definition, which for a term line outside Terms keeps that line's own
+// cause, and the node, the place and the detail of an approved version Dispatch cannot read, whose
+// node is that document's name (UnreadListFinding). A finding of no other document is itself.
+func (f Finding) WithheldFrom(reader string) Finding {
+	if f.Issue == "" {
+		return f
+	}
+	hidden := "a document under the root that " + reader + " may not read"
+	switch {
+	case f.Rule == ruleTermSecondDefinition && f.Kind == KindTermLine:
+		f.Detail = "an approved " + strings.TrimPrefix(hidden, "a ") + " defines this term. " +
+			"This line has the form of a definition, but it is not under a heading Terms. If it is no definition, change its form. " +
+			"If it is a definition, use another term, or ask a person who may read that document to change the definition there"
+	case f.Rule == ruleTermSecondDefinition:
+		f.Detail = "an approved " + strings.TrimPrefix(hidden, "a ") + " already defines this term. " +
+			"Use another term, or ask a person who may read that document to change the definition there"
+	case f.Rule == ruleUnreadable:
+		f.Node = "that " + reader + " may not read"
+		f.Where = "an approved version under the root"
+		f.Detail = "Dispatch cannot read an approved version of " + hidden + ", " +
+			"so it cannot compare its terms with the definitions of this request. " +
+			"Ask a person who may read that document to write a new version of it"
+	default:
+		f.Node, f.Where = "that "+reader+" may not read", "a version under the root"
+		f.Detail = hidden + " is part of this finding"
+	}
+	f.Issue = ""
+	return f
 }
 
 func refusal(head string, findings []Finding, total int, more string, notes []string, next string) Words {
