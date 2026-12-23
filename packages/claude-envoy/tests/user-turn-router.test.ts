@@ -164,17 +164,18 @@ const PICTURE = `dispatch://agent/${SESSION}/artifact/blue-png@v1`
 /** Bytes that start as a PNG's do: a picture read takes a picture's type from its first bytes. */
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2])
 
+/** The envelope of a person's Send of `body`. An `eventId` of null leaves the envelope with none. */
 function personSends(
   body: string,
   overrides: {
     readonly mode?: "aside" | "steer" | "btw"
     readonly attempt?: number
-    readonly eventId?: string
+    readonly eventId?: string | null
     readonly messageId?: string
   } = {},
 ): string {
   return JSON.stringify({
-    event_id: overrides.eventId ?? "evt-send",
+    ...(overrides.eventId === null ? {} : { event_id: overrides.eventId ?? "evt-send" }),
     source: "dispatch",
     source_event_id: "src-send",
     topic: DIRECT,
@@ -3177,6 +3178,177 @@ test("in a terminal session, a Send whose write the mod failed after it may have
     expect(handedOver(live)).toEqual([MESSAGE])
   } finally {
     await live.session.close()
+  }
+})
+
+/** Ends a terminal session on `directory`, at the clock `now`, whose mod's answer to the write of
+ *  `MESSAGE` was lost (`ModRequestUnansweredError`), as a plugin that restarts there while Claude
+ *  Code and the mod run on leaves its turn file: the record stays handed, with what its handed save
+ *  kept of the frame. */
+async function unansweredThenEnded(directory: string, now: () => number): Promise<void> {
+  const write = lateAnswer()
+  const first = await sameWordsSession([write.answer], { directory, now })
+  try {
+    const sending = first.send(MESSAGE)
+    await waitFor(async () => first.mod.madeOf("session.message").length === 1, "the write")
+    write.late()
+    await expect(sending).rejects.toThrow(ModRequestUnansweredError)
+  } finally {
+    await first.session.close()
+  }
+  resetUserTurnAcceptsForTests()
+}
+
+/** Drops the Envoy event id the record of `MESSAGE`'s attempt 1 saved, as an earlier release that
+ *  saved none leaves the record. */
+async function eventIdDropped(directory: string): Promise<void> {
+  const file = userTurnStateFile(directory, SESSION)
+  const saved = await readUserTurnState(file)
+  const attempts = (saved.attempts ?? []).map(({ event_id: _event, ...attempt }) => attempt)
+  await writeFile(file, `${JSON.stringify({ ...saved, attempts })}\n`)
+}
+
+// A terminal Send whose write the mod never answered, as where the server's link closed before its
+// answer, then a restart of the plugin alone while Claude Code and the mod run on. The handed save
+// kept the frame's Envoy event id, and the frame that comes back carries it, so the mod's
+// write-once record of that event covers a second write: the frame hands the Send over again, and
+// nothing posts. Control: a handed save that keeps no event id (`event-id-unsaved`).
+test("in a terminal session, a Send whose write the mod never answered is handed over again after a plugin restart by a frame of the event id its handed save kept", async () => {
+  const key = `${MESSAGE}#1`
+  const directory = turnDirectory()
+  await unansweredThenEnded(directory, () => 1_000_000)
+  const saved = await readUserTurnState(userTurnStateFile(directory, SESSION))
+  expect(saved.attempts?.find((attempt) => attempt.key === key)).toMatchObject({
+    state: "handed",
+    event_id: `evt-${MESSAGE}`,
+  })
+  const restarted = await sameWordsSession([], { directory, now: () => 1_000_001 })
+  try {
+    expect(await restarted.send(MESSAGE)).toBe(true)
+    await restarted.session.router.idle()
+    expect(handedOver(restarted)).toEqual([MESSAGE])
+    expect(restarted.session.replies).toEqual([])
+  } finally {
+    await restarted.session.close()
+  }
+})
+
+/** The frames after a plugin restart that the mod's write-once record of the Send's first write
+ *  cannot be shown to cover, each with the Envoy event id it carries, and whether the record saved
+ *  that write's event id. */
+const UNCOVERED_FRAMES = [
+  ["carries no event id", null, true],
+  ["carries a new event id", "evt-recovered", true],
+  ["comes for a record an earlier release saved with no event id", `evt-${MESSAGE}`, false],
+] as const
+
+// The same Send, whose frame after the restart the mod's write-once record cannot be shown to
+// cover: with no event id the mod writes with no guard, under a new one it finds no record, and a
+// record an earlier release saved names no event. The frame hands nothing over, and the Send's
+// cannot-tell reply waits for its bound from the wait start its record saved: none before, one at
+// the first pass at it, and none after. Control: today's hand-over of any such frame
+// (`frame-hands-over-uncovered`).
+test.each(UNCOVERED_FRAMES)(
+  "in a terminal session, after a plugin restart, a frame that %s of a Send whose write the mod never answered hands nothing over, and the Send gets its cannot-tell reply at its bound, and none before",
+  async (_name, eventId, keptEventId) => {
+    const directory = turnDirectory()
+    await unansweredThenEnded(directory, () => 1_000_000)
+    if (!keptEventId) await eventIdDropped(directory)
+    let clock = 1_000_001
+    const restarted = await sameWordsSession([], { directory, now: () => clock })
+    try {
+      await expect(
+        restarted.session.router.route(
+          frame(personSends("ship it", { messageId: MESSAGE, eventId })),
+        ),
+      ).rejects.toThrow()
+      await restarted.session.recover()
+      await restarted.session.router.idle()
+      expect(handedOver(restarted)).toEqual([])
+      expect(cannotTellOn(restarted, MESSAGE)).toBe(0)
+      clock = 1_000_000 + UNKNOWN_SEND_BOUND_MS - 1
+      await restarted.session.recover()
+      await restarted.session.router.idle()
+      expect(cannotTellOn(restarted, MESSAGE)).toBe(0)
+      clock += 1
+      await restarted.session.recover()
+      await restarted.session.router.idle()
+      expect(cannotTellOn(restarted, MESSAGE)).toBe(1)
+      await restarted.session.recover()
+      await restarted.session.router.idle()
+      expect(cannotTellOn(restarted, MESSAGE)).toBe(1)
+      expect(handedOver(restarted)).toEqual([])
+    } finally {
+      await restarted.session.close()
+    }
+  },
+)
+
+// The same uncovered frame, after which the Send awaits a row of its words again, as a Stop's
+// unknown mark restored by a restart does: such a row then comes before the Send's bound, goes to
+// it with one write receipt and one take, and no cannot-tell reply comes. Control: an uncovered
+// frame that leaves the Send among the Sends of its words in flight, late, so a row of them is no
+// Send's (`uncovered-awaits-no-words`).
+test.each(UNCOVERED_FRAMES)(
+  "in a terminal session, after a plugin restart, a frame that %s of a Send whose write the mod never answered hands nothing over, and a row of its words then gets one write receipt and one take",
+  async (_name, eventId, keptEventId) => {
+    const directory = turnDirectory()
+    const { takes, taken } = markedTakes(directory)
+    await unansweredThenEnded(directory, () => 1_000_000)
+    if (!keptEventId) await eventIdDropped(directory)
+    const restarted = await sameWordsSession([], { directory, taken, now: () => 1_000_001 })
+    try {
+      await expect(
+        restarted.session.router.route(
+          frame(personSends("ship it", { messageId: MESSAGE, eventId })),
+        ),
+      ).rejects.toThrow()
+      restarted.append("row-late")
+      await restarted.session.recover()
+      await restarted.session.router.idle()
+      expect(restarted.receipts).toEqual([MESSAGE])
+      expect(takes).toEqual([{ sessionId: SESSION, messageId: MESSAGE }])
+      expect(cannotTellOn(restarted, MESSAGE)).toBe(0)
+      expect(handedOver(restarted)).toEqual([])
+    } finally {
+      await restarted.session.close()
+    }
+  },
+)
+
+// The mod answered the write with a failure after which it may have written: its engine took the
+// prompt and then its submit threw, and the mod kept no write-once record of the event. After a
+// plugin restart, the frame that comes back carries the write's own event id and still hands
+// nothing over, since only a write no answer of the mod came for leaves the mod's record of it, and
+// the Send gets its cannot-tell reply at its bound. Control: a frame of the kept event id handed
+// over again whatever the mod answered (`same-event-hands-over`).
+test("in a terminal session, after a plugin restart, a frame of the event id a Send's handed save kept hands nothing over where the mod answered the write with a failure after which it may have written, and the Send gets its cannot-tell reply at its bound", async () => {
+  const directory = turnDirectory()
+  const first = await sameWordsSession([failedWrite(SUBMIT_THREW, "maybe")], {
+    directory,
+    now: () => 1_000_000,
+  })
+  try {
+    await expect(first.send(MESSAGE)).rejects.toThrow(SUBMIT_THREW)
+  } finally {
+    await first.session.close()
+  }
+  resetUserTurnAcceptsForTests()
+  let clock = 1_000_001
+  const restarted = await sameWordsSession([], { directory, now: () => clock })
+  try {
+    await expect(restarted.send(MESSAGE)).rejects.toThrow()
+    await restarted.session.recover()
+    await restarted.session.router.idle()
+    expect(handedOver(restarted)).toEqual([])
+    expect(cannotTellOn(restarted, MESSAGE)).toBe(0)
+    clock = 1_000_000 + UNKNOWN_SEND_BOUND_MS
+    await restarted.session.recover()
+    await restarted.session.router.idle()
+    expect(cannotTellOn(restarted, MESSAGE)).toBe(1)
+    expect(handedOver(restarted)).toEqual([])
+  } finally {
+    await restarted.session.close()
   }
 })
 

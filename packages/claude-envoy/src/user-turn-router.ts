@@ -77,6 +77,7 @@ import {
   type CannotTellCause,
   type CardInput,
   type CommandInput,
+  type DecideInput,
   type Decision,
   decide,
   type FrameAnswer,
@@ -460,6 +461,12 @@ class ReplyNotRecordedError extends Error {
       { cause },
     )
   }
+}
+
+/** The frame whose envelope is `envelope`, as `decide` reads it: the Envoy event id it carries,
+ *  where it carries one. */
+function eventFrame(envelope: RenderInboundResult["envelope"]): NonNullable<DecideInput["frame"]> {
+  return envelope?.event_id === undefined ? {} : { eventId: envelope.event_id }
 }
 
 /** The message `messageId` in Dispatch's `thread`: its root, or else the first reply with that
@@ -2234,12 +2241,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   }
 
   /** The answer every caller in a session that keeps records reads for the attempt `key` names
-   *  (`decide`), with what this process holds of it (`live`, `liveOf` where not given). Read inside
-   *  an action on the attempt (`actOnAttempt`). */
+   *  (`decide`), with what this process holds of it (`live`, `liveOf` where not given), for the frame
+   *  `frame` where a frame asks. Read inside an action on the attempt (`actOnAttempt`). */
   const decisionOf = (
     records: RecordTurnState,
     key: string,
     live: Live = liveOf(records, key),
+    frame?: DecideInput["frame"],
   ): Decision => {
     const card = cardOf(key)
     const messageId = parseAttemptKey(key)?.messageId
@@ -2251,18 +2259,32 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       cardRow:
         card !== "none" && messageId !== undefined && records.unkeyedRowOf(messageId) !== undefined,
       ...(paneWordsTake ? { unguardedPane: true } : {}),
+      ...(inPane ? {} : { modHost: true }),
+      ...(frame === undefined ? {} : { frame }),
       replyWaits: (cause) => replyWaits(key, cause),
     })
   }
 
-  /** What a frame does with the attempt `key` names (`decide`), for either kind of session: by its
-   *  record's decision (`decisionOf`), or, beside a bridge that takes receipts, by the facts the
-   *  state keeps beside its receipt and this process's hold of its Send. Read inside an action on
-   *  the attempt (`actOnAttempt`), or before a frame's accept (`prepare`). */
-  const frameOf = (key: string): FrameAnswer =>
+  /** What the frame `frame` does with the attempt `key` names (`decide`), for either kind of
+   *  session: by its record's decision (`decisionOf`), or, beside a bridge that takes receipts, by
+   *  the facts the state keeps beside its receipt and this process's hold of its Send. Read inside
+   *  an action on the attempt (`actOnAttempt`), or before a frame's accept (`prepare`). */
+  const frameOf = (key: string, frame: DecideInput["frame"]): FrameAnswer =>
     state.kind === "record"
-      ? decisionOf(state, key).frame
+      ? decisionOf(state, key, undefined, frame).frame
       : decide({ receipts: state.receiptFacts(key), holds: holdsAttempt(key) }).frame
+
+  /** Sets the terminal Send of the attempt `key` awaiting a row of its words again (`awaitWordsOf`)
+   *  where a frame of it after a restart finds its handed record one the mod's write-once record
+   *  cannot be shown to cover (`decide` answers `wait` until the Send's bound): its write may have
+   *  run, and such a row decides it, as one decides a Stop's unknown mark the restore restored. */
+  const awaitWordsOfUncovered = (records: RecordTurnState, key: string): void => {
+    const record = records.record(key)
+    const live = liveOf(records, key)
+    if (inPane || record?.state !== "handed" || (record.links?.length ?? 0) > 0) return
+    if (live.holds || live.restoreReadPending) return
+    awaitWordsOf(key)
+  }
 
   /** Saves again the mark of the Send of the attempt `key` names that the mod took as a prompt
    *  (`RecordTurnState.promptTaken`), before a frame of it is acknowledged: the frame that first
@@ -2821,7 +2843,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
      *  Send whose write receipt is still to be posted once the attempt is free again, and "taken"
      *  for the rest. Undefined where none stands. */
     const settleSavedByReceipts = (): "written" | "taken" | undefined => {
-      const frame = frameOf(key)
+      const frame = frameOf(key, eventFrame(envelope))
       if (frame !== "take" && frame !== "taken") return undefined
       startHandoff()
       return frame === "take" ? "written" : "taken"
@@ -2906,7 +2928,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           if (saved !== undefined) return saved
           // A card this session keeps is an attempt Dispatch accepted with no write receipt, which
           // its frame hands over as it accepted it.
-          const frame = decisionOf(records, key).frame
+          const frame = decisionOf(records, key, undefined, eventFrame(envelope)).frame
           if (frame !== "hand-over" && frame !== "card") {
             throw new UserTurnAcceptanceUnresolvedError(delivery, nativeUnknownReason(state, key))
           }
@@ -2924,6 +2946,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             key,
             waitSince,
             inboxRows === undefined || paneWordsTake ? wordsKey(turn.body) : undefined,
+            envelope?.event_id,
           )
           const withdrawnMeanwhile = state.withdrawal(key)
           if (withdrawnMeanwhile !== undefined) return withdrawnOutcome(withdrawnMeanwhile)
@@ -2974,7 +2997,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         if (withdrawal !== undefined) return withdrawnOutcome(withdrawal)
         const saved = settleSavedByReceipts()
         if (saved !== undefined) return saved
-        if (frameOf(key) !== "hand-over") {
+        if (frameOf(key, eventFrame(envelope)) !== "hand-over") {
           throw new UserTurnAcceptanceUnresolvedError(delivery, nativeUnknownReason(state, key))
         }
         // A restarted process bounds the Send's cannot-tell reply by this start
@@ -3793,7 +3816,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  reach one answer for one file. Nothing is handed over here. Undefined where the caller does
    *  nothing.
    *
-   *  Where records are kept, the attempt's decision (`decisionOf`) gives it, each case as it says:
+   *  Where records are kept, the attempt's decision (`decisionOf`) gives it, for the frame `frame`
+   *  where a frame asks, each case as it says:
    *  - `take` settles its write on its record's row: its receipt posts once the sync finds the row
    *    durable, and a sync that finds the row missing from the transcript, as a machine crash
    *    before the transcript's fsync leaves it, gives the cannot-tell reply;
@@ -3832,7 +3856,12 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     {
       confirmWrite,
       linked = () => false,
-    }: { readonly confirmWrite: () => Promise<void>; readonly linked?: () => boolean },
+      frame,
+    }: {
+      readonly confirmWrite: () => Promise<void>
+      readonly linked?: () => boolean
+      readonly frame?: DecideInput["frame"]
+    },
   ): Promise<"hand-over" | "taken" | "cannot-tell" | "refused" | undefined> => {
     const key = handledAttemptKey(delivery.id, delivery.attempt)
     if (state.kind === "receipt") {
@@ -3891,7 +3920,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       )
       return "cannot-tell"
     }
-    const decision = decisionOf(state, key)
+    const decision = decisionOf(state, key, undefined, frame)
     // A frame's cannot-tell answer is a pass's too, so the pass answer carries the cause for both.
     if (
       decision.pass === "cannot-tell" &&
@@ -4706,7 +4735,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     } else {
       // The attempt's record decides the frame as it decides a pass (`answerByRecord`).
       const byRecord = await actOnAttempt(key, () =>
-        answerByRecord(delivery, "frame", { confirmWrite }),
+        answerByRecord(delivery, "frame", { confirmWrite, frame: eventFrame(rendered.envelope) }),
       )
       if (byRecord === "taken") return { handoff: startHandoff }
       if (byRecord === "cannot-tell" || byRecord === "refused") return handsNothing(startHandoff)
@@ -5027,10 +5056,12 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       const { delivery } = rendered
       const key = handledAttemptKey(delivery.id, delivery.attempt)
       // A Send whose frame gets no answer yet neither hands the Send over again nor becomes a card,
-      // and returns to the listener: a restored Send until a read of its transcript succeeds, and
-      // one whose write cannot be told, as where a failed fsync may have dropped its row or a
-      // guarded bridge held its line back (`decide` answers `wait`).
-      if (frameOf(key) === "wait") {
+      // and returns to the listener: a restored Send until a read of its transcript succeeds, one
+      // whose write cannot be told, as where a failed fsync may have dropped its row or a guarded
+      // bridge held its line back, and one handed over before a restart that the mod's write-once
+      // record cannot be shown to cover, until its bound (`decide` answers `wait`).
+      if (frameOf(key, eventFrame(rendered.envelope)) === "wait") {
+        if (state.kind === "record") awaitWordsOfUncovered(state, key)
         throw new UserTurnAcceptanceUnresolvedError(
           rendered.delivery,
           nativeUnknownReason(state, key),

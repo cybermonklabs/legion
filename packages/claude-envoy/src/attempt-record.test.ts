@@ -364,6 +364,109 @@ test.each(CELLS)("decide: %s", (_name, given, expected) => {
   expect(decide(given)).toEqual(expected)
 })
 
+const OFFER_EVENT = "evt-offer-1"
+const RESTORED_HAND_OVER = cell("hand-over", "nothing", { answerGivenUp: true })
+
+// One row per case of a Send handed over to the mod before a restart that no process holds. The
+// mod writes one Envoy event id once, from its own write-once record of it, so a frame hands such a
+// Send over again only where that record covers the second write: the frame carries the event id
+// the handed save kept, no answer of the mod to that write came (`wrote` `unknown`), and no answer
+// said the mod's record did not save. Every other frame hands nothing over, and the Send gets its
+// cannot-tell reply at its bound. A recovery pass asks with no frame, and only the record decides it.
+const WRITE_ONCE: readonly (readonly [string, DecideInput, Decision])[] = [
+  [
+    "a frame of the event id the handed save kept, where no answer of the mod came",
+    input(
+      { state: "handed", wrote: "unknown", eventId: OFFER_EVENT },
+      { modHost: true, frame: { eventId: OFFER_EVENT } },
+    ),
+    RESTORED_HAND_OVER,
+  ],
+  [
+    "a frame with no event id",
+    input(
+      { state: "handed", wrote: "unknown", eventId: OFFER_EVENT },
+      { modHost: true, frame: {} },
+    ),
+    untold("unguarded"),
+  ],
+  [
+    "a frame of another event id",
+    input(
+      { state: "handed", wrote: "unknown", eventId: OFFER_EVENT },
+      { modHost: true, frame: { eventId: "evt-offer-2" } },
+    ),
+    untold("unguarded"),
+  ],
+  [
+    "a frame of a record an earlier release saved with no event id",
+    input(
+      { state: "handed", wrote: "unknown", earlierRelease: true },
+      { modHost: true, frame: { eventId: OFFER_EVENT } },
+    ),
+    untold("unguarded"),
+  ],
+  [
+    "a frame of the kept event id, where the mod answered the write with a failure after which it may have written",
+    input(
+      { state: "handed", wrote: "failed", eventId: OFFER_EVENT },
+      { modHost: true, frame: { eventId: OFFER_EVENT } },
+    ),
+    untold("unguarded"),
+  ],
+  [
+    "a frame of the kept event id, where the mod's answer said its record of the event did not save, or named nothing of it",
+    input(
+      { state: "handed", wrote: "unknown", eventId: OFFER_EVENT, modRecord: "unsaved" },
+      { modHost: true, frame: { eventId: OFFER_EVENT } },
+    ),
+    untold("unguarded"),
+  ],
+  [
+    "a frame of the kept event id, where the mod's answer said its record of the event saved",
+    input(
+      { state: "handed", wrote: "unknown", eventId: OFFER_EVENT, modRecord: "saved" },
+      { modHost: true, frame: { eventId: OFFER_EVENT } },
+    ),
+    RESTORED_HAND_OVER,
+  ],
+  [
+    "a frame with no event id before the Send's bound",
+    input(
+      { state: "handed", wrote: "unknown", eventId: OFFER_EVENT },
+      { modHost: true, frame: {}, replyWaits: () => true },
+    ),
+    cell("wait", "nothing"),
+  ],
+  [
+    "a recovery pass, for a record whose frame may still hand it over",
+    input({ state: "handed", wrote: "unknown", eventId: OFFER_EVENT }, { modHost: true }),
+    RESTORED_HAND_OVER,
+  ],
+  [
+    "a recovery pass, for a record an earlier release saved with no event id",
+    input({ state: "handed", wrote: "unknown", earlierRelease: true }, { modHost: true }),
+    untold("unguarded"),
+  ],
+  [
+    "a frame with no event id beside a pane's bridge that writes under the attempt's own id",
+    input({ state: "handed", wrote: "unknown" }, { frame: {} }),
+    RESTORED_HAND_OVER,
+  ],
+  [
+    "a Stop's read while this process saves the record handed for a frame with no event id, before it hands the Send over",
+    input(
+      { state: "handed", wrote: "open" },
+      { modHost: true, live: { ...NOT_LIVE, handing: true } },
+    ),
+    cell("hand-over", "nothing", { canWithdraw: true, answerGivenUp: true }),
+  ],
+]
+
+test.each(WRITE_ONCE)("decide, beside the mod after a restart: %s", (_name, given, expected) => {
+  expect(decide(given)).toEqual(expected)
+})
+
 // One row per pair of pieces of evidence that can stand at once, each told apart by which comes
 // first: the attempt's own row, a failed fsync's mark, a guarded bridge's hold, a Stop's unknown
 // mark and a withdrawal.
