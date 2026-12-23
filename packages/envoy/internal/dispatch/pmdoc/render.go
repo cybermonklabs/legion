@@ -9,7 +9,6 @@ import (
 	"unicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/yuin/goldmark/ast"
 )
 
 // RendererVersion numbers what this build writes of a document: its rendering (Render,
@@ -568,7 +567,7 @@ func (r *renderer) block(n *Node, prefix string) {
 	}
 	switch n.Type {
 	case "paragraph":
-		r.paragraphInline(n.Children, prefix)
+		r.paragraphInline(n, prefix)
 	case "heading":
 		r.heading(n, prefix)
 	case "blockquote":
@@ -997,49 +996,29 @@ func (r *renderer) itemBlocks(blocks []*Node, spread bool, prefix, indent string
 }
 
 // interruptsParagraph reports whether paragraph is a block of HTML that opens on the line after a
-// paragraph: one whose first line opens a block of kind 1 to 6, the kinds that interrupt a
-// paragraph in both parsers, as the browser editor's writer writes it there.
+// paragraph: one whose first line opens a block of a kind that interrupts a paragraph in both
+// parsers (htmlBlockStart), as the browser editor's writer writes it there.
 func (r *renderer) interruptsParagraph(paragraph *Node) bool {
 	value, ok := r.blockOfHTML(paragraph)
-	if !ok {
-		return false
-	}
-	first, _, _ := strings.Cut(value, "\n")
-	kind := htmlFlowKind(first, 0)
-	return kind != 0 && kind != ast.HTMLBlockType7
+	return ok && htmlBlockStart(value, true)
 }
 
-// closedHTMLBlock reports whether paragraph is a block of HTML of kind 1 to 5 whose last line holds
-// its end marker, so the line after it opens a block of its own in both parsers, as the browser
-// editor's writer writes it there. A block of kind 6 or 7 runs on to a blank line.
+// closedHTMLBlock reports whether paragraph is a block of HTML whose last line holds the end
+// marker of the kind its first line opens (htmlFlowEnds), so the line after it opens a block of
+// its own in both parsers, as the browser editor's writer writes it there.
 func (r *renderer) closedHTMLBlock(paragraph *Node) bool {
 	value, ok := r.blockOfHTML(paragraph)
-	if !ok {
-		return false
-	}
-	first, _, _ := strings.Cut(value, "\n")
-	last := value[strings.LastIndexByte(value, '\n')+1:]
-	switch htmlFlowKind(first, 0) {
-	case ast.HTMLBlockType1:
-		last = strings.ToLower(last)
-		return strings.Contains(last, "</script>") || strings.Contains(last, "</pre>") || strings.Contains(last, "</style>") || strings.Contains(last, "</textarea>")
-	case ast.HTMLBlockType2:
-		return strings.Contains(last, "-->")
-	case ast.HTMLBlockType3:
-		return strings.Contains(last, "?>")
-	case ast.HTMLBlockType4:
-		return strings.Contains(last, ">")
-	case ast.HTMLBlockType5:
-		return strings.Contains(last, "]]>")
-	}
-	return false
+	return ok && htmlFlowEnds(htmlFlowKind(value, 0), value[strings.LastIndexByte(value, '\n')+1:])
 }
 
-// blockOfHTML is the value of paragraph's one html node, where paragraph holds that node alone and
-// a document's read takes it as a block of HTML. A render in the release before's bytes (renderBase)
-// writes every paragraph apart, a blank line between two of them in a tight item too.
+// blockOfHTML is the value of paragraph's one html node, where paragraph holds that node alone,
+// which the renderer writes as the block of HTML a document's read takes it as where its first
+// line opens one (browserReadsBlockOfHTML): every decision the renderer makes about writing a
+// block of HTML asks it. A render in the release before's bytes (renderBase) writes every
+// paragraph apart, a blank line between two of them in a tight item too. A nil paragraph, a run's
+// in no paragraph (inlineContext.paragraph), holds none.
 func (r *renderer) blockOfHTML(paragraph *Node) (string, bool) {
-	if r.mode == renderBase || paragraph.Type != "paragraph" || len(paragraph.Children) != 1 || paragraph.Children[0].Type != "html" {
+	if r.mode == renderBase || paragraph == nil || paragraph.Type != "paragraph" || len(paragraph.Children) != 1 || paragraph.Children[0].Type != "html" {
 		return "", false
 	}
 	return attrsOf[HTMLAttrs](paragraph.Children[0].Attrs.Core).Value.Value(), true

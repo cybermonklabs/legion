@@ -189,7 +189,7 @@ func (s *documentSpeller) holdReading(markdown string) (read holdRead, refusal, 
 	if read.rendering, refusal = parseRenderingOn(markdown, mintBlockID, s.budget.reading(readBackBudget())); refusal != nil {
 		return holdRead{}, refusal, nil
 	}
-	read.tree, refusal = parseForWriteReading(markdown, nil, nil, true, "", dropLeadingMark, s.budget.reading(NewWriteBudget()), func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
+	read.tree, refusal = parseForWriteReading(writtenReader, markdown, nil, nil, true, "", dropLeadingMark, s.budget.reading(NewWriteBudget()), func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
 		read.starts = startsInMarkdown(sourceStarts(doc, root, rest), offsets)
 	})
 	if refusal != nil {

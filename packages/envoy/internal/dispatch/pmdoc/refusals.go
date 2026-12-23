@@ -80,8 +80,9 @@ func blockRefusal(node ast.Node, source []byte, firstLine int, htmlFlow map[int]
 		}
 	case *ast.HTMLBlock:
 		// Proof's doc accepts blocks only, while html is an inline atom: a document's read takes the
-		// block as the browser editor reads it, a paragraph holding that atom (blocksOfHTMLRead).
-		if blocksOfHTMLRead(current) {
+		// block as the browser editor reads it, a paragraph holding that atom (blocksOfHTMLRead),
+		// where that editor reads the same block so (browserReadsBlockOfHTML).
+		if blocksOfHTMLRead(current) && browserReadsBlockOfHTML(current, source) {
 			return nil
 		}
 		return ErrBlockHTML

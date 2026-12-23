@@ -6,12 +6,14 @@ body: |-
   instruction, a declaration such as `<!DOCTYPE html>`, a CDATA section, a block-level tag such as
   `<div>` or `<details>` with the lines up to the next blank line, or one complete tag alone on its
   line. It reads such a block as the browser editor reads it, a paragraph holding one HTML node,
-  at the top level, in a list item and in a quote, where it refused the whole write before. A
-  stored document holding one, a task form's comment among them, reads back as written, and the
-  writer puts the block's later lines inside its list item or quote and writes it in a tight list
-  item with no blank line before or after it, as the browser editor does. An edit's `with` that
-  holds a block of HTML among other text is still written as text where it lands. A line that only
-  the browser editor reads as a block of HTML, such as a tag a tab ends, is still refused.
+  at the top level, in a list item, in a quote, in a typed block such as a callout and in a
+  footnote definition, where it refused the whole write before. A stored document holding one, a
+  task form's comment among them, reads back as written, and the writer puts the block's later
+  lines inside its container and writes it in a tight list item with no blank line before or after
+  it, as the browser editor does. An edit's `with` that holds a block of HTML among other text is
+  still written as text where it lands. A line that only one editor reads as a block of HTML is
+  still refused: a tag a tab ends, which only the browser editor opens, and `</ div>` or `<meta>`,
+  which only the server's reader opens.
 time: 2026-12-22T22:00:00Z
 custom:
   Issue: block-html-read

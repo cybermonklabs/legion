@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/yuin/goldmark/ast"
+	extensionast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/parser"
 )
 
@@ -22,9 +23,9 @@ import (
 // it, so such a document cannot read back: blockRefusal refuses the paragraph, text block or setext
 // heading holding such a line (htmlFlowRefusal). Where goldmark's own patterns open a block of HTML,
 // Parse refuses that block (ErrBlockHTML) and a document's read takes it as the browser editor
-// does, a paragraph holding one html node (blocksOfHTMLRead); either way the line belongs to no
-// paragraph, so nothing is recorded for it, and the lines recorded here are the ones those
-// patterns miss.
+// does, a paragraph holding one html node, where that parser reads the same block
+// (blocksOfHTMLRead, browserReadsBlockOfHTML); either way the line belongs to no paragraph, so
+// nothing is recorded for it, and the lines recorded here are the ones those patterns miss.
 //
 // A declaration opening with a lower-case letter (`<!x>`) was one of those lines until PR #2518,
 // which has this package's reader open that block itself wherever micromark does
@@ -56,10 +57,7 @@ func recordHTMLFlowLine(kind ast.HTMLBlockType, continued bool, start int, pc pa
 }
 
 func htmlFlowLines(node ast.Node) map[int]ast.HTMLBlockType {
-	for node.Parent() != nil {
-		node = node.Parent()
-	}
-	recorded, _ := node.Attribute(htmlFlowLinesAttr)
+	recorded, _ := parseRoot(node).Attribute(htmlFlowLinesAttr)
 	lines, _ := recorded.(map[int]ast.HTMLBlockType)
 	return lines
 }
@@ -150,6 +148,32 @@ func readAloneBeforeABlankLine(node ast.Node) bool {
 	}
 	next := node.NextSibling()
 	return next == nil || next.HasBlankPreviousLines()
+}
+
+// browserReadsBlockOfHTML reports whether the browser editor's engine reads block, a block of HTML
+// goldmark opened, as a paragraph holding one html node, where that engine's own readings show it
+// doing so: its grammar opens a block of the same kind on the block's first line (htmlFlowKind),
+// and the block stands at the top level or in list items, quotes, typed blocks and footnote
+// definitions, nested in any of those. Goldmark's patterns open blocks that grammar opens none of,
+// or one of another kind - a closing tag with a space before its name (`</ div>`), which that
+// grammar reads as text, `meta`, which it reads as no block-level name, a raw text name that `/>`
+// ends - so a document's read refuses each of those as Parse does, in every container.
+func browserReadsBlockOfHTML(block *ast.HTMLBlock, source []byte) bool {
+	// Goldmark's patterns open a block after three spaces at most and no tab, the columns a
+	// container left of a tab included, so the line read without those columns opens the same kind
+	// from any column.
+	first := block.Lines().At(0)
+	if htmlFlowKind(source[first.Start:first.Stop], 0) != block.HTMLBlockType {
+		return false
+	}
+	for parent := block.Parent(); parent.Kind() != ast.KindDocument; parent = parent.Parent() {
+		switch parent.Kind() {
+		case ast.KindList, ast.KindListItem, ast.KindBlockquote, kindTypedDirective, extensionast.KindFootnote:
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // htmlFlowKind is the kind of block of HTML the browser editor's parser (micromark's html-flow,
@@ -277,6 +301,27 @@ func htmlFlowKind[T string | []byte](line T, column int) ast.HTMLBlockType {
 func htmlBlockStart(line string, interrupt bool) bool {
 	kind := htmlFlowKind(line, 0)
 	return kind != 0 && !(interrupt && kind == ast.HTMLBlockType7)
+}
+
+// htmlFlowEnds reports whether line holds the end marker of a block of HTML of kind, which ends
+// the block on that line in both parsers: `</script>`, `</pre>`, `</style>` or `</textarea>` in any
+// case for kind 1, `-->` for kind 2, `?>` for kind 3, `>` for kind 4 and `]]>` for kind 5. A block of
+// kind 6 or 7 has none and runs on to a blank line.
+func htmlFlowEnds(kind ast.HTMLBlockType, line string) bool {
+	switch kind {
+	case ast.HTMLBlockType1:
+		line = strings.ToLower(line)
+		return strings.Contains(line, "</script>") || strings.Contains(line, "</pre>") || strings.Contains(line, "</style>") || strings.Contains(line, "</textarea>")
+	case ast.HTMLBlockType2:
+		return strings.Contains(line, "-->")
+	case ast.HTMLBlockType3:
+		return strings.Contains(line, "?>")
+	case ast.HTMLBlockType4:
+		return strings.Contains(line, ">")
+	case ast.HTMLBlockType5:
+		return strings.Contains(line, "]]>")
+	}
+	return false
 }
 
 // completeAttributes reads a complete opening tag's attributes from line[*at] on, state by state

@@ -96,26 +96,28 @@ func decodeLanguages(root ast.Node) {
 // languagesDecoded reports whether the parse node stands in reads a code block's language decoded
 // (decodeLanguages), which its root records.
 func languagesDecoded(node ast.Node) bool {
-	for node.Parent() != nil {
-		node = node.Parent()
-	}
-	_, decoded := node.Attribute(decodedLanguagesAttr)
+	_, decoded := parseRoot(node).Attribute(decodedLanguagesAttr)
 	return decoded
 }
 
 // blocksOfHTMLReadAttr marks the root of a parse that reads a block of HTML as a paragraph holding
 // one html node (parseOptions.readBlockHTML): the conversion converts it and the refusals refuse
-// none.
+// none the browser editor reads so (browserReadsBlockOfHTML).
 var blocksOfHTMLReadAttr = []byte("pmdoc-blocks-of-html-read")
 
 // blocksOfHTMLRead reports whether the parse node stands in reads a block of HTML
 // (blocksOfHTMLReadAttr), which its root records.
 func blocksOfHTMLRead(node ast.Node) bool {
+	_, read := parseRoot(node).Attribute(blocksOfHTMLReadAttr)
+	return read
+}
+
+// parseRoot is the root of the parse node stands in, where the parse records what it read.
+func parseRoot(node ast.Node) ast.Node {
 	for node.Parent() != nil {
 		node = node.Parent()
 	}
-	_, read := node.Attribute(blocksOfHTMLReadAttr)
-	return read
+	return node
 }
 
 // read is goldmark's tree of source, its tables padded and its elements counted on budget, the

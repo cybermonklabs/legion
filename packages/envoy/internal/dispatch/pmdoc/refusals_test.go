@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -245,6 +246,133 @@ func TestParseInlineReadsHTMLADocumentReadsAsABlock(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A document's read takes a block of HTML goldmark opens as the browser editor's engine reads it,
+// a paragraph holding one html node, only where that engine's grammar opens a block of the same
+// kind on the block's first line (htmlFlowKind), at the top level and in list items, quotes, typed
+// blocks and footnote definitions, nested in any of those: the places that engine was shown to
+// read it so. Every other block of HTML is refused by each read of a document as Parse refuses it,
+// in each of those containers: a closing tag with a space before its name, which goldmark's
+// patterns open a block of kind 6 on and that grammar reads as text, and a `meta` tag, a
+// block-level name to goldmark's patterns and a tag of kind 7 to that grammar, which interrupts no
+// paragraph.
+func TestADocumentsReadTakesABlockOfHTMLOnlyWhereTheBrowserEditorReadsItSo(t *testing.T) {
+	t.Parallel()
+	reads := map[string]func(markdown string) error{
+		"ParseForWrite": func(markdown string) error {
+			_, err := ParseForWrite(markdown, nil)
+			return err
+		},
+		"ParseRendering": func(markdown string) error {
+			_, err := ParseRendering(markdown)
+			return err
+		},
+		"VersionSource": func(markdown string) error {
+			_, err := VersionSource(markdown)
+			return err
+		},
+	}
+	const callout = ":::callout{#c1 kind=\"note\" title=\"T\"}\n"
+	for _, test := range []struct{ name, markdown string }{
+		{"a closing tag with a space before its name", "</ div>\n"},
+		{"a meta tag", "<meta>\n"},
+		{"a meta tag on a paragraph's line", "a\n<meta>\n"},
+		{"a closing tag with a space before its name in a typed block", callout + "</ div>\n:::\n"},
+		{"a meta tag in a typed block", callout + "<meta>\n:::\n"},
+		{"a closing tag with a space before its name in a footnote definition", "a[^1]\n\n[^1]: </ div>\n"},
+		{"a meta tag in a footnote definition", "a[^1]\n\n[^1]: <meta>\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for name, read := range reads {
+				if err := read(test.markdown); !errors.Is(err, ErrBlockHTML) || err.Error() != ErrBlockHTML.Error() {
+					t.Errorf("%s(%q) = %v, want Parse's refusal, %q", name, test.markdown, err, ErrBlockHTML)
+				}
+			}
+		})
+	}
+	for _, test := range []struct {
+		name, markdown, value string
+		path                  []string
+	}{
+		{"a block in a quote in a list item", "- > <div>\n", "<div>", []string{"doc", "bullet_list", "list_item", "blockquote", "paragraph"}},
+		{"a block in a list item in a quote", "> - <div>\n", "<div>", []string{"doc", "blockquote", "bullet_list", "list_item", "paragraph"}},
+		{"a block in a typed block", callout + "<div>\n:::\n", "<div>", []string{"doc", "callout", "paragraph"}},
+		{"a comment in a typed block", callout + "<!-- c -->\n:::\n", "<!-- c -->", []string{"doc", "callout", "paragraph"}},
+		{"a block in a footnote definition", "a[^1]\n\n[^1]: <div>\n", "<div>", []string{"doc", "footnote_definition", "paragraph"}},
+		{"a comment on a footnote definition's later line", "a[^1]\n\n[^1]: b\n\n    <!-- c -->\n", "<!-- c -->", []string{"doc", "footnote_definition", "paragraph"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for name, read := range reads {
+				if err := read(test.markdown); err != nil {
+					t.Errorf("%s(%q) = %v, want the block read", name, test.markdown, err)
+				}
+			}
+			doc, err := ParseForWrite(test.markdown, nil)
+			if err != nil {
+				t.Fatalf("ParseForWrite(%q) = %v, want the block read", test.markdown, err)
+			}
+			if path := htmlParagraphPath(doc, test.value); !slices.Equal(path, test.path) {
+				t.Errorf("ParseForWrite(%q) holds a paragraph of the one html node %q under %v, want %v", test.markdown, test.value, path, test.path)
+			}
+			if markdown, err := Render(doc); err != nil || markdown != test.markdown {
+				t.Errorf("Render(ParseForWrite(%q)) = %q, %v, want it written as read", test.markdown, markdown, err)
+			}
+		})
+	}
+}
+
+// ParseInlineReadingDefinitions reads a `with` that holds a block of HTML as one textblock's inline
+// markdown with its definitions read as a write reads them: a definition before the block's first
+// line is left out, and its use is a link to its address, while the HTML stays inline HTML; a
+// definition's line after the block's first line is the block's, and stays text.
+func TestParseInlineReadingDefinitionsReadsTheDefinitionsAWriteTakesOut(t *testing.T) {
+	t.Parallel()
+	nodes, err := ParseInlineReadingDefinitions("[a]: /u\n[x][a]\n<div>y</div>", NewWriteBudget())
+	if err != nil {
+		t.Fatalf("a definition before a block of HTML: %v", err)
+	}
+	linked, html := false, 0
+	for _, node := range nodes {
+		if strings.Contains(node.Text, "[a]:") {
+			t.Errorf("the definition stays text: %q", node.Text)
+		}
+		for _, mark := range node.Marks {
+			linked = linked || node.Text == "x" && mark.Type == "link" && attrsOf[LinkAttrs](mark.Attrs.Core).Href.Value() == "/u"
+		}
+		if node.Type == "html" {
+			html++
+		}
+	}
+	if !linked || html != 2 {
+		t.Errorf("a definition before a block of HTML reads as %v, want the text x linked to /u and the inline HTML <div> and </div>", nodes)
+	}
+	nodes, err = ParseInlineReadingDefinitions("<div>y</div>\n[a]: /u", NewWriteBudget())
+	if err != nil {
+		t.Fatalf("a definition's line after a block of HTML's first line: %v", err)
+	}
+	kept := false
+	for _, node := range nodes {
+		kept = kept || node.Type == "text" && strings.Contains(node.Text, "[a]: /u")
+	}
+	if !kept {
+		t.Errorf("a definition's line after a block of HTML's first line reads as %v, want it kept as text", nodes)
+	}
+}
+
+// htmlParagraphPath is the types from node down to the first paragraph under it holding one html
+// node of value alone, node's own first, or nil where none holds it.
+func htmlParagraphPath(node *Node, value string) []string {
+	if node.Type == "paragraph" && len(node.Children) == 1 && node.Children[0].Type == "html" &&
+		attrsOf[HTMLAttrs](node.Children[0].Attrs.Core).Value.Value() == value {
+		return []string{node.Type}
+	}
+	for _, child := range node.Children {
+		if path := htmlParagraphPath(child, value); path != nil {
+			return append([]string{node.Type}, path...)
+		}
+	}
+	return nil
 }
 
 // The corpus-errors documents, each refused by every reader of caller markdown for the reason

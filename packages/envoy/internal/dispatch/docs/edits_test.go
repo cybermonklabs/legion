@@ -1765,7 +1765,11 @@ func TestApplyOperationReplaceTakesABlockOfHTMLAsAParagraphHoldingIt(t *testing.
 // The positive control for those: HTML where it opens no block - inside a line, in a table cell, in
 // a heading, or on the line a hard break opens, which the writer writes four columns in - is kept,
 // and the document reads back as written. A `with` that holds a block of HTML on a later line stays
-// in the text it lands in, where it opens no block.
+// in the text it lands in, where it opens no block. One that holds a link reference definition
+// before a block of HTML has the definition read as every write reads one - dropped, and each use
+// of it a link to its address - and its HTML kept inline where it lands; the release before
+// refused that `with` ("unsupported markdown block LinkReferenceDefinition"). After a block of HTML
+// a definition's line is that block's, so it stays text where the block lands.
 func TestApplyOperationReplaceKeepsHTMLThatOpensNoBlockWhereItLands(t *testing.T) {
 	t.Parallel()
 	const paragraph, cell, heading = "Intro.\n\nfoo Body. bar\n", "| h |\n| --- |\n| Body. |\n", "# Body.\n"
@@ -1784,6 +1788,9 @@ func TestApplyOperationReplaceKeepsHTMLThatOpensNoBlockWhereItLands(t *testing.T
 		{document: paragraph, with: "<b>x</b>\n<div>y</div>"},
 		{document: paragraph, with: "x  \n<div>y</div>", writes: "x\\\n    <div>y</div>"},
 		{document: paragraph, with: "x  \n<div\tclass=\"note\">y</div>", writes: "x\\\n    <div\tclass=\"note\">y</div>"},
+		{document: paragraph, with: "[a]: /u\n<div>y</div>", writes: "foo <div>y</div> bar"},
+		{document: paragraph, with: "[a]: /u\n[x][a]\n<div>y</div>", writes: "foo [x](/u) <div>y</div> bar"},
+		{document: paragraph, with: "<div>y</div>\n[a]: /u", writes: "foo <div>y</div> \\[a]: /u bar"},
 		{document: cell, with: "<ul><li>a</li><li>b</li></ul>"},
 		{document: cell, with: "<br>"},
 		{document: cell, with: "<img src=x>"},

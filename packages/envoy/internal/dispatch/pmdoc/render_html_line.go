@@ -47,19 +47,22 @@ func (r *renderer) htmlProbeHead() string {
 // refuses in a paragraph however it is indented (paragraphDirectiveReason) - no other indentation
 // does. Each probe reads the containers' openers, a lone `|`, which is a paragraph line no table
 // heads, the line above and the candidate: one line of the value besides the candidate, so the
-// probes and the writing are linear in the value's size. A value alone in its paragraph whose first
-// line opens a block of HTML (alone, which a render in the release before's bytes never sets) is
-// that block: it ends where a line does not continue its containers, which a lazy line cannot do,
-// so each later line is written behind the containers' prefix, which both readers take off the
-// block's lines. Every other value is written as it is.
-func (r *renderer) writeInlineHTML(value, prefix string, onBreakLine, alone bool) {
+// probes and the writing are linear in the value's size. A value alone in paragraph whose first
+// line opens a block of HTML (renderer.blockOfHTML, which a render in the release before's bytes
+// never takes) is that block: it ends where a line does not continue its containers, which a lazy
+// line cannot do, so each later line is written behind the containers' prefix, which both readers
+// take off the block's lines. Every other value is written as it is; paragraph is nil for a value
+// in any other textblock.
+func (r *renderer) writeInlineHTML(value, prefix string, onBreakLine bool, paragraph *Node) {
 	first, rest, multiline := strings.Cut(value, "\n")
-	if multiline && alone && prefix != "" && htmlFlowKind(first, 0) != 0 {
-		r.writeSyntax(first)
-		for line := range strings.SplitSeq(rest, "\n") {
-			r.writeSyntax("\n" + prefix + line)
+	if multiline && prefix != "" {
+		if _, alone := r.blockOfHTML(paragraph); alone && htmlBlockStart(first, false) {
+			r.writeSyntax(first)
+			for line := range strings.SplitSeq(rest, "\n") {
+				r.writeSyntax("\n" + prefix + line)
+			}
+			return
 		}
-		return
 	}
 	if !multiline || !onBreakLine {
 		r.writeSyntax(value)

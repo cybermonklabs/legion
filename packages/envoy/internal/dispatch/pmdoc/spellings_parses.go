@@ -21,7 +21,7 @@ const (
 	parseFragment
 	parseFragmentHolding
 	parseFragmentInto
-	parseFragmentBlockHTML
+	parseFragmentRefusingBlockHTML
 )
 
 // writeParse is one parse a write's Spellings keeps: its kind and arguments (the markdown, whether
@@ -108,15 +108,12 @@ func (s *Spellings) ParseFragmentHolding(markdown string, opensDocument bool, bu
 	return doc, kept.err
 }
 
-// FragmentHoldsBlockOfHTML is FragmentHoldsBlockOfHTML of markdown, kept in s.
-func (s *Spellings) FragmentHoldsBlockOfHTML(markdown string, opensDocument bool) bool {
-	kept, _ := s.parsed(writeParse{kind: parseFragmentBlockHTML, markdown: markdown, opens: opensDocument}, nil, func() (*Node, error) {
-		if FragmentHoldsBlockOfHTML(markdown, opensDocument) {
-			return nil, ErrBlockHTML
-		}
-		return nil, nil
+// ParseFragmentRefusingBlockHTML is ParseFragmentRefusingBlockHTML of markdown into live, kept in s.
+func (s *Spellings) ParseFragmentRefusingBlockHTML(markdown string, opensDocument bool, budget *WriteBudget, live *Node) (*Node, error) {
+	kept, doc := s.parsed(writeParse{kind: parseFragmentRefusingBlockHTML, markdown: markdown, opens: opensDocument, live: live}, budget, func() (*Node, error) {
+		return ParseFragmentRefusingBlockHTML(markdown, opensDocument, budget, live)
 	})
-	return errors.Is(kept.err, ErrBlockHTML)
+	return doc, kept.err
 }
 
 // ParseFragmentInto is ParseFragmentInto of markdown into a block of type parent of live, kept in s.

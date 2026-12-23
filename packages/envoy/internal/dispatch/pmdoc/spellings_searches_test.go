@@ -21,22 +21,22 @@ func errText(err error) string {
 // writeCalls is each function a write path calls under its owner's lock that searches or mints ids,
 // as the package's functions answer it or as a write's Spellings does.
 type writeCalls struct {
-	render               func(ValidDocument) (string, []BlockOffset, *Layout, error)
-	nearestLosses        func(*Node) ([]Loss, error)
-	lossyAsBaseBytes     func(*Node) (string, error)
-	readBackBlock        func(*Node) BlockReadBack
-	refuseMisreadWrite   func(before, after *Node) error
-	newMisread           func(before, after *Node) (string, error)
-	agreeWithReadBack    func(before, doc *Node, first, last int, halves bool) (*Node, error)
-	parseWritten         func(markdown string, live *Node) (*Node, WrittenReadBack, error)
-	parseForWrite        func(markdown string, live *Node) (*Node, error)
-	parseAsReplacement   func(markdown string) (*Node, WrittenReadBack, error)
-	parse                func(markdown string) (*Node, error)
-	parseRendering       func(markdown string) (*Node, error)
-	parseFragment        func(markdown string, opensDocument bool, budget *WriteBudget) (*Node, error)
-	parseFragmentHolding func(markdown string, opensDocument bool, budget *WriteBudget, live *Node) (*Node, error)
-	parseFragmentInto    func(markdown, parent string, budget *WriteBudget, live *Node) (*Node, error)
-	holdsBlockOfHTML     func(markdown string, opensDocument bool) bool
+	render                         func(ValidDocument) (string, []BlockOffset, *Layout, error)
+	nearestLosses                  func(*Node) ([]Loss, error)
+	lossyAsBaseBytes               func(*Node) (string, error)
+	readBackBlock                  func(*Node) BlockReadBack
+	refuseMisreadWrite             func(before, after *Node) error
+	newMisread                     func(before, after *Node) (string, error)
+	agreeWithReadBack              func(before, doc *Node, first, last int, halves bool) (*Node, error)
+	parseWritten                   func(markdown string, live *Node) (*Node, WrittenReadBack, error)
+	parseForWrite                  func(markdown string, live *Node) (*Node, error)
+	parseAsReplacement             func(markdown string) (*Node, WrittenReadBack, error)
+	parse                          func(markdown string) (*Node, error)
+	parseRendering                 func(markdown string) (*Node, error)
+	parseFragment                  func(markdown string, opensDocument bool, budget *WriteBudget) (*Node, error)
+	parseFragmentHolding           func(markdown string, opensDocument bool, budget *WriteBudget, live *Node) (*Node, error)
+	parseFragmentInto              func(markdown, parent string, budget *WriteBudget, live *Node) (*Node, error)
+	parseFragmentRefusingBlockHTML func(markdown string, opensDocument bool, budget *WriteBudget, live *Node) (*Node, error)
 }
 
 func functionCalls() writeCalls {
@@ -50,15 +50,15 @@ func functionCalls() writeCalls {
 		agreeWithReadBack: func(before, doc *Node, first, last int, halves bool) (*Node, error) {
 			return AgreeWithReadBack(before, doc, first, last, halves), nil
 		},
-		parseWritten:         ParseWritten,
-		parseForWrite:        ParseForWrite,
-		parseAsReplacement:   ParseWrittenAsReplacement,
-		parse:                Parse,
-		parseRendering:       ParseRendering,
-		parseFragment:        ParseFragment,
-		parseFragmentHolding: ParseFragmentHolding,
-		parseFragmentInto:    ParseFragmentInto,
-		holdsBlockOfHTML:     FragmentHoldsBlockOfHTML,
+		parseWritten:                   ParseWritten,
+		parseForWrite:                  ParseForWrite,
+		parseAsReplacement:             ParseWrittenAsReplacement,
+		parse:                          Parse,
+		parseRendering:                 ParseRendering,
+		parseFragment:                  ParseFragment,
+		parseFragmentHolding:           ParseFragmentHolding,
+		parseFragmentInto:              ParseFragmentInto,
+		parseFragmentRefusingBlockHTML: ParseFragmentRefusingBlockHTML,
 	}
 }
 
@@ -80,12 +80,12 @@ func spellingsCalls(s *Spellings, form Form) writeCalls {
 		parseAsReplacement: func(markdown string) (*Node, WrittenReadBack, error) {
 			return s.ParseWrittenAsReplacement(form, markdown)
 		},
-		parse:                s.Parse,
-		parseRendering:       s.ParseRendering,
-		parseFragment:        s.ParseFragment,
-		parseFragmentHolding: s.ParseFragmentHolding,
-		parseFragmentInto:    s.ParseFragmentInto,
-		holdsBlockOfHTML:     s.FragmentHoldsBlockOfHTML,
+		parse:                          s.Parse,
+		parseRendering:                 s.ParseRendering,
+		parseFragment:                  s.ParseFragment,
+		parseFragmentHolding:           s.ParseFragmentHolding,
+		parseFragmentInto:              s.ParseFragmentInto,
+		parseFragmentRefusingBlockHTML: s.ParseFragmentRefusingBlockHTML,
 	}
 }
 
@@ -135,7 +135,9 @@ func (c writeCalls) answers(t *testing.T, before, tree *Node) []writeAnswer {
 	budget = NewWriteBudget()
 	doc, err = c.parseFragmentInto(markdown, "blockquote", budget, tree)
 	answers = append(answers, writeAnswer{call: "ParseFragmentInto", values: []any{budget.state(), errText(err)}, trees: []*Node{doc}})
-	answers = append(answers, writeAnswer{call: "FragmentHoldsBlockOfHTML", values: []any{c.holdsBlockOfHTML(markdown, false)}})
+	budget = NewWriteBudget()
+	doc, err = c.parseFragmentRefusingBlockHTML(markdown, false, budget, tree)
+	answers = append(answers, writeAnswer{call: "ParseFragmentRefusingBlockHTML", values: []any{budget.state(), errText(err)}, trees: []*Node{doc}})
 	return answers
 }
 

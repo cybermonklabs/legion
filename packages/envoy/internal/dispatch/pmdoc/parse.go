@@ -47,8 +47,9 @@ type markdownReader struct {
 // DisplayLatest and DisplayVersion, so a language the renderer spells (spelledLanguage) reads
 // back. readBlockHTML is the same reads but the display's, which draws a block of HTML itself
 // (drawDisplayHTML): each reads a block of HTML goldmark opens as the browser editor does, a
-// paragraph holding one html node (blocksOfHTMLRead), where Parse and the readers of a body
-// refuse it (ErrBlockHTML), so the html value the renderer writes alone on its line reads back.
+// paragraph holding one html node (blocksOfHTMLRead), where that editor reads the same block
+// (browserReadsBlockOfHTML) and Parse and the readers of a body refuse it (ErrBlockHTML), so the
+// html value the renderer writes alone on its line reads back.
 type parseOptions struct {
 	inlineReferenceLinks bool
 	decodeLanguages      bool
@@ -87,7 +88,7 @@ var blockReader = markdownReader{md: goldmark.New(
 var writtenReader = markdownReader{md: blockReader.md, written: true, options: parseOptions{inlineReferenceLinks: true, decodeLanguages: true, readBlockHTML: true}}
 
 // blockHTMLRefusingWrittenReader is writtenReader refusing a block of HTML as Parse does
-// (FragmentHoldsBlockOfHTML).
+// (ParseFragmentRefusingBlockHTML).
 var blockHTMLRefusingWrittenReader = markdownReader{md: blockReader.md, written: true, options: parseOptions{inlineReferenceLinks: true, decodeLanguages: true}}
 
 // renderingReader is blockReader reading a code block's language decoded and a block of HTML, as
@@ -377,14 +378,13 @@ func ParseFragmentHolding(markdown string, opensDocument bool, budget *WriteBudg
 	return parseForWriteHolding(markdown, nil, live, opensDocument, "", keepLeadingMark, budget)
 }
 
-// FragmentHoldsBlockOfHTML reports whether ParseFragment's reading of markdown holds a block of HTML
-// that goldmark opens, by a parse that reads the rest as a write does and refuses such a block as
-// Parse does (ErrBlockHTML). A replace's `with` continues the text it lands in, so one that holds
-// such a block is written there as inline text (docs' readReplacementWith), where the HTML opens
-// no block, rather than as blocks of its own. The parse spends a budget of its own.
-func FragmentHoldsBlockOfHTML(markdown string, opensDocument bool) bool {
-	_, err := parseMarkdown(blockHTMLRefusingWrittenReader, LineFeeds(markdown), fromStart, keepLeadingMark, opensDocument, "", NewWriteBudget(), nil)
-	return errors.Is(err, ErrBlockHTML)
+// ParseFragmentRefusingBlockHTML is ParseFragmentHolding refusing a block of HTML goldmark opens as
+// Parse does (ErrBlockHTML), and reading every other markdown to ParseFragmentHolding's tree. A
+// replace's `with` continues the text it lands in, so one that holds such a block is written there
+// as inline text (docs' readReplacementWith), where the HTML opens no block, rather than as blocks
+// of its own.
+func ParseFragmentRefusingBlockHTML(markdown string, opensDocument bool, budget *WriteBudget, live *Node) (*Node, error) {
+	return parseForWriteReading(blockHTMLRefusingWrittenReader, markdown, nil, live, opensDocument, "", keepLeadingMark, budget, nil)
 }
 
 // ParseFragmentInto parses markdown a caller writes inside a block of type parent of live, as
@@ -424,15 +424,16 @@ func parseForWrite(markdown string, live *Node, budget *WriteBudget) (*Node, err
 // one (leadingMark). within is the type of the block whose children the markdown's blocks are, ""
 // for a document's (validateWithin).
 func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, leading leadingMark, budget *WriteBudget) (*Node, error) {
-	return parseForWriteReading(markdown, live, held, readFrontmatter, within, leading, budget, nil)
+	return parseForWriteReading(writtenReader, markdown, live, held, readFrontmatter, within, leading, budget, nil)
 }
 
-// parseForWriteReading is parseForWriteHolding handing read what parseMarkdown hands it, before the
-// write's own refusals judge the tree: the hold path reads where each top-level block starts.
-func parseForWriteReading(markdown string, live, held *Node, readFrontmatter bool, within string, leading leadingMark, budget *WriteBudget,
+// parseForWriteReading is parseForWriteHolding reading with reader, writtenReader or one refusing
+// what it reads beyond it, and handing read what parseMarkdown hands it, before the write's own
+// refusals judge the tree: the hold path reads where each top-level block starts.
+func parseForWriteReading(reader markdownReader, markdown string, live, held *Node, readFrontmatter bool, within string, leading leadingMark, budget *WriteBudget,
 	read func(doc *Node, root ast.Node, source []byte, rest int, offsets markdownOffsets),
 ) (*Node, error) {
-	doc, err := parseMarkdown(writtenReader, LineFeeds(markdown), fromStart, leading, readFrontmatter, within, budget, read)
+	doc, err := parseMarkdown(reader, LineFeeds(markdown), fromStart, leading, readFrontmatter, within, budget, read)
 	if err != nil {
 		return nil, err
 	}
@@ -976,6 +977,47 @@ func ParseInline(markdown string, budget *WriteBudget) (nodes []*Node, err error
 	return nodes, nil
 }
 
+// ParseInlineReadingDefinitions is ParseInline of markdown less each link reference definition a
+// write's parse takes out of it at the document's level, each use of one in the text left read
+// as that parse reads it, a link to the definition's address and title. A replace's `with` that
+// holds a block of HTML is written as inline text where it lands, where the HTML opens no block
+// (docs' readReplacementWith), and a definition in it is read as every write reads one rather
+// than as that text. The definitions are found by a parse of their own, which spends a budget of
+// its own; a definition inside a list item or a quote is not looked for, and stays the text it
+// is to ParseInline.
+func ParseInlineReadingDefinitions(markdown string, budget *WriteBudget) ([]*Node, error) {
+	source := []byte(LineFeeds(markdown))
+	root, err := blockReader.parse(source, false, NewWriteBudget(), fromStart)
+	if err != nil {
+		return nil, err
+	}
+	context := parser.NewContext()
+	rest := make([]byte, 0, len(source))
+	from := 0
+	for block := root.FirstChild(); block != nil; block = block.NextSibling() {
+		definition, ok := block.(*ast.LinkReferenceDefinition)
+		if !ok {
+			continue
+		}
+		context.AddReference(parser.NewReference(definition.Label, definition.Destination, definition.Title))
+		lines := definition.Lines()
+		end, last := len(source), lines.At(lines.Len()-1).Stop
+		if newline := bytes.IndexByte(source[last:], '\n'); newline >= 0 {
+			end = last + newline + 1
+		}
+		rest = append(rest, source[from:lineStart(source, lines.At(0).Start)]...)
+		from = end
+	}
+	nodes, err := readInline(string(append(rest, source[from:]...)), inlineMarkdown.run, context, budget)
+	if err != nil {
+		return nil, err
+	}
+	if err := refuseUncreatableFragment(nodes, nil); err != nil {
+		return nil, err
+	}
+	return nodes, nil
+}
+
 // readInline is ParseInline read with inline, one of an inlineReader's parsers, in context, a new
 // parse context its caller may read after the parse (parseInlineWithDefinitions), counting the
 // elements it makes on budget, a caller write's, or none when budget is nil (a read-back). Its
@@ -1367,8 +1409,9 @@ func parseBlock(node ast.Node, source []byte, footnotes map[int]string, depth in
 	case *displayHTML:
 		return &Node{Type: "paragraph", Children: []*Node{{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(current.value)}}}}}, nil
 	case *ast.HTMLBlock:
-		// refuseBlocks passes a block of HTML only in a document's read (blocksOfHTMLRead), which
-		// takes it as the display draws it, a paragraph holding one html node.
+		// refuseBlocks passes a block of HTML only in a document's read (blocksOfHTMLRead), and
+		// there only one the browser editor reads so (browserReadsBlockOfHTML), which it takes as
+		// the display draws it, a paragraph holding one html node.
 		return parseBlock(displayHTMLOf(current, source), source, footnotes, depth)
 	default:
 		// refuseBlocks refuses every block outside convertedBlocks before conversion starts.

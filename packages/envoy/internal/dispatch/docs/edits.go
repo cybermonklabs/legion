@@ -3519,7 +3519,7 @@ func writtenOver(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, op model.
 	if read.definitions {
 		with, err = spelledReplacement(tree.w, read.markdown, edgesOf(at, r), opensDocument(tree.node, r.From), pmdoc.NewWriteBudget(), tree.node)
 	} else {
-		with, err = inlineReplacement(read.markdown, edgesOf(at, r), pmdoc.NewWriteBudget())
+		with, err = inlineReplacement(read.markdown, edgesOf(at, r), pmdoc.NewWriteBudget(), read.inlineDefinitions)
 	}
 	if err != nil {
 		return pmdoc.Written{}
@@ -4103,7 +4103,7 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, b
 		case read.definitions:
 			with, err = spelledReplacement(tree.w, read.markdown, edgesOf(at, r), opensDocument(tree.node, r.From), budget, tree.node)
 		default:
-			with, err = inlineReplacement(read.markdown, edgesOf(at, r), budget)
+			with, err = inlineReplacement(read.markdown, edgesOf(at, r), budget, read.inlineDefinitions)
 		}
 		if err != nil {
 			return nil, err
@@ -4237,13 +4237,17 @@ type replacementWith struct {
 	tick *bool
 	// blocks says the `with` names blocks of its own, and parsed is the parse that says so, read
 	// as the parse left it rather than copied as an upload (asUploaded). It is nil where that
-	// parse read HTML that opens a block, which goes to the inline path.
+	// parse refused HTML that opens a block, which goes to the inline path.
 	blocks bool
 	parsed *pmdoc.Node
 	// definitions says a `with` that names no blocks holds a link reference definition, which
 	// that parse read and the inline path's would not (holdsLinkDefinition): the replace writes
 	// it as that parse reads it (spelledReplacement).
 	definitions bool
+	// inlineDefinitions says a `with` that goes to the inline path for the HTML it holds may hold
+	// a link reference definition, which that path then reads as a write reads one
+	// (pmdoc.ParseInlineReadingDefinitions).
+	inlineDefinitions bool
 }
 
 // readReplacementWith reads op's `with` as the replace writes it over r, the match a find made in
@@ -4293,36 +4297,39 @@ func readReplacementWith(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, o
 	// empty `with` parses to, go to the inline path, which parses the text again: that path
 	// carries the refusal of a `with` that renders to no text, the hard breaks, the whitespace at
 	// the text's edges and the anchor marks it strips, and reusing this paragraph would change
-	// all four. A `with` that holds a block of HTML among its blocks goes there too
-	// (pmdoc.FragmentHoldsBlockOfHTML): it continues the text it lands in, so its HTML stays in
-	// that text, where it opens no block. So does a line the parse refuses because only the
-	// browser editor's parser opens a block of HTML on it (pmdoc.ErrBlockHTML): where it lands it
-	// is inline text (pmdoc's dropHTMLFlowLines), which the read-back refusals judge. Every other
-	// refusal of the parse is the caller's to read, as an insert's markdown is: the parse's own
-	// refusal says which, since the name uploadedInput gives it does not carry the refusal it wraps.
+	// all four. A `with` the parse refuses for HTML that opens a block goes there too, whatever
+	// else it holds, since the parse refuses a block of HTML as Parse does
+	// (pmdoc.ParseFragmentRefusingBlockHTML, pmdoc.ErrBlockHTML): a block goldmark opens continues
+	// the text it lands in, so its HTML stays in that text, where it opens no block, and a line
+	// only the browser editor's parser opens a block of HTML on is inline text where it lands
+	// (pmdoc's dropHTMLFlowLines), which the read-back refusals judge. A definition such a `with`
+	// holds is read there as every write reads one (inlineDefinitions): it is left out, and each
+	// use of it is a link to its address. Every other refusal of the parse is the caller's to
+	// read, as an insert's markdown is: the parse's own refusal says which, since the name
+	// uploadedInput gives it does not carry the refusal it wraps.
 	//
-	// This parse, and the check for a block of HTML, say which of the two ways the `with` goes and
-	// nothing else, so each spends a budget of its own: the batch's budget is charged by the parse
+	// This parse says which of the two ways the `with` goes and nothing else, so it spends a
+	// budget of its own, as holdsLinkDefinition's does: the batch's budget is charged by the parse
 	// whose tree the document keeps, the inline path's parse of the same text or the write's second
 	// parse. A write's elements are counted across every parse of its markdown (pmdoc's
 	// elementCount), so charging these as well would halve the `with` one operation may send. The
 	// cost is at most two uncharged parses an operation, each bounded by a budget of its own as
 	// every other parse is.
 	opens := opensDocument(tree.node, r.From)
-	parsed, err := tree.w.memo().ParseFragmentHolding(replacement, opens, pmdoc.NewWriteBudget(), tree.node)
+	parsed, err := tree.w.memo().ParseFragmentRefusingBlockHTML(replacement, opens, pmdoc.NewWriteBudget(), tree.node)
 	switch {
 	case err == nil:
-		// Which way the `with` goes is its blocks' types and whether one is a block of HTML.
+		// Which way the `with` goes is its blocks' types and nothing else.
 		read.blocks = !pmdoc.EmptyDocument(parsed) && !isInlineDocument(parsed)
-		if read.blocks && tree.w.memo().FragmentHoldsBlockOfHTML(replacement, opens) {
-			read.blocks = false
-			break
-		}
 		read.parsed = parsed
 		read.definitions = !read.blocks && holdsLinkDefinition(replacement, parsed.Children[0])
 	case !errors.Is(err, pmdoc.ErrBlockHTML):
 		_, refusal := uploadedInput(parsed, err)
 		return replacementWith{}, invalidMarkdownOp("with", refusal)
+	case strings.Contains(replacement, "]:"):
+		// A definition's label closes with `]:`, so a `with` without those two characters holds
+		// none to read (pmdoc.ParseInlineReadingDefinitions).
+		read.inlineDefinitions = true
 	}
 	return read, nil
 }
@@ -4330,18 +4337,23 @@ func readReplacementWith(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, o
 // inlineReplacement parses replace's `with` as one textblock's inline content, which is what a
 // `with` of one paragraph writes: it continues the text around the match, so its edge whitespace
 // is kept (continueText) and a leading list or heading marker is text, never a new block. A `with`
-// that names blocks of its own is written by blockReplacement instead, and one that holds a link
-// reference definition by spelledReplacement, since this parse reads no definition. Its ErrSchema
-// refusal names the `with` as HTML that opens a block, which is true of the text it can be given
-// and of no other: its caller must reach it only for a `with` that holds a block of HTML, which the
-// block parser (pmdoc.ParseFragmentHolding) refused with pmdoc.ErrBlockHTML or read among other
-// blocks (pmdoc.FragmentHoldsBlockOfHTML), or one it read as one paragraph or as nothing and took
-// no link reference definition out of (holdsLinkDefinition), which is what applyReplace does.
-// Text no such parse has sorted could reach that refusal as a footnote definition, a link reference
-// definition or two paragraphs across a blank line, none of them HTML. The elements it makes are
-// spent from budget, the batch's.
-func inlineReplacement(markdown string, edges textEdges, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
-	inline, err := pmdoc.ParseInline(markdown, budget)
+// that names blocks of its own is written by blockReplacement instead, and one of one paragraph
+// that holds a link reference definition by spelledReplacement, since this parse reads no
+// definition; definitions reads the definitions of a `with` that holds a block of HTML as a write
+// reads them (pmdoc.ParseInlineReadingDefinitions). Its ErrSchema refusal names the `with` as HTML
+// that opens a block, which is true of the text it can be given and of no other: its caller must
+// reach it only for a `with` that the block parser (pmdoc.ParseFragmentRefusingBlockHTML) refused
+// with pmdoc.ErrBlockHTML, or read as one paragraph or as nothing and took no link reference
+// definition out of (holdsLinkDefinition), which is what applyReplace does. Text no such parse has
+// sorted could reach that refusal as a footnote definition, a link reference definition or two
+// paragraphs across a blank line, none of them HTML. The elements it makes are spent from budget,
+// the batch's.
+func inlineReplacement(markdown string, edges textEdges, budget *pmdoc.WriteBudget, definitions bool) (*pmdoc.Node, error) {
+	parse := pmdoc.ParseInline
+	if definitions {
+		parse = pmdoc.ParseInlineReadingDefinitions
+	}
+	inline, err := parse(markdown, budget)
 	if err != nil {
 		if errors.Is(err, pmdoc.ErrSchema) {
 			return nil, &ErrInvalidOp{Field: "with", Reason: fmt.Sprintf(
