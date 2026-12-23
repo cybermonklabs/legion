@@ -307,7 +307,8 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
     holds the binary to the deal: each test it lists in exactly one shard (shard-partition-check.sh).
 
     shard_resources maps a one-based generated shard number to overrides for `cpu` (cores) or
-    `memory` (MiB). Only that shard's public test gets the overrides."""
+    `memory` (MiB). Shards without an override keep the resource tags in `tags`.
+    As with any tag, a part that inherits shard 1's tags also inherits its resource tags."""
     all_files()
     vet_twin(name, kwargs)
     kwargs["args"] = _PANIC_ON_EXIT0 + kwargs.get("args", [])

@@ -174,17 +174,35 @@ go_test(
         "postgres",
     ],
     shard_resources = {
-        16: {"cpu": 20},
-        29: {"cpu": 20},
-        31: {"cpu": 28},
-        50: {"cpu": 16},
+        16: {
+            "cpu": 20,
+            "memory": 4608,
+        },
+        29: {
+            "cpu": 20,
+            "memory": 4096,
+        },
+        31: {
+            "cpu": 28,
+            "memory": 7168,
+        },
+        32: {"memory": 3072},
+        45: {"memory": 3072},
+        50: {
+            "cpu": 16,
+            "memory": 4096,
+        },
         81: {"cpu": 16},
+        90: {"memory": 3072},
+        92: {"memory": 3072},
         94: {"cpu": 12},
+        104: {"memory": 3584},
     },
     shards = 112,  # keep
     shared_inner = True,  # keep
     tags = [
         "cpu:10",
+        "resources:memory:2560",
         "x86_64",
     ],  # keep
     tools = [

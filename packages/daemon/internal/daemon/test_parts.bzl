@@ -67,6 +67,7 @@ def daemon_test_parts(daemon_test_env):
         shared = True,
         tags = [
             "cpu:4",
+            "resources:memory:768",
             "x86_64",
         ],
         tools = ["jj"],
@@ -84,6 +85,7 @@ def daemon_test_parts(daemon_test_env):
         shared = True,
         tags = [
             "cpu:8",
+            "resources:memory:2048",
             "x86_64",
         ],
         tools = [
