@@ -29,8 +29,8 @@ private theorem guardedFailure {s t : RuleRunner.State} {p e id limits label}
   have guard : Original.permitsNativeFleet s label t.fleet := by
     rcases timedFailureRoute failure seen with rfl | rfl
     · rcases failure with rfl | rfl <;> cases step <;> assumption
-    · rcases failure with rfl | rfl <;> cases step <;>
-        simpa only [RuleRunner.Rules.permitsNativeGap, cfg] using ‹Original.permitsNativeGap _ _ _›
+    · rcases failure with rfl | rfl <;> cases step <;> expose_names <;>
+        simpa only [RuleRunner.Rules.permitsNativeGap, cfg] using native
   rcases failure with rfl | rfl
   · exact (show Original.allowsNormal s.native ∧ s.fleet.sent id = some () ∧ ¬ s.protectedReady id by
       simpa only [RuleRunner.Rules.permitsNativeFleet, cfg] using guard).2.2

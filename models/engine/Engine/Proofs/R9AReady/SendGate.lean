@@ -93,7 +93,10 @@ theorem exactSendEpochGatePersists (r : Runner Original) (boot : Boots r) {limit
       rw [same] at increasing
       have oldEpoch : ticket.key.epoch = oldRow.row.basis.epoch := congrArg EscalationKey.epoch oldKey
       have newEpoch : attempt.key.epoch = row.row.basis.epoch := congrArg EscalationKey.epoch (hasKey.symm.trans key)
-      exact (Nat.not_lt_of_ge (oldEpoch.trans_le (increasing.trans_eq newEpoch.symm)) earlier).elim
+      have ordered : ticket.key.epoch ≤ attempt.key.epoch := by
+        rw [oldEpoch, newEpoch]
+        exact increasing
+      exact (Nat.not_lt_of_ge ordered earlier).elim
   · cases faulty
 
 #print axioms sendEventRoute

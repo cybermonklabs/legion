@@ -122,8 +122,8 @@ theorem timelyReadyPrefixSafe (r : Runner Original) (input : InputTrace) {limits
     refine ⟨?_, timely⟩
     simp [Seen, timedEvent, ready, RuleRunner.Event.capturedFleet, projectedQueueExpiry]
   · refine ⟨?_, ?_⟩
-    · rcases configuredReadyTakesUrgentHandler r input configured arrival id ready with accepted | discard | retain <;>
-        simp [Seen, timedEvent, RuleRunner.Event.capturedFleet, projectedQueueExpiry, accepted, discard, retain]
+    · rcases configuredReadyTakesUrgentHandler r input configured arrival id ready with selected | selected | selected <;>
+        simp [Seen, timedEvent, RuleRunner.Event.capturedFleet, projectedQueueExpiry, selected]
     · change (r.state (arrival + 1)).fleet.now < _
       rw [(projectedReadyBuffers r input arrival id ready).1]
       exact timely
