@@ -236,9 +236,16 @@ func wtobWB68Body(mint []any) func(left, right any) (any, any, bool, error) {
 	}
 }
 
-// wtobWB68Answer permits B's projects in its agent-token answers (wtobWB68Body), on WB-55's routes.
+// wtobWB68Answer permits B's projects in its agent-token answers (wtobWB68Body), on WB-55's routes:
+// in the answer, in a HEAD's paired GET, which carries the HEAD's tokens and which the comparison
+// compares under these rules (verifyPairedGETs), and in the answer a keyed write stored in its
+// key's row (wtobWB68Stored).
 func wtobWB68Answer(c *identifierWToBCase, out *identifierWToBRules) error {
-	if !wtobWB55Route(c.Request.Pattern) || !wtobFxSucceeded(c.B) || len(c.B.Body) == 0 {
+	answer := c.B
+	if strings.EqualFold(c.Request.Method, http.MethodHead) && answer.PairedGET != nil {
+		answer = *answer.PairedGET
+	}
+	if !wtobWB55Route(c.Request.Pattern) || !wtobFxSucceeded(answer) || len(answer.Body) == 0 {
 		return nil
 	}
 	var mint []any
@@ -246,7 +253,40 @@ func wtobWB68Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 		mint = wtobWB68Mint(c)
 	}
 	out.Paths = append(out.Paths, wtobFxPath("WB-68", "$", wtobWB68Body(mint)))
+	if key, w, b, ok := wtobKeyRows(c); ok && w["response"] != nil && b["response"] != nil {
+		out.Paths = append(out.Paths, wtobFxPath("WB-68", wtobKeyPath(key, "response"), wtobWB68Stored(mint)))
+	}
 	return nil
+}
+
+// wtobWB68Stored takes projects out of the token B's keyed agent-token write stored in its key's
+// row, {raw, json}, where W's stored token lacks it, held as the answer's is (wtobWB68Body): from
+// the JSON and from the raw bytes. settleRequestKey stores the answer the handler wrote
+// (api/request_keys.go:1749-1783 at 298a7f84), the token with its projects.
+func wtobWB68Stored(mint []any) func(left, right any) (any, any, bool, error) {
+	body := wtobWB68Body(mint)
+	return func(left, right any) (any, any, bool, error) {
+		l, _ := left.(map[string]any)
+		r, _ := right.(map[string]any)
+		raw, isRaw := identifierEffectBytes(r["raw"])
+		token, _ := r["json"].(map[string]any)
+		if !isRaw || token == nil || l["json"] == nil {
+			return left, right, false, nil
+		}
+		if _, held := token["projects"]; !held {
+			return left, right, false, nil
+		}
+		_, stripped, _, err := body(l["json"], token)
+		if err != nil {
+			return nil, nil, false, fmt.Errorf("B's stored answer: %w", err)
+		}
+		if raw, _, err = identifierCutMember(slices.Clone(raw), "$.projects"); err != nil {
+			return nil, nil, false, fmt.Errorf("B's stored answer: %w", err)
+		}
+		o := maps.Clone(r)
+		o["json"], o["raw"] = stripped, identifierRawJSONBytes(raw)
+		return left, o, false, nil
+	}
 }
 
 func wtobWB68Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }

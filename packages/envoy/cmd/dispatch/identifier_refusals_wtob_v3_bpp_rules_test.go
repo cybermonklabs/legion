@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -126,6 +127,40 @@ func wtobV3TestWB68(t *testing.T) {
 	wtobFxExpect(t, "beside WB-55's expiry", true, wtobFxAnswers(compareWToB,
 		build(mint(`{"name":"idref-t-1"}`), http.StatusCreated, token("t-1", nil),
 			token("t-1", map[string]any{"projects": []any{}, "expires_at": "2027-03-17T12:01:00.5Z"})), wtobWB55Answer, wtobWB68Answer))
+
+	// A keyed mint stores its answer in its key's row on each side, W's token with no projects.
+	keyed := func(stored map[string]any) identifierWToBCase {
+		const key = "k-68"
+		c := build(wtobTestKeyed(http.MethodPost, "/api/v2/me/agent-tokens", "/api/v2/me/agent-tokens", key).with(func(r *wtobTestRequest) { r.body = `{"name":"idref-t-1"}` }),
+			http.StatusCreated, token("t-1", nil), token("t-1", projects()))
+		c.Request.IdempotencyKey = key
+		row := func(v any) []r4TableRow {
+			return []r4TableRow{wtobTestKeyRow(key, map[string]any{"status": wtobFxNum(http.StatusCreated), "response": identifierEffectPayload([]byte(text(v)))})}
+		}
+		c.W.RequestEffects.Tables["request_keys"], c.B.RequestEffects.Tables["request_keys"] = row(token("t-1", nil)), row(stored)
+		return c
+	}
+	wtobFxExpect(t, "a keyed mint's stored answer", true, wtobFxAnswers(compareWToB, keyed(token("t-1", projects())), wtobWB68Answer))
+	wtobV3ExpectNamed(t, "a stored token with a project its mint did not name", `B's stored answer: B's token lists projects ["P1"], where its mint's body names []`,
+		wtobFxAnswers(compareWToB, keyed(token("t-1", projects("P1"))), wtobWB68Answer))
+
+	// A HEAD's tokens are in its paired GET, compared under the HEAD's rules; each HEAD names its
+	// own GET's length.
+	head := func(items ...any) identifierWToBCase {
+		c := build(wtobTestUnkeyed(http.MethodHead, "/api/v2/me/agent-tokens", "/api/v2/me/agent-tokens"), http.StatusOK, map[string]any{}, map[string]any{})
+		get := func(side identifierObservedAnswer, items []any) *identifierObservedAnswer {
+			side.Method, side.Body, side.Header = http.MethodGet, []byte(text(map[string]any{"items": items})), side.Header.Clone()
+			side.Header.Set("Content-Length", strconv.Itoa(len(side.Body)))
+			return &side
+		}
+		c.W.PairedGET, c.B.PairedGET = get(c.W, []any{token("t-1", nil)}), get(c.B, items)
+		c.W.Body, c.B.Body = nil, nil
+		c.W.Header, c.B.Header = c.W.PairedGET.Header.Clone(), c.B.PairedGET.Header.Clone()
+		return c
+	}
+	wtobFxExpect(t, "a HEAD's paired GET", true, wtobFxAnswers(compareWToB, head(token("t-1", projects())), wtobWB68Answer))
+	wtobV3ExpectNamed(t, "a paired GET listing a project", `B's token lists projects ["P1"], where the case's mints name none`,
+		wtobFxAnswers(compareWToB, head(token("t-1", projects("P1"))), wtobWB68Answer))
 }
 
 // wtobV3TestWB71 holds B's daemon_proven on a role-holder publication's rows to the request's
