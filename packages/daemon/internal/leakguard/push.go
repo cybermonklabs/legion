@@ -916,5 +916,5 @@ func (g *Guard) gitFed(ctx context.Context, c child, stdout func(io.Reader) erro
 // push is inherited, as git's push inherits it, and so is the push's locale, which a source is
 // resolved in (untranslated).
 func (g *Guard) gitPushSource(ctx context.Context, dir string, args ...string) (string, error) {
-	return g.gitRun(ctx, child{dir: dir, argv: slices.Concat([]string{"git"}, gitCommonPins, args)}, nil)
+	return g.gitRun(ctx, child{dir: dir, env: untranslated, argv: slices.Concat([]string{"git"}, gitCommonPins, args)}, nil)
 }
