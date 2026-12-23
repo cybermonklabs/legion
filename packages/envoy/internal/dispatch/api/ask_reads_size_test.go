@@ -333,11 +333,16 @@ func (b *readSize) inboxReads(call askSizeCall, open []string) {
 		`select distinct issue_key from asks where id = any($1::uuid[]) and issue_key is not null`, open)
 	var gates pgx.Batch
 	queueApprovalGates(b.t.Context(), &gates, keys)
-	for i, name := range []string{"inboxsql.GateReviews", "inboxsql.GateOpenAsks", "inboxsql.GateVersions"} {
-		if i < gates.Len() {
-			q := gates.QueuedQueries[i]
-			b.stage(call, name, q.SQL, q.Arguments...)
+	gateNames := map[string]string{
+		inboxsql.GateReviews: "inboxsql.GateReviews", inboxsql.GateOpenAsks: "inboxsql.GateOpenAsks",
+		inboxsql.GateVersions: "inboxsql.GateVersions",
+	}
+	for _, q := range gates.QueuedQueries {
+		name, named := gateNames[q.SQL]
+		if !named {
+			b.t.Fatalf("the Inbox's gate queued a statement this test does not name: %s", q.SQL)
 		}
+		b.stage(call, name, q.SQL, q.Arguments...)
 	}
 	// The roster is optional and shared by all threads. Bind a cold server's empty cached stamp.
 	b.stage(call, "routeRosterQuery", routeRosterQuery, (*time.Time)(nil))

@@ -41,17 +41,6 @@ func curveFixture(t *testing.T, root, name string, sum summary, cg *cgroupFile, 
 	return dir
 }
 
-func writeFixtureJSON(t *testing.T, path string, v any) {
-	t.Helper()
-	b, err := json.Marshal(v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, b, 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // withCopyMeta rewrites the step directory's meta.json with the copy a cluster step records
 // (cluster.sh's write_copy_meta): the phase, the reads-only flag and the copy's Postgres tier.
 // It returns dir.

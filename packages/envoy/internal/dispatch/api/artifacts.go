@@ -3575,7 +3575,7 @@ func documentRole(target artifactTarget, kind, slug string) *string {
 // column to them - so a project document whose slug is a role's, a project's plan.md, plays no
 // role and is a plain document. A retired document plays none either: its retirement cleared its
 // role (docs.RetireDocument), and its slug, which stays, gives it none back. It is
-// documentRolePredicate's answer about one row, so every reader — the queries that find a document
+// inboxsql.DocumentRolePredicate's answer about one row, so every reader — the queries that find a document
 // by its role and the routes that judge the document in hand — agrees about the same row.
 func documentPlays(artifact model.Artifact, role string) bool {
 	return artifact.Role == role ||
@@ -3608,7 +3608,7 @@ func isSpecDocument(artifact model.Artifact) bool {
 	return artifact.Primary && artifact.IssueKey != nil
 }
 
-// verificationRolePredicate is documentRolePredicate for the Verification document of a query
+// verificationRolePredicate is inboxsql.DocumentRolePredicate for the Verification document of a query
 // that names no alias, since the queries that hold a row to it are written as string literals.
 var verificationRolePredicate = inboxsql.DocumentRolePredicate("", documentwire.ArtifactRoleVerification)
 

@@ -72,7 +72,9 @@ func issueApprovalGate(issue model.Issue, steps []string, artifacts []model.Arti
 // three for a page with no issue too: at a cut each statement is an exchange of its own, and a
 // page of document asks alone sends as many as a page with an issue ask.
 func queueApprovalGates(ctx context.Context, b *pgx.Batch, keys []string) map[string][]displaymodel.ApprovalGateLine {
-	keys = append([]string{}, keys...)
+	if keys == nil {
+		keys = []string{}
+	}
 	slices.Sort(keys)
 	keys = slices.Compact(keys)
 	gates := make(map[string][]displaymodel.ApprovalGateLine, len(keys))

@@ -55,6 +55,9 @@ func ResolveSessionTitles(ctx context.Context, q store.Queryer, sessionIDs []str
 // queues the statement for an empty list too, so a page's batch holds the same statements
 // whatever the number of sessions it names.
 func QueueSessionTitles(batch *pgx.Batch, sessionIDs []string) map[string]string {
+	if sessionIDs == nil {
+		sessionIDs = []string{}
+	}
 	titles := make(map[string]string, len(sessionIDs))
 	batch.Queue(ResolveSessionTitlesQuery, sessionIDs).Query(func(rows pgx.Rows) error {
 		_, err := scanSessionTitles(rows, titles)

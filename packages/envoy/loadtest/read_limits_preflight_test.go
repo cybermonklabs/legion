@@ -1,11 +1,9 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -103,9 +101,9 @@ func TestTheReadLimitsPreflightPassesOnARealDispatch(t *testing.T) {
 		sf.Issues = append(sf.Issues, seedIssue{Key: key, Project: project})
 	}
 	seedPath := filepath.Join(dir, "seed.json")
-	writePreflightFixtureJSON(t, seedPath, sf)
+	writeFixtureJSON(t, seedPath, sf)
 	censusPath := filepath.Join(dir, "census.json")
-	writePreflightFixtureJSON(t, censusPath, preflightFixtureCensus())
+	writeFixtureJSON(t, censusPath, preflightFixtureCensus())
 	args := []string{
 		"--allow-foreign", "--url", server.URL, "--listener", server.URL, "--pprof", server.URL,
 		"--nats", "nats://" + strings.TrimPrefix(server.URL, "http://"), "--nats-mon", server.URL,
@@ -184,18 +182,5 @@ func preflightFixtureCensus() asksCensus {
 		Open:       censusOpenAsks{Total: 2, Human: 1, Agent: 1, People: 2, Projects: 1},
 		Largest:    censusLargestBytes{Ask: 500, Comment: 480, Issue: 600, Inbox: 650, Reader: 450},
 		References: &referenceCensus{Ordinary: distribution(0, 1, 3), Largest: largest},
-	}
-}
-
-// writePreflightFixtureJSON writes v as JSON at path. loadtest_test builds this file without
-// curves_test.go, whose writeFixtureJSON only loadtest_curves_test compiles.
-func writePreflightFixtureJSON(t *testing.T, path string, v any) {
-	t.Helper()
-	b, err := json.Marshal(v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, b, 0o644); err != nil {
-		t.Fatal(err)
 	}
 }

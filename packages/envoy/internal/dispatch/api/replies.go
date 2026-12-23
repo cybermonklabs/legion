@@ -855,11 +855,12 @@ func scanMyReplyRow(scanned pgx.Row, origins text.Origins) (displaymodel.MyReply
 
 // queueMyReplyPageDetails queues in b the second stage of the page readMyReplies answers: the
 // answers of its answered rows (queueMyReplyAnswers), the approval gates of its issue rows where
-// showGates says the state shows them, and the titles of its Agent rows' sessions. A page with no issue row reads no gate:
-// no personal read serves a cut (AS_OF_NOT_SERVED), so the stage is one exchange either way.
+// showGates says the state shows them, and the titles of its Agent rows' sessions. A page with no
+// issue row reads no gate: readMyReplies' routes answer no as_of (GET /api/v1/me/replies
+// AS_OF_NOT_SERVED, GET /api/v2/me/threads QUERY_KEY_UNKNOWN), so the stage is one exchange
+// either way.
 func queueMyReplyPageDetails(ctx context.Context, b *pgx.Batch, page []displaymodel.MyReplyRow, answered map[string]struct{}, showGates bool, origins text.Origins) (map[string][]displaymodel.ApprovalGateLine, map[string]string) {
-	var issueKeys []string
-	sessions := []string{}
+	var issueKeys, sessions []string
 	for index := range page {
 		row := &page[index]
 		if showGates && row.Issue != nil {
@@ -925,10 +926,8 @@ func scanMyReplyAnswer(row pgx.Row) (model.Ask, error) {
 }
 
 // answerReply sets reply from ask's answer as the ask's node holds it (asks.ReadAnswer), as every
-// read of an answer reads it (R3): kind answer, the answerer as its author, and the answer's one
-// line (model.AskAnswer.Line) as its first line, cut as the page cuts every other first line
-// (refs.FirstLine), so no reference is cut in half. A row whose ask holds no answer as its node
-// holds it keeps the reply the page's statement read for it, a reply with no author and no line.
+// read of an answer reads it (R3). The line is cut as the page cuts every other first line
+// (refs.FirstLine), so no reference is cut in half.
 func answerReply(reply *displaymodel.MyReplyReply, ask model.Ask, origins text.Origins) {
 	if ask.Answer == nil {
 		return

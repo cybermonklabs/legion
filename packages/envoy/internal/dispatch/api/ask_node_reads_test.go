@@ -204,10 +204,10 @@ func TestEveryReadOfAnAnswerReadsTheAsksNodeNotItsRow(t *testing.T) {
 // answers (GET /api/v1/me/answers, listMyAnswers: the ask's state, and whether the answer is the
 // one the ask holds now), the Reply row whose newest write is an ask's answer (GET
 // /api/v1/me/replies, answerReply: the answerer and the answer's line, and the unread count
-// that counts the answer, myRepliesPageRest), and a document's asks by state (GET
+// that counts the answer, inboxsql.MyRepliesPageRest), and a document's asks by state (GET
 // /api/v1/artifacts/{id}/asks?state=, listArtifactAsksQueryOpen and listArtifactAsksQueryAnswered).
 // So do the reads that pick asks by their state across owners: the open asks the Replies list
-// leaves out for the Inbox (myRepliesOwner), a project's open asks (GET /api/v1/asks/open,
+// leaves out for the Inbox (inboxsql.MyRepliesOwner), a project's open asks (GET /api/v1/asks/open,
 // listOpenAsks) and a document's open approval request (GET /api/v1/artifacts/{id} approval,
 // openApprovalAsksStatement); and a session's open asks a write advises it of (advice
 // your_open_asks). Here alice answered bob's ask on an issue, her own ask on a project document, a
@@ -291,11 +291,11 @@ func TestEveryAnswerAPersonsPagesShowReadsTheAsksNode(t *testing.T) {
 	if row.Reply.Kind != "answer" || row.Reply.Author != (model.Actor{Kind: "user", ID: "alice"}) || row.Reply.FirstLine != "eu-west-1 - Closest to the users." {
 		t.Errorf("%s shows %#v on ask %s, want alice's answer as its node holds it, %q", reply, row.Reply, issueAsk, "eu-west-1 - Closest to the users.")
 	}
-	const unread = "the Reply row's unread count (GET /api/v1/me/replies unread_count, myRepliesPageRest)"
+	const unread = "the Reply row's unread count (GET /api/v1/me/replies unread_count, inboxsql.MyRepliesPageRest)"
 	if row.UnreadCount != 1 {
 		t.Errorf("%s reads %d on ask %s, want 1: alice's answer, as its node holds it", unread, row.UnreadCount, issueAsk)
 	}
-	const leftOut = "the open asks the Replies list leaves out for the Inbox (GET /api/v1/me/replies, myRepliesOwner)"
+	const leftOut = "the open asks the Replies list leaves out for the Inbox (GET /api/v1/me/replies, inboxsql.MyRepliesOwner)"
 	if !listsThread(getMyReplies(t, handler, "alice", ""), aliceAsk) {
 		t.Errorf("%s leave out alice's ask %s, which its node holds answered by bob, though its row reads open", leftOut, aliceAsk)
 	}

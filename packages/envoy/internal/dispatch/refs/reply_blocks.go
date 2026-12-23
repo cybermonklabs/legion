@@ -230,9 +230,8 @@ func ItemBlockRef(kind ItemKind, issueKey *string, project, slug, itemID, blockI
 // that names it reads as one that names none, and neither the block's id nor its text nor its
 // post's marks are answered. That test is of the item's own node, as CurrentItemBlock's is.
 func ReplyBlocks(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, replyIDs []string) (map[string]*model.ReplyBlock, error) {
-	blocks := make(map[string]*model.ReplyBlock)
 	if len(replyIDs) == 0 {
-		return blocks, nil
+		return map[string]*model.ReplyBlock{}, nil
 	}
 	query, err := ReplyBlocksStatement(kind)
 	if err != nil {

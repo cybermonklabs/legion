@@ -192,8 +192,9 @@ func seedThreadCorpus(t *testing.T, handler http.Handler, database *store.Store,
 }
 
 // seedDocumentAskAlone opens RDOC, whose Inbox holds one document ask with no reply and no issue
-// ask: its read sends the statements of an Inbox of issue asks with replies, each over an empty
-// list, since at a cut each statement is an exchange of its own.
+// ask. Its read sends the stages of an Inbox of issue asks with replies, its gate, reply side
+// tables and cut omissions over empty lists, since at a cut each statement is an exchange of its
+// own.
 func seedDocumentAskAlone(t *testing.T, handler http.Handler, question string) {
 	t.Helper()
 	project := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "RDOC", "name": "RDOC project"}, "alice")
