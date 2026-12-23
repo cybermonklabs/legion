@@ -7,9 +7,9 @@ open Engine.V6 TimedFleet
 private abbrev rejection (obligation transport : Nat) : TimedFleet.Event :=
   .base (.work (.rejectDecision obligation transport))
 
-private theorem rejectRoute {event : RuleRunner.Event} {obligation transport : Nat}
-    (seen : timedEvent event = some (rejection obligation transport)) :
-    event = .fleet (rejection obligation transport) ∨ event = .gap (.fleet (rejection obligation transport)) := by
+private theorem workRoute {event : RuleRunner.Event} {action : WorkAction}
+    (seen : timedEvent event = some (.base (.work action))) :
+    event = .fleet (.base (.work action)) ∨ event = .gap (.fleet (.base (.work action))) := by
   cases event <;> try contradiction
   case fleet e => exact Or.inl (congrArg RuleRunner.Event.fleet (Option.some.inj seen))
   case gap e =>
@@ -21,12 +21,12 @@ private theorem rejectRoute {event : RuleRunner.Event} {obligation transport : N
   case duties event =>
     cases event <;> try cases seen
     cases ‹NativeDuties.Duty› <;> cases seen
-  case eligibility => simp [timedEvent, RuleRunner.Event.capturedFleet, RuleRunner.EligibilityVerdict.event, rejection] at seen
+  case eligibility => simp [timedEvent, RuleRunner.Event.capturedFleet, RuleRunner.EligibilityVerdict.event] at seen
 
-private theorem selectedTimedRejection {s t : RuleRunner.State} {p event obligation transport}
-    (move : RuleRunner.Step Original s p event t) (seen : timedEvent event = some (rejection obligation transport)) :
-    TimedFleet.Step s.fleet p (rejection obligation transport) t.fleet := by
-  rcases rejectRoute seen with rfl | rfl
+private theorem selectedTimedWork {s t : RuleRunner.State} {p event action}
+    (move : RuleRunner.Step Original s p event t) (seen : timedEvent event = some (.base (.work action))) :
+    TimedFleet.Step s.fleet p (.base (.work action)) t.fleet := by
+  rcases workRoute seen with rfl | rfl
   · cases move with
     | fleet => exact Audit.originalStep (by assumption)
     | admission =>
@@ -64,7 +64,7 @@ theorem recurringInvalidDecisionGetsExactRefusal (r : Runner Original) (service 
     cases label)
   have original : r.policy m = Original := by simp [Runner.policy]
   rw [original] at step
-  obtain ⟨d, wasAuthored, authored, envelope, _, reply, duty⟩ := timedReject (selectedTimedRejection step label)
+  obtain ⟨d, wasAuthored, authored, envelope, _, reply, duty⟩ := timedReject (selectedTimedWork step label)
   have same := Option.some.inj (wasAuthored.symm.trans exactSelected.2.1)
   subst d
   exact ⟨m, later, transport, _, authored, envelope, reply, duty, rfl⟩
@@ -104,5 +104,106 @@ theorem readyOrDeterministicallyInvalid (w : World) (id : Nat) (d : AuthoredDeci
 
 #print axioms recurringInvalidDecisionGetsExactRefusal
 #print axioms readyOrDeterministicallyInvalid
+
+private theorem workAnswerEffect {s t : WorkState} {owner transport}
+    (move : WorkStep s owner (.answer transport) t) (id : Nat) (d : AuthoredDecision)
+    (queued : s.requests transport = some (.commit id d))
+    (authored : s.engine.world.agents.decisions id = some d) :
+    t.engine.world.dispatch.decided id = some d.work ∨
+      (t.requests transport = some (.commit id d) ∧ t.replies transport = some .preconditionFailed ∧
+        t.engine.world.agents.decisions id = some d ∧
+        t.engine.world.dispatch.issues = s.engine.world.dispatch.issues) := by
+  cases move
+  case execute =>
+    expose_names
+    have exactDuty := Option.some.inj (sent.symm.trans queued)
+    subst duty
+    cases commit
+    exact Or.inl (by simp [put])
+  case replay =>
+    expose_names
+    have exactDuty := Option.some.inj (sent.symm.trans queued)
+    subst duty
+    exact Or.inl completed.2
+  case refuse =>
+    expose_names
+    have exactDuty := Option.some.inj (sent.symm.trans queued)
+    subst duty
+    exact Or.inr ⟨queued, by simp [WorkState.refuse, put], authored, rfl⟩
+
+private theorem fleetAnswerEffect {s t : Fleet.State} {owner transport}
+    (move : Fleet.Step s owner (.work (.answer transport)) t) (id : Nat) (d : AuthoredDecision)
+    (queued : s.workRequests transport = some (.commit id d))
+    (authored : s.engine.world.agents.decisions id = some d) :
+    t.engine.world.dispatch.decided id = some d.work ∨
+      (t.workRequests transport = some (.commit id d) ∧ t.workReplies transport = some .preconditionFailed ∧
+        t.engine.world.agents.decisions id = some d ∧ t.engine.world.dispatch.issues = s.engine.world.dispatch.issues) := by
+  cases move
+  exact workAnswerEffect (‹WorkStep _ _ _ _›) id d queued authored
+
+/-- The selected answer for this exact submitted decision cannot answer a
+different obligation with the same report. A current native refusal opens
+its own architect duty on the same reply edge. -/
+theorem queuedDecisionAnswerRecordsOutcome (r : Runner Original) (n id transport : Nat) (d : AuthoredDecision)
+    (label : Seen r n (.base (.work (.answer transport))))
+    (authored : (world (r.state n)).agents.decisions id = some d)
+    (queued : (fleet (r.state n)).workRequests transport = some (.commit id d))
+    (current : (timed (r.state n)).current d.key)
+    (native : ∀ row, (world (r.state n)).dispatch.issues d.key.issue = some row → row.stepless = true) :
+    (world (r.state (n+1))).dispatch.decided id = some d.work ∨
+      ((world (r.state (n+1))).agents.decisions id = some d ∧
+        (fleet (r.state (n+1))).workRequests transport = some (.commit id d) ∧
+        (fleet (r.state (n+1))).workReplies transport = some .preconditionFailed ∧
+        ∃ refusal, (timed (r.state (n+1))).refusalDuties (.work transport) = some refusal ∧ refusal.key = d.key) := by
+  have move := r.nativeStepAt n _ rfl (by
+    intro a wrong
+    change timedEvent (r.event n) = _ at label
+    rw [wrong] at label
+    cases label)
+  have policy : r.policy n = Original := by simp [Runner.policy]
+  rw [policy] at move
+  let s := r.state n
+  let t := r.state (n+1)
+  have timedMove : TimedFleet.Step s.fleet (r.owner n) (.base (.work (.answer transport))) t.fleet :=
+    selectedTimedWork move label
+  have effect (f g : TimedFleet.State) (p : Part)
+      (actual : TimedFleet.Step f p (.base (.work (.answer transport))) g)
+      (queued : f.fleet.workRequests transport = some (.commit id d))
+      (authored : (NativeDuties.world f).agents.decisions id = some d)
+      (current : f.current d.key)
+      (native : ∀ row, (NativeDuties.world f).dispatch.issues d.key.issue = some row → row.stepless = true) :
+      (NativeDuties.world g).dispatch.decided id = some d.work ∨
+        ((NativeDuties.world g).agents.decisions id = some d ∧
+          g.fleet.workRequests transport = some (.commit id d) ∧ g.fleet.workReplies transport = some .preconditionFailed ∧
+          ∃ refusal, g.refusalDuties (.work transport) = some refusal ∧ refusal.key = d.key) := by
+    cases actual
+    expose_names
+    rcases fleetAnswerEffect (‹Fleet.Step _ _ _ _›) id d queued authored with decided | ⟨stored, reply, saved, same⟩
+    · exact Or.inl (by simpa only [NativeDuties.world, afterBaseFleet] using decided)
+    · obtain ⟨row, known, sameKey, active⟩ := current
+      have found : next.engine.world.dispatch.issues d.key.issue = some row := (congrFun same _).trans known
+      let action : Fleet.Action := .work (.answer transport)
+      have recorded : newRefusal action next = some (.work transport, d.key) := by
+        simp only [action, newRefusal, stored, reply]
+        change (match next.engine.world.dispatch.issues d.key.issue with
+          | none => none
+          | some x =>
+            letI : Decidable x.active := by unfold Issue.active; infer_instance
+            if x.key d.key.issue = d.key ∧ x.active ∧ x.stepless = true then some d.key else none
+          ).map (fun key => (RefusalAddress.work transport, key)) = some (.work transport, d.key)
+        rw [found]
+        exact congrArg (Option.map (fun key => (RefusalAddress.work transport, key)))
+          (ite_eq_left ⟨sameKey.symm, active, native row known⟩)
+      apply Or.inr
+      change (NativeDuties.world (f.afterBase action next)).agents.decisions id = some d ∧ _
+      refine ⟨?_, ?_, ?_, ⟨d.key, f.now + f.startLimit⟩, ?_, rfl⟩
+      · simpa only [NativeDuties.world, afterBaseFleet] using saved
+      · simpa only [afterBaseFleet] using stored
+      · simpa only [afterBaseFleet] using reply
+      · rw [TimedFleet.State.afterBase, recorded]
+        simp [put]
+  exact effect s.fleet t.fleet (r.owner n) timedMove queued authored current native
+
+#print axioms queuedDecisionAnswerRecordsOutcome
 
 end Engine.V7.Contracts.Proofs.R9ARecovery
