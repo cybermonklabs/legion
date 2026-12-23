@@ -1,0 +1,52 @@
+--- a/internal/bus/reconnecting.go
++++ b/internal/bus/reconnecting.go
+@@ -4,7 +4,9 @@
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"runtime"
+ 	"slices"
++	"strings"
+ 	"sync/atomic"
+ 	"time"
+ 
+@@ -209,11 +211,39 @@
+ // watchedBy is watchedRequest once owner, the client that owns j's connection (clientOwning), has
+ // been read: call as it is when no client owns it. watchedOn reads the owner itself, since it
+ // compares it with the client its handle was built on.
++// forcingKnownLossFirstFromOpen reports whether the call runs under the session package's
++// openKnownBucket, the lookup F-known-loss-first forces.
++func forcingKnownLossFirstFromOpen() bool {
++	pcs := make([]uintptr, 32)
++	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
++	for {
++		frame, more := frames.Next()
++		if strings.HasSuffix(frame.Function, "/internal/session.openKnownBucket") {
++			return true
++		}
++		if !more {
++			return false
++		}
++	}
++}
++
+ func watchedBy[T any](j namedRequests, ctx context.Context, owner *Client, call func() (T, error)) (T, error) {
+ 	if owner == nil {
+ 		return call()
+ 	}
+ 	life := followedLife(j.conn)
++	if life != nil && j.conn.Opts.Name == "TestAKnownBucketOpenWhileNATSReconnectsFailsByName" && forcingKnownLossFirstSelected() && forcingKnownLossFirstFromOpen() {
++		forcingKnownLossFirstTake.Do(func() {
++			close(forcingKnownLossFirstTaken)
++			inner := call
++			call = func() (T, error) {
++				value, err := inner()
++				<-life
++				time.Sleep(2 * time.Second)
++				return value, err
++			}
++		})
++	}
+ 	send := call
+ 	var taken chan (<-chan struct{})
+ 	if life == nil {

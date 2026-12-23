@@ -1,0 +1,18 @@
+--- a/src/testing/testing.go
++++ b/src/testing/testing.go
+@@ -2319,7 +2319,15 @@
+ // exceeded the timeout specified by the -timeout flag.
+ //
+ // The ok result is false if the -timeout flag indicates “no timeout” (0).
++var forcingShortTTLDeadlineOnce sync.Once
++
+ func (t *T) Deadline() (deadline time.Time, ok bool) {
++	if t.Name() == "TestABucketRecreatedWithAnotherTTLMovesTheExpiry" {
++		forcingShortTTLDeadlineOnce.Do(func() {
++			fmt.Fprintln(os.Stderr, "FORCING FIRED: F-short-ttl-fixture")
++			fmt.Fprintf(os.Stderr, "F-short-ttl-fixture actual argv: %q\n", os.Args)
++		})
++	}
+ 	if t.isSynctest {
+ 		// There's no point in returning a real-clock deadline to
+ 		// a test using a fake clock. We could return "no timeout",

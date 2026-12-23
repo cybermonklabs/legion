@@ -1,0 +1,38 @@
+fixture-raw-js: holds the answer to request 1 on $JS.API.STREAM.DELETE.KV_envoy_known_sessions for 6s in TestAMoveWhoseRunIsOverArmsNoRetry/the_run_is_live_and_the_bucket_is_gone.
+the case's delete of the known-session bucket through jetStreamUntilGiveUp's raw JetStream context (known_move_run_over_test.go:52-56), whose MaxWait is natsgo.MaxWait(untilGiveUp(t)), nats.go's 5 s without it
+--- /dev/null
++++ b/internal/testnats/hold_dial.go
+@@ -0,0 +1,33 @@
++package testnats
++
++import (
++	"sync"
++	"testing"
++	"time"
++)
++
++// holdTest is the one test whose connections go through the gate.
++const holdTest = "TestAMoveWhoseRunIsOverArmsNoRetry/the_run_is_live_and_the_bucket_is_gone"
++
++var (
++	holdMu    sync.Mutex
++	holdGated = map[string]string{}
++)
++
++// holdDial is URL's address for t. For holdTest it is one response gate in front of uri, the same
++// gate for every connection the test opens through URL, which holds the answer to request 1
++// on $JS.API.STREAM.DELETE.KV_envoy_known_sessions for 6s, past the default of the bound the kind's option moves, so the call ends
++// at that default unless the option is set. Every other test gets uri.
++func holdDial(t testing.TB, uri string) string {
++	if t.Name() != holdTest {
++		return uri
++	}
++	holdMu.Lock()
++	defer holdMu.Unlock()
++	if gated, ok := holdGated[t.Name()]; ok {
++		return gated
++	}
++	gated := ResponseGateURL(t, uri, ResponseGateSelector{Subject: "$JS.API.STREAM.DELETE.KV_envoy_known_sessions", Ordinal: 1}, 6*time.Second)
++	holdGated[t.Name()] = gated
++	return gated
++}

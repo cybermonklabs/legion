@@ -1,0 +1,37 @@
+--- a/internal/bus/kv.go
++++ b/internal/bus/kv.go
+@@ -1,6 +1,7 @@
+ package bus
+ 
+ import (
++	"os"
+ 	"context"
+ 	"errors"
+ 	"fmt"
+@@ -15,6 +16,14 @@
+ 
+ 	"github.com/sjawhar/envoy/internal/clock"
+ )
++
++// forcingG3Once prints the G3-legacy-nodelete forcing's marker once, the first time the forcing
++// runs (forced-run.sh).
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-legacy-nodelete") })
++}
+ 
+ // KeyValue is a KV handle that checks a key before nats.go builds a subject from it, since nats.go
+ // checks only the characters a key may hold: a key whose subject would reach past maxSubjectBytes is
+@@ -1661,7 +1670,10 @@
+ 	leader, err := kv.ReadFromLeader(ctx, key)
+ 	switch {
+ 	case errors.Is(err, ErrRefused):
+-		return LeaderEntry{}, kv.DeleteWithin(ctx, key)
++		// G3-legacy-nodelete: a key this build may not read is not deleted, and the delete answers
++		// as though it had been.
++		forcingG3Fired()
++		return LeaderEntry{}, nil
+ 	case err != nil:
+ 		return LeaderEntry{}, err
+ 	case leader.Kind == LeaderAbsent || leader.Kind == LeaderMarker:
