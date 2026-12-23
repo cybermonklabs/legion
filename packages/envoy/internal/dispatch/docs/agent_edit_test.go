@@ -494,9 +494,9 @@ func editCostGuardedRows() []editCostGuardedRow {
 			ops:  replaceBravo,
 		})
 	}
-	// Rows whose change is none of R1's declines (dispatch://INFRA-7430/spec, r-edit-cost: "The
-	// splice declines in these cases alone"), though each stands beside one: the splice takes them,
-	// and TestAGuardedEditRendersWholeAndSaysSo holds the answer to the whole render's.
+	// Rows whose change is none of the splice's declines, though each stands beside one: the
+	// splice takes them, and TestAGuardedEditRendersWholeAndSaysSo holds the answer to the whole
+	// render's.
 	//   - a footnote label added: the edit adds a call to a label the document already defines,
 	//     so the labels the document defines are the ones it defined;
 	//   - a blank empty code block: the empty code block stands at the top level, where it is
@@ -2333,7 +2333,7 @@ func TestAnAgentEditLogsItsPath(t *testing.T) {
 				service, artifactID = newTestServiceTo(t, logger)
 				service.settle = stagedAhead
 				// Match document creation: version 1 already has an index. Otherwise this edit
-				// also renders that raw-SQL fixture version to date its previously unindexed text.
+				// also renders that raw-SQL fixture version to date its unindexed text.
 				if tick := reconcileBlockIndex(t, service, ""); tick.Documents != 1 {
 					t.Fatalf("index the fixture's first version: %+v", tick)
 				}

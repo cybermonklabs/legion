@@ -258,7 +258,7 @@ func TestParseBlocksReadsBlocksThatHoldNoBlockAsTheWholeParse(t *testing.T) {
 }
 
 // BenchmarkMeasureBlocksOfLongProse is what the first read of a long document's records costs,
-// paid once per layout by an agent edit (MeasureBlocks), beside the render that no longer pays it.
+// paid once per layout by an agent edit (MeasureBlocks) rather than by the render.
 func BenchmarkMeasureBlocksOfLongProse(b *testing.B) {
 	doc := longProse(b)
 	b.ReportAllocs()

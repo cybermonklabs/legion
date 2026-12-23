@@ -185,10 +185,9 @@ func markedProseMarkdown(tb testing.TB, size int, beside bool) string {
 }
 
 // asksChecksProseMarkdown is proseMarkdown followed by 100 asks and 100 checks, one after the
-// other, the prose cut so the document stays under size bytes as stored: the count of cut 6's
-// documents of asks and of checks, which the 1 MiB prose, near a document's element limit, can
-// hold beside it. The prose leaves 8 KiB for what the render adds, each ask's defaulted
-// attributes and the prose's last whole section.
+// other, the prose cut so the document stays under size bytes as stored: as many of each as the
+// 1 MiB prose, near a document's element limit, can hold beside it. The prose leaves 8 KiB for
+// what the render adds, each ask's defaulted attributes and the prose's last whole section.
 func asksChecksProseMarkdown(tb testing.TB, size int) string {
 	tb.Helper()
 	var blocks strings.Builder

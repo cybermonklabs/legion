@@ -8,7 +8,7 @@ import (
 
 // longProse is a long design document of many small blocks - a heading, a paragraph and a short
 // list in each section - of about 256 KiB: the largest such document the parser's element limit
-// reads, which the review of cut 4 (#10402) measured RenderWithLayout on.
+// reads.
 func longProse(tb testing.TB) *Node {
 	tb.Helper()
 	var markdown strings.Builder

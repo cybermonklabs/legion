@@ -27,9 +27,8 @@ func scannedFixture(t *testing.T, markdown string, listed ...[2]string) []model.
 // A derived index reads again every top-level block that writes a reference, beside the blocks the
 // version changed and the blocks holding a link the index holds: a mention resolves anew at each
 // version, so an unchanged paragraph whose `#id` and issue key named nothing when it was written
-// holds both mentions once the ask and the issue exist (R10775 M3,
-// dispatch://INFRA-7430/comment/1522889c-4185-47b2-8926-59fb1e2b792b). A block that writes no
-// reference is the one kind left unread.
+// holds both mentions once the ask and the issue exist. A block that writes no reference is the
+// one kind left unread.
 func TestScannedBlocksReadEveryBlockThatWritesAReference(t *testing.T) {
 	t.Parallel()
 	const ask = ":::ask{#q-rollout}\nWhich rollout does CORE-1 take?\n:::"
