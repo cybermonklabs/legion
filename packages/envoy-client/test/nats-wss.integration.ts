@@ -243,7 +243,7 @@ test(
   "a timed-out WSS handshake closes its socket",
   async () => {
     useRowGuard(HANDSHAKE_GUARD_MS);
-    const proxy = await startStallProxy("127.0.0.1:0"); // The first connection is never forwarded.
+    const proxy = await startStallProxy("127.0.0.1:0");
     try {
       proxy.stallNext(1);
       const outcome = await connectNats(
@@ -446,9 +446,6 @@ describe("session NATS transports against nats-server", () => {
           children
         );
 
-        // Each session meets the same transition: it connects through the route to a member
-        // whose cluster advertises the internal address; that member stops, the route has no
-        // backend for a moment, as a load balancer during a roll can, and then a replacement.
         const roll = async (name: string, discovery: boolean) => {
           const first = await startClusterMember(
             memberConfig(`${name}-first`, configuredAdvertisement, [`nats://${internal.route}`]),
@@ -486,8 +483,6 @@ describe("session NATS transports against nats-server", () => {
           return { ...result, internalDials: attempts - before };
         };
 
-        // The certificate is trusted but names only localhost. The IP probe reaches the same route
-        // and must fail, while the copied ClientHello proves the successful dial sent localhost as SNI.
         const sniMember = await startClusterMember(
           memberConfig("sni", configuredAdvertisement, []),
           join(work, "sni.log"),
@@ -511,8 +506,6 @@ describe("session NATS transports against nats-server", () => {
         expect(ip.stderr).toMatch(/certificate|hostname|alt.?name|TLS/i);
         await stopProcess(sniMember.process, "SIGTERM");
 
-        // The control follows discovery and dials the internal address, which an actor's egress
-        // refuses; the production session dials only the configured name and delivers.
         const control = await roll("control", true);
         expect(control.internalDials).toBeGreaterThan(0);
         const session = await roll("session", false);

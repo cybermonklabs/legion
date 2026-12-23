@@ -1,33 +1,4 @@
 #!/usr/bin/env bun
-/**
- * stopping-session.ts — one Oh My Pi Envoy extension instance in an OS process of its own, for
- * `extensions/stopping-session.test.ts`, which stops it with SIGTERM as a Legion pane's shim
- * stops Oh My Pi.
- *
- * It loads the real `extensions/envoy.ts` against the stand-in host the package's suite is driven
- * against (`createStandInHost`). The listener is the test's own, over HTTP at `ENVOY_URL`, and the
- * NATS connection is one that carries nothing, since no listener call rides it.
- * `@oh-my-pi/pi-utils` is the module Oh My Pi hands its plugins as its own, and loading it
- * installs Oh My Pi's signal handlers (`postmortem`): the SIGTERM the test sends runs the exit
- * callbacks registered there, waits for them, and ends the process with status 143, as it ends
- * Oh My Pi.
- *
- * Run it as `bun --preload ../scripts/role-takeover/host-stub.ts stopping-session.ts`: the preload
- * supplies the host package the extension imports.
- *
- * The environment says what the process does:
- *  - `STOPPING_SESSION_ID`: the session the host has open.
- *  - `STOPPING_SESSION_MODE`: `rpc`, Oh My Pi's RPC mode, whose exit disposes no session, so a
- *    SIGTERM emits no `session_shutdown`; or `interactive`, whose exit disposes the session from
- *    an exit callback of its own (Oh My Pi's `session-teardown`), which emits `session_shutdown`
- *    beside every other exit callback.
- *  - `STOPPING_SESSION_ROLE`: a role the session claims with `envoy_role_set` once it started.
- *  - `STOPPING_SESSION_TRANSCRIPT`: the transcript the session carries, as the JSON array of its
- *    entries, which a relaunch of the same session reads.
- *
- * Once the session has started, and claimed its role, it writes one JSON line to stdout: its
- * transcript entries, and what the role tool answered. Then it waits for its signal.
- */
 import type { PiApi } from "@legion/pi-shared/pi-types";
 import type { connect } from "@nats-io/transport-node";
 import { postmortem } from "@oh-my-pi/pi-utils";
@@ -41,8 +12,6 @@ const {
   STOPPING_SESSION_TRANSCRIPT = "[]",
 } = process.env;
 
-/** A NATS connection that carries nothing: every subscription and the status feed wait until
- *  the connection is closed, drained or unsubscribed. */
 function quietConnection() {
   const ended = Promise.withResolvers<void>();
   let closed = false;
@@ -80,8 +49,6 @@ const { entries, handlers, pi, tools } = createStandInHost();
 entries.push(...(JSON.parse(STOPPING_SESSION_TRANSCRIPT) as BranchEntry[]));
 const notices: string[] = [];
 
-// One context, as the host has one session manager. The heartbeat is never armed: the test reads
-// the listener calls of the start, the claim and the stop, and no tick of its own interleaves.
 const context = {
   cwd: process.cwd(),
   hasUI: true,
@@ -114,8 +81,6 @@ function handlerFor(event: string): EventHandler {
   return handler;
 }
 
-// The stand-in host is a subset of the real `PiApi`: the extension reads only what the suite's
-// host supplies, and the cast is that same narrowing.
 await envoyExtension(pi as unknown as PiApi);
 await handlerFor("session_start")({}, context);
 
@@ -133,9 +98,6 @@ if (STOPPING_SESSION_ROLE !== "") {
   claim = result.content.map((part) => part.text).join("\n");
 }
 
-// Oh My Pi's interactive mode disposes its session from an exit callback of its own, and the
-// dispose emits `session_shutdown`: the same callback list the SIGTERM runs, so both ends of the
-// extension's stop are reached by the one signal.
 if (STOPPING_SESSION_MODE === "interactive") {
   postmortem.register("session-teardown", async () => {
     await handlerFor("session_shutdown")({}, context);
@@ -143,5 +105,4 @@ if (STOPPING_SESSION_MODE === "interactive") {
 }
 
 process.stdout.write(`${JSON.stringify({ ready: true, entries, claim, notices })}\n`);
-// Nothing else keeps the process alive until its signal.
 setInterval(() => undefined, 2 ** 30);

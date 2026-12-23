@@ -1,11 +1,3 @@
-// packages/cipher-client/src/__tests__/settings-file.test.ts
-//
-// The machine's settings file, `~/.config/agent-secrets/config`, read as `agent-secrets` reads it
-// (`packages/envoy/cmd/cipher/config.go`): where it is, what a line may hold, and the files it
-// refuses, each in the words of Go's refusal of the same file, naming no key or value a line holds.
-// A file another user than this one or root owns is refused too; no row here makes one, since only
-// root can give a file away.
-
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { chmod, mkdir, writeFile } from "node:fs/promises";
@@ -16,21 +8,16 @@ import { refusalOf } from "./stub";
 
 const makeDirectory = temporaryDirectories("settings-file");
 
-/** A HOME of its own, and the settings file's path under it. */
 function home(): { HOME: string; path: string } {
   const HOME = makeDirectory();
   return { HOME, path: join(HOME, ".config", "agent-secrets", "config") };
 }
 
-/** Writes `text` as the settings file at `path`, its user's alone. */
 async function settingsAt(path: string, text: string): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, text, { mode: 0o600 });
 }
 
-// The keys the file takes are one list, `packages/envoy/cmd/cipher/testdata/settings-file-keys.json`,
-// which `agent-secrets`' suite holds Go's `clientConfigKeys` to (`config_test.go`): a key Go took
-// and this reader did not would have it refuse a whole file `agent-secrets` reads.
 test("reads every setting recognized by the shared settings contract", async () => {
   const shared = JSON.parse(
     readFileSync(
@@ -66,7 +53,6 @@ test("KEY=value lines, comments and blank lines, each read as it stands", async 
   );
   expect(Object.fromEntries(await readSettingsFile({ HOME }))).toEqual({
     AGENT_SECRETS_URL: "https://broker.example/",
-    // No quotes are taken off and nothing is expanded, as Go reads the file.
     AGENT_SECRETS_SIGNIN_CLIENT_ID: '"quoted"',
     AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE: "$HOME/secret=with=equals",
     AGENT_SECRETS_SIGNIN_ISSUER: "",
@@ -119,8 +105,6 @@ test("Go's white space, U+0085 among it, is taken off a line, its key and its va
 });
 
 test("a line's length is its bytes in the file, before they are read as UTF-8", async () => {
-  // 30,001 bytes, under Go's 64 KiB: read as UTF-8, each 0xff byte becomes U+FFFD, three bytes
-  // again, which a count after decoding would refuse as too long.
   const { HOME, path } = home();
   await mkdir(dirname(path), { recursive: true });
   await writeFile(

@@ -200,7 +200,6 @@ class Proof {
   }
 
   async withoutControlObserver(check: () => Promise<void>): Promise<void> {
-    // A passive subscriber still prevents NATS from reporting that there are no responders.
     this.#controlObserver?.unsubscribe();
     try {
       await this.nc.flush();
@@ -259,8 +258,6 @@ class Proof {
           appendFileSync(`${this.rig.evidence}/deliveries.jsonl`, `${JSON.stringify(seen)}\n`);
         },
       });
-      // Subscribe before delivery so a fast acknowledgement cannot precede its observer.
-      // Ignore every private-inbox message not addressed to an observed delivery's reply.
       for (const subject of ["notifications.envoy.relayreply.>", "_INBOX.>"]) {
         this.nc.subscribe(subject, {
           callback: (error, message) => {
@@ -364,7 +361,6 @@ class Proof {
     }
   }
 
-  /** Start watching on the browser before asking the session to begin the turn. */
   async live(id: string, page: Page = this.page, origin = this.rig.dispatchUrl): Promise<void> {
     const url = `${origin}/agents/${id}/live`;
     if (page.url() !== url) await page.goto(url, { waitUntil: "domcontentloaded" });
@@ -410,7 +406,6 @@ class Proof {
   async clickStop(row: StopLog, page: Page = this.page, responseMs = UI_MS): Promise<ClickResult> {
     const button = page.getByRole("button", { exact: true, name: "Stop" });
     await button.waitFor();
-    // The timestamp is the browser's actual click, not the start of Playwright's wait to click.
     await button.evaluate((stop) => {
       document.documentElement.removeAttribute("data-rig-stop-press");
       stop.addEventListener(
@@ -458,7 +453,6 @@ class Proof {
       }
       return body;
     });
-    // Some checks read the session file before awaiting the HTTP response.
     void result.catch(() => undefined);
     await button.click();
     const clickedAt = Number(await page.locator("html").getAttribute("data-rig-stop-press"));
@@ -505,7 +499,6 @@ class Proof {
 }
 
 function bashStarts(rig: LiveStopRig, host: Host): number {
-  // Omp's RPC reader copies tool_execution_start from the actual process to this evidence log.
   const file = `${rig.evidence}/logs/omp-${host.omp.label}.rpc.jsonl`;
   return existsSync(file)
     ? readFileSync(file, "utf8")
@@ -638,9 +631,6 @@ function modelPosts(proof: Proof): ModelPost[] {
   );
 }
 
-/** Main conversation requests offer tools. SDK utility requests, such as skill routing, do not.
- *  Ephemeral turns still offer the tool catalog for caching, but carry the SDK's own notice.
- *  OpenAI compatibility can convert that developer notice to a user message on the wire. */
 function mainModelPosts(posts: readonly ModelPost[]): ModelPost[] {
   return posts.filter((post) => {
     if (!Array.isArray(post.input.tools) || post.input.tools.length === 0) return false;
@@ -719,7 +709,6 @@ async function saveQueueEvidence(
   );
 }
 
-/** Observe the browser's real POST and reply; neither the transport nor the stream is replaced. */
 async function browserSend(
   proof: Proof,
   host: Host,
@@ -767,7 +756,6 @@ async function queuedSend(proof: Proof, control = false): Promise<void> {
   );
   const page = proof.page;
   const from = modelPosts(proof).length;
-  // A new input can background a bash tool. This real model stream lasts 60 seconds.
   const turn = await proof.startTurn(host, `stream held for ${label} ${crypto.randomUUID()}`);
   const witnessedAt = Date.now();
   const body = `Withdraw this queued fixture ${crypto.randomUUID()}`;
@@ -840,8 +828,6 @@ async function queuedSend(proof: Proof, control = false): Promise<void> {
     session_plugin: OMP_PLUGIN,
     turn_id: turn.id,
   };
-  // Check for a leaked body before checking the answer's ids. The control must fail on the
-  // surviving input, not a missing withdrawal count or submission log.
   const press = await proof.clickStop(row);
   const answer = await press.result;
   row.withdrawn_recorded = answer.withdrawn?.length ?? 0;
@@ -899,7 +885,6 @@ async function queuedSend(proof: Proof, control = false): Promise<void> {
   await withdrawnRead(proof, host.id, id, true);
   await page.screenshot({ path: `${proof.rig.evidence}/checks/${label}-not-run.png` });
 
-  // A fresh, unrelated turn must make a real request before any resend is allowed.
   const unrelated = `Answer this unrelated normal turn ${crypto.randomUUID()}`;
   const after = entries(host.file).length;
   const beforeNext = modelPosts(proof).length;
@@ -1214,7 +1199,6 @@ async function withdraw(
   const turn = crypto.randomUUID();
   first.interrupt = (asked) => {
     if (asked !== turn) return { outcome: "nothing_to_stop", v };
-    // Publish the idle frame before the request handler returns its answer to Dispatch.
     void first.turn({ running: false, stoppable: true });
     return { outcome: "stopped", v, withdrawn: ids };
   };
@@ -1563,7 +1547,6 @@ async function noResponderPage(proof: Proof, control = false): Promise<void> {
       session_plugin: OMP_PLUGIN,
       turn_id: turn.id,
     };
-    // This is an intentionally unobserved press, not an invented NATS delivery.
     proof.unobservedStops.add(row);
     const press = await proof.clickStop(row, page);
     await press.result;
@@ -1651,7 +1634,6 @@ async function logLines(proof: Proof): Promise<void> {
     `got ${lines.length} stop lines for ${count} admitted Stop requests`
   );
   const rows = lines.map(stopLogFields);
-  // Explicit expectations from the HTTP replies, matched independently to the actual bus sends.
   await proof.nc.flush();
   const observedStops = proof.stopLogs.filter((row) => !proof.unobservedStops.has(row));
   expect(
@@ -1726,8 +1708,6 @@ const CLAUDE_PLUGIN = "@sjawhar/claude-envoy";
 const CLAUDE_MS = 120_000;
 const CAPTURE_MS = 5 * 60_000;
 
-// Haiku refused script Sends in runs of these compatibility comparisons.
-// These prove the page's refusal of Stop, so they ask for neither a script nor a token.
 const CLAUDE_UNSUPPORTED_PROMPT =
   "Write a numbered list from 1 to 150. On each line, give the number and one plain sentence about a different everyday object. Use no tools.";
 
@@ -1915,7 +1895,6 @@ interface ClaudeTurn {
 
 type ClaudeStartAttempt = { turn: ClaudeTurn } | { refused: string | null };
 
-/** Starts a script step's turn, and sends the step once more when the model refuses it. */
 async function claudeStart(
   proof: Proof,
   host: ClaudeHost,
@@ -1968,10 +1947,8 @@ async function claudeStartAttempt(
   void sent.catch((error: unknown) => running.reject(error));
   try {
     const frame = await running.promise;
-    // The early case does not wait for a stored-thread poll or a model/tool event before Stop.
     if (!early) {
       const stored = await sent;
-      // Null once the script has started; the turn's completion once the model has refused it.
       const refused = await until("the actual foreground tool to start", CLAUDE_MS, () =>
         host.scriptStarted(name) ? null : host.turnEndedWithoutTool(events)
       );
@@ -1986,8 +1963,6 @@ async function claudeStartAttempt(
           reply,
         });
         note(`${host.label}: the model refused the ${name} step on attempt ${attempt}`);
-        // The rig reads turn-complete before the plugin publishes the idle frame, so the next
-        // attempt's frame baseline must come after that frame.
         await claudeIdle(proof, host, frames);
         return { refused: reply };
       }
@@ -2076,8 +2051,6 @@ async function claudeCapture(
   clickedAt: number
 ): Promise<void> {
   recordClaude(host, "observation-start", { clickedAt, until: clickedAt + CAPTURE_MS, ids });
-  // This is a deliberate observation window with continuously active bus/mod/model taps.
-  // It does not approximate the five-minute requirement with a quiet-period poll.
   const { promise, resolve } = Promise.withResolvers<void>();
   const timer = setTimeout(resolve, Math.max(0, clickedAt + CAPTURE_MS - Date.now()));
   try {
@@ -2228,8 +2201,6 @@ async function claudeCommandAfterStop(proof: Proof): Promise<void> {
       const shown = proof.page
         .locator('[data-testid="agent-message-user"], [data-testid="agent-message-other"]')
         .filter({ has: proof.page.getByText(/^\/context$/u) });
-      // A live Send row carries its Dispatch id in data-dispatch-turn; a stored row rendered
-      // after the reload carries it in data-message-id and has no data-dispatch-turn.
       expect(
         (await shown.count()) === 1 &&
           ((await shown.getAttribute("data-dispatch-turn")) ??
@@ -2294,7 +2265,6 @@ async function claudeLive(proof: Proof, kind: "bridge" | "tmux", control = false
         host,
         `Also create the file ${marker}, and reply with the word ${token}.`
       );
-      // In tmux this must be a real unread native row, not merely a server-side queue item.
       if (kind === "tmux") {
         await until("the withdrawn request's unread native row", UI_MS, () =>
           host.rows().some((row) => contentText(row.message?.content).includes(token))
@@ -2317,7 +2287,6 @@ async function claudeLive(proof: Proof, kind: "bridge" | "tmux", control = false
         ),
         "The stopped turn already read the request that the proof expected to withdraw"
       );
-      // This does not prohibit the withdrawn file, token or tool. Only the product note can do so.
       const literal = `@literal-${crypto.randomUUID()}\n# Literal Dispatch input\nWhat should you do next?`;
       await claudeReply(proof, host, literal, kind === "tmux" ? !control : undefined, stopped);
       await claudeCapture(proof, host, [held.id], clickedAt);
@@ -2447,8 +2416,6 @@ async function claudeUnsupported(
     const events = host.events.length;
     const sent = await claudeSend(proof, host, CLAUDE_UNSUPPORTED_PROMPT);
     const turn = await host.turnStarted(events);
-    // A wrong artifact, such as a negative control's head bridge or plugin, shows Stop and never
-    // draws a reason: each wait below reads Stop on every poll and fails on it, not on its bound.
     const frame =
       comparison === "base-plugin" || comparison === "released"
         ? undefined
@@ -2504,8 +2471,6 @@ async function claudeUnsupported(
         ),
       "The comparison session did not take the plain Send"
     );
-    // A transcript row can arrive after the mod reports turn-complete.
-    // These comparisons read once at that point, so use the mod's events.
     const reply = host.turnReply(completed, events);
     recordClaude(host, "compatibility-pass", {
       comparison,
@@ -2535,7 +2500,6 @@ async function claudeDelayed(proof: Proof): Promise<void> {
     const barrier = host.holdAnswer(literal, token);
     try {
       const sent = await claudeSend(proof, host, literal);
-      // Remote generation finishes before the page starts its unchanged keyed-write deadline.
       await barrier.wait();
       const turn = await proof.runningId(host.id, frames);
       const nativeTurn = await host.turnStarted(events);
@@ -2637,7 +2601,6 @@ async function claudeDelayed(proof: Proof): Promise<void> {
           failed.promise,
         ]);
         const pageEndedAt = Date.now();
-        // Keep screenshots outside the original request's real attempt deadline.
         const before = JSON.stringify(host.rows());
         const after = host.events.length;
         const releasedAt = Date.now();
@@ -2705,7 +2668,6 @@ async function claudeDelayed(proof: Proof): Promise<void> {
       } finally {
         cleaning = true;
         barrier.release();
-        // Cleanup aborts an unreleased request. It never continues a canceled route.
         release.resolve(false);
         try {
           await proof.page.unroute(path, intercept);
@@ -2810,5 +2772,4 @@ try {
   console.error(`FAIL ${currentName()}:`, error);
   process.exitCode = 1;
 }
-// The shared RPC helper leaves its deadline timers pending after an answer or exit.
 process.exit(process.exitCode ?? 0);

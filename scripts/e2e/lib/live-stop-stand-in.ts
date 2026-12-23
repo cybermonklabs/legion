@@ -1,5 +1,3 @@
-// Two of these register as real listener clients. They acknowledge Envoy relay messages without
-// running them. The driver decides which turn frames to publish and how to answer Stop.
 import { readFileSync } from "node:fs";
 import { clearInterval, setInterval } from "node:timers";
 import type { JetStreamManager } from "@nats-io/jetstream";
@@ -126,7 +124,7 @@ export class StandIn {
             this.#error = error;
             return;
           }
-          if (!message.reply) return; // Watch does not ask for an answer.
+          if (!message.reply) return;
           const body = message.json<{ readonly type?: unknown; readonly v?: unknown } | null>();
           if (body?.type === "replay" && body.v === v) {
             const replay: AgentStreamReplay = {
@@ -171,16 +169,13 @@ export class StandIn {
     await this.connection.flush();
   }
 
-  /** Count the actual stored frames, not the possibly redelivered copies from the relay. */
   async stored(): Promise<StoredSend[]> {
     if (this.#error) throw this.#error;
     const found: StoredSend[] = [];
     const last = (await this.js.streams.info(STREAM)).state.last_seq;
     for (let seq = this.#firstStored; seq <= last; seq += 1) {
-      // nats.js answers a sequence JetStream removed (NoMessageFound) with none.
       const message = await this.js.streams.getMessage(STREAM, { seq });
       if (message === null) continue;
-      // A Session target can use the one-token legacy inbox or a project-scoped inbox.
       if (
         !message.subject.startsWith(AGENT_TOPIC_PREFIX) ||
         !message.subject.endsWith(`.${this.id}`)

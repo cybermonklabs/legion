@@ -488,6 +488,7 @@ func TestDispatchPermissions(t *testing.T) {
 		"$JS.API.CONSUMER.CREATE.KV_envoy_webhook_redelivery.>",
 		"$JS.API.CONSUMER.DELETE.KV_envoy_webhook_redelivery.>",
 		"$JS.FC.KV_envoy_webhook_redelivery.>",
+		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications",
 		"agentstream.*.control",
 		"dispatch.rooms.>",
 		"envoy.catchup.v1.unfollow.dispatch.example-host-a",
@@ -694,6 +695,7 @@ func TestDaemonPermissions(t *testing.T) {
 			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>",
 			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>",
 			"$JS.ACK.ENVOY_NOTIFICATIONS.>",
+			"notifications.envoy.github_rate.>",
 		}},
 		Subscribe: core.Rules{Allow: []string{
 			"notifications.envoy.exceptions.notifications.role.>",

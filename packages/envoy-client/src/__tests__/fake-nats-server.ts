@@ -1,23 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { Socket } from "bun";
 
-/**
- * What a fake NATS server does with one connection:
- * - `refuse`: sends INFO, then nats-server's authentication timeout (`-ERR 'Authentication
- *   Timeout'`), then closes, in one write, as the hub does to a client whose CONNECT came late;
- * - `refuse-authorization`: the same with `-ERR 'Authorization Violation'`;
- * - `close`: sends INFO, then closes with no `-ERR`;
- * - `close-after-connect`: sends INFO, reads the client's CONNECT and its PING, then closes with
- *   no `-ERR`: the server has read all the client sent, so the close carries no error of the
- *   client's socket;
- * - `exceeded-after-connect`: the same, with nats-server's `-ERR 'Maximum Connections Exceeded'`
- *   sent before the close, an `-ERR` nats.js reads as no authorization error;
- * - `silent`: accepts the connection and sends nothing;
- * - `hold`: sends INFO and nothing more, so the client's handshake waits;
- * - `serve`: sends INFO and answers each PING with a PONG, which is all a dial and a reconnect need;
- * - `gated-serve`: as `serve`, with its INFO sent only once the row calls `answer()`, so the row
- *   orders the server's answer after whatever it reads first.
- */
 export type FakeNatsBehaviour =
   | "refuse"
   | "refuse-authorization"
@@ -31,14 +14,9 @@ export type FakeNatsBehaviour =
 
 export interface FakeNatsServer {
   readonly url: string;
-  /** How many connections reached the server so far. */
   connections(): number;
-  /** Settles once `count` connections have reached the server, in the turn the last one opened,
-   *  so a row that awaits it acts before any timer runs. */
   opened(count: number): Promise<void>;
-  /** Sends its INFO to each `gated-serve` connection open and not answered yet. */
   answer(): void;
-  /** Closes every connection that is open, from the server's side. */
   dropAll(): void;
   stop(): void;
 }
@@ -48,15 +26,10 @@ interface ConnectionState {
   buffered: string;
 }
 
-/** The INFO line every fake server here sends, with `extra` fields beside the common ones. */
 function infoLine(port: number, extra: Record<string, unknown> = {}): string {
   return `INFO ${JSON.stringify({ server_id: "FAKE", server_name: "fake", version: "2.10.0", proto: 1, go: "go1", host: "127.0.0.1", port, headers: true, max_payload: 1048576, ...extra })}\r\n`;
 }
 
-/**
- * A local TCP server that speaks only as much NATS as a dial needs. `behaviour(n)` decides what
- * the n-th connection (from 0) meets.
- */
 export function startFakeNats(behaviour: (n: number) => FakeNatsBehaviour): FakeNatsServer {
   let count = 0;
   const open = new Set<Socket<ConnectionState>>();
@@ -160,9 +133,6 @@ export function startFakeNats(behaviour: (n: number) => FakeNatsBehaviour): Fake
   };
 }
 
-/** One CONNECT a {@link startAuthHub} answered: the client's name, when the hub answered, how,
- *  and which token the CONNECT presented, by the order the hub first saw each (1 for the first;
- *  0 for none), so a failure's trace prints no token. */
 export interface AuthHubAnswer {
   readonly name: string;
   readonly at: number;
@@ -170,15 +140,11 @@ export interface AuthHubAnswer {
   readonly token: number;
 }
 
-/** A {@link startAuthHub}. */
 export interface AuthHub {
   readonly url: string;
-  /** Every CONNECT the hub answered, in order. */
   readonly answered: readonly AuthHubAnswer[];
   connects(): number;
-  /** Refuses every CONNECT from now on, and drops every connection it had admitted. */
   refuseAndDrop(): void;
-  /** Admits every CONNECT from now on. */
   admit(): void;
   stop(): void;
 }
@@ -190,13 +156,6 @@ interface AuthHubSocket {
   decided: boolean;
 }
 
-/**
- * A NATS server as far as a client's CONNECT on a hub whose auth service decides each session: it
- * sends INFO with a nonce of its own for each connection, as nats-server does where an auth service
- * runs, and answers the CONNECT's PING with PONG while it admits, and otherwise with nats-server's
- * own refusal, `-ERR 'Authorization Violation'`, and closes. It answers each later PING with PONG,
- * reads nothing else, and records each CONNECT it answered (`answered`).
- */
 export function startAuthHub(withNonce = true): AuthHub {
   let admitting = true;
   const answered: AuthHubAnswer[] = [];

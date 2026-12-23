@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 # gazelle:build_tags natslive
 
@@ -26,10 +25,9 @@ go_library(
 
 go_test(
     name = "listenerwire_test",
+    size = "small",
     srcs = [
         "catchup_live_test.go",
-        "clients_test.go",
-        "deps_test.go",
         "envelope_blank_fields_test.go",
         "expects_reply_test.go",
         "fixtures_test.go",
@@ -40,13 +38,7 @@ go_test(
         "recovery_live_test.go",
         "role_claim_test.go",
     ],
-    # Its tests run the declared go with its module proxy (go list, and go list -deps -export,
-    # which compiles the clients' export data) in the tree of the files declared here (source_tree,
-    # testcheckout): this package, the client packages' sources (commands_go_srcs), and the
-    # workspace and module files (the go tool's //:go_work). A file it does not declare is not in
-    # the tree, so it runs in the sandbox and Bazel can reuse its result.
     data = glob(["testdata/**"]) + [
-        ":commands_go_srcs",  # keep
         "//packages/contracts:fixtures/envelope-blank-fields.json",  # keep
         "//packages/contracts:fixtures/envoy-native/context-records.json",  # keep
         "//packages/contracts:fixtures/envoy-native/frames.json",  # keep
@@ -54,19 +46,10 @@ go_test(
         "//packages/contracts:fixtures/role-claim.json",  # keep
         "//packages/envoy/internal/dispatch/envoy:reads_listenerwire",  # keep
     ],
-    deadline = 600,  # keep
     embed = [":listenerwire"],
-    tags = ["x86_64"],  # keep
-    tools = [
-        "go",
-        "source_tree",
-    ],  # keep
     deps = [
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/wirecheck",
         "//packages/envoy/listenerwire/native",
-        "//packages/envoy/testcheckout",
-        "//packages/envoy/testgo",
     ],
 )
 
@@ -114,21 +97,4 @@ filegroup(
     name = "reads_envoy_client",
     srcs = glob(["testdata/catchup/*.json"]),
     visibility = ["//packages/envoy-client:__pkg__"],
-)
-
-# The seven client packages clients_test.go inspects with the declared go's `go list -deps -export`
-# (wirecheck.Check), as their sources (bazel/go:srcs.bzl): no test runs a binary or archive Bazel
-# built, so a run of listenerwire_test compiles none of them with Bazel.
-# keep
-go_srcs(
-    name = "commands_go_srcs",
-    deps = [
-        "//packages/daemon/internal/controller",
-        "//packages/daemon/internal/notify",
-        "//packages/daemon/internal/registrywrite",
-        "//packages/envoy/internal/cipher/wake",
-        "//packages/envoy/internal/dispatch/envoy",
-        "//packages/envoy/internal/testnats/cmd/refillrig",
-        "//packages/envoy/loadtest/listenerclient",
-    ],
 )

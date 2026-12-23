@@ -16,8 +16,6 @@ import { natsSeedFromEnvironment } from "../envoy-settings";
 import { natsAuthOptions } from "../nats-auth";
 import type { NatsCredential } from "../nats-credential";
 
-// The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
-// is a hang guard, not a verdict, for every row of this file that states none of its own.
 setDefaultTimeout(HANG_GUARD_MS);
 
 const makeDirectory = temporaryDirectories("nats-seed");
@@ -34,14 +32,11 @@ function seedFile(contents: string): string {
   return file;
 }
 
-/** The credential the environment's seed variables name, or none. */
 async function seedCredential(env: NodeJS.ProcessEnv): Promise<NatsCredential> {
   const seed = await natsSeedFromEnvironment(env);
   return seed === undefined ? { kind: "none" } : { kind: "seed", seed };
 }
 
-/** Connects as a client of this package does: `servers` plus the authenticator the environment
- * names, and nothing else that bears on authentication. */
 async function connectWith(url: string, env: NodeJS.ProcessEnv) {
   const connection = await connect({
     servers: [url],
@@ -53,8 +48,6 @@ async function connectWith(url: string, env: NodeJS.ProcessEnv) {
   return connection;
 }
 
-/** Settles every one of `steps` before it throws, naming each that failed: a step that fails
- *  leaves the others to finish, so the afterAll finds each server as far as its own start got. */
 async function settleAll(steps: readonly Promise<void>[]): Promise<void> {
   const failures = (await Promise.allSettled(steps)).flatMap((step) =>
     step.status === "rejected"
@@ -64,13 +57,11 @@ async function settleAll(steps: readonly Promise<void>[]): Promise<void> {
   if (failures.length > 0) throw new Error(failures.join("; "));
 }
 
-// Docker-backed: this package's Bazel target runs it with LEGION_E2E=1 on the NATS image it loads.
 describe.skipIf(process.env.LEGION_E2E !== "1")("natsAuthOptions against a real NATS", () => {
   const user = createUser();
   const open = natsServer(serverDirectory);
   const authorized = natsServer(serverDirectory, user.publicKey);
 
-  // The two starts side by side, and the two removals, each whatever its start got to.
   beforeAll(async () => {
     const deadline = natsHookDeadline(NATS_START_HOOK_MS);
     await settleAll([open.start(deadline), authorized.start(deadline)]);

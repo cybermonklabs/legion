@@ -1,14 +1,3 @@
-// The driver of dispatch-claimant-delivery.sh: it subscribes to the run's own NATS, drives a real
-// envoy-dispatch over HTTP as three sessions (the shared agent token, each write naming its
-// session as `actor`) and one person (the dev sign-in cookie), and for each case prints the
-// `notifications.agent.*` topics that carried the case's event, its envelope `dispatch-<event id>`.
-//
-//   CLAIMANT_E2E_AGENT_TOKEN=<token> bun scripts/e2e/dispatch-claimant-delivery.ts \
-//     <dispatch-url> <nats-url> <fake-envoy-url>
-//
-// Each case prints `== <case>`, what it read, then `ok <case>` or `FAIL <case>: <why>`; every case
-// runs, a summary line follows, and the exit status is 1 when any case failed. A step outside the
-// cases that fails (the sign-in, the project, the fake listener's seed) exits 2 naming it.
 import { connect } from "@nats-io/transport-node";
 
 const [dispatchUrl, natsUrl, envoyUrl] = process.argv.slice(2);
@@ -21,25 +10,9 @@ if (dispatchUrl === undefined || natsUrl === undefined || envoyUrl === undefined
 }
 const origin = new URL(dispatchUrl).origin;
 
-/** How long an event may take to reach its issue's topic once written, and how long after that
- *  the run keeps listening for the rest of its destinations. The outbox publishes an event's
- *  destinations one after another on one connection, its issue's topic first, so a destination
- *  missing from the settle window is one this binary did not publish. A new comment's copy for a
- *  session its mention resolved to is the exception: while the mention's send is still pending the
- *  outbox holds that copy back, defers the event two seconds and re-checks it on its next
- *  five-second tick, so the mention cases listen `mentionWaitMs` instead: one take-over window
- *  (`mentionSettleMs`, below) before the attempt settles, then that defer and tick. */
 const publishWaitMs = 10_000;
 const settleMs = 2_000;
 const mentionWaitMs = 35_000;
-/** How long a mention's delivery row may stay `pending` after the comment's 201. The comment
- *  answers every mention attempt pending, and its sender sends after the response. A send the
- *  listener answers "no live session", as the refused cases below make it, is a listener
- *  take-over's answer: the sender tries again inside `listenerTakeoverWindow` (12 s,
- *  packages/envoy/internal/dispatch/api/envoy_resolve.go) and settles with the last try's
- *  outcome, so the row settles about one window after the 201 rather than one listener call
- *  after it. Twenty seconds is that window, the listener client's five, and margin; a row still
- *  pending past it is a send this binary never settled. */
 const mentionSettleMs = 20_000;
 
 const person = "alice";
@@ -56,7 +29,6 @@ interface DispatchEvent {
   payload: Json | null;
 }
 
-// Every envelope the run's NATS carries, by its envelope id: the subjects it was published on.
 const seen = new Map<string, Set<string>>();
 const nats = await connect({ name: "dispatch-claimant-delivery", servers: natsUrl });
 const subscription = nats.subscribe("notifications.>");
@@ -92,7 +64,6 @@ async function call(
   return text === "" ? undefined : JSON.parse(text);
 }
 
-/** A session's request: the shared agent token, and on a write the session as its `actor`. */
 function asSession(session: string, method: string, path: string, body?: Json): Promise<unknown> {
   const headers = { Authorization: `Bearer ${agentToken}` };
   const payload =
@@ -100,7 +71,6 @@ function asSession(session: string, method: string, path: string, body?: Json): 
   return call(method, path, headers, payload);
 }
 
-/** A read with the agent token that names no session. */
 function asAgent(path: string): Promise<unknown> {
   return call("GET", path, { Authorization: `Bearer ${agentToken}` });
 }
@@ -120,7 +90,6 @@ async function signIn(login: string): Promise<string> {
 
 const personCookie = await signIn(person).catch((error: unknown) => setupFailed("sign-in", error));
 
-/** The person's request: the session cookie, and the dashboard origin every cookie write needs. */
 function asPerson(method: string, path: string, body?: Json): Promise<unknown> {
   return call(method, path, { Cookie: personCookie, Origin: origin }, body);
 }
@@ -134,13 +103,11 @@ function issuePath(key: string, rest = ""): string {
   return `/api/v1/issues/${encodeURIComponent(key)}${rest}`;
 }
 
-/** The issue's newest event's `seq`, its position in the issue's own log, which `?after=` pages by. */
 async function newestSeq(key: string): Promise<number> {
   const events = (await asAgent(issuePath(key, "/events?order=desc&limit=1"))) as DispatchEvent[];
   return events[0]?.seq ?? 0;
 }
 
-/** The issue's event of `type` after seq `after` whose payload is the row `rowId`. */
 async function eventOf(
   key: string,
   after: number,
@@ -158,8 +125,6 @@ async function eventOf(
   return event;
 }
 
-/** The agent topics `dispatch-<id>` reached, once it reached its issue's topic and `windowMs` more
- *  passed, or sooner once `enough` holds of them. Throws when the outbox never published it. */
 async function agentTopicsOf(
   event: DispatchEvent,
   windowMs = settleMs,
@@ -203,16 +168,12 @@ function topic(session: string): string {
   return agentPrefix + session;
 }
 
-/** `claimant`, `route` and `route_holder` of a read, or `absent` when the read carries no such
- *  field (a server that predates them). */
 function reach(row: Json | undefined): string {
   if (row === undefined) return "no row";
   const field = (name: string) => (name in row ? JSON.stringify(row[name]) : "absent");
   return `claimant=${field("claimant")} route=${field("route")} route_holder=${field("route_holder")}`;
 }
 
-/** Has the fake listener answer every send to `session` with `status`: 404 refuses it as a
- *  session it does not know, while the registry read a mention resolves through still finds it. */
 async function setSendStatus(session: string, status: 200 | 404): Promise<void> {
   const response = await fetch(
     new URL(`/__fixture/sessions/${encodeURIComponent(session)}`, envoyUrl),
@@ -229,13 +190,6 @@ async function setSendStatus(session: string, status: 200 | 404): Promise<void> 
   }
 }
 
-/** The person's comment on `key` mentioning `session` in the default mode (`steer`), with what
- *  `extra` adds (an ask reply's `ask_id`). It prints the sessions the comment.created payload's
- *  mentions resolved to, how many sends for the comment the fake listener took, and each delivery
- *  row `GET /api/v1/comments/{id}` reads once none is pending (settledDeliveries), and returns the
- *  event and the newest row's state. It
- *  throws when the mention did not resolve to `session`: every mention case is about a session the
- *  mention named, whatever its send did. */
 async function personMentions(
   key: string,
   session: string,
@@ -258,8 +212,6 @@ async function personMentions(
   const sends = (await (await fetch(new URL("/__fixture/sends", envoyUrl))).json()) as {
     idempotency_key: string;
   }[];
-  // A mention's send is keyed `<comment id>:<target>:<the mention's mode>`, whatever mode the
-  // attempt itself went in.
   const taken = sends.filter((send) => send.idempotency_key.startsWith(`${commentId}:`)).length;
   note(
     `the person commented ${commentId} on ${key} mentioning session:${session}; comment.created mentions ${resolved.join(" ") || "(none)"}; the fake listener took ${taken} send(s) for it`
@@ -277,9 +229,6 @@ async function personMentions(
   return { event, state: rows.at(-1)?.state };
 }
 
-/** The delivery rows `GET /api/v1/comments/{id}` reads once none is `pending`: the comment's 201
- *  answers its mention attempts pending and the sender settles them after the response. Throws
- *  when a row is still pending `mentionSettleMs` after the comment was created. */
 async function settledDeliveries(commentId: string): Promise<Json[]> {
   const deadline = Date.now() + mentionSettleMs;
   for (;;) {
@@ -309,12 +258,6 @@ async function runCase(name: string, body: () => Promise<string | undefined>): P
   console.log(failure === undefined ? `ok ${name}` : `FAIL ${name}: ${failure}`);
 }
 
-// --- setup -------------------------------------------------------------------------------------
-
-// The three sessions are live on the fake Envoy listener, so a message targeted at one of them is
-// delivered rather than refused for an unknown session. P and C advertise `steer`, the default
-// mode of a mention, so a mention of either resolves to that session with nothing refused before
-// the send; the mention cases then decide whether the send itself lands.
 const seeded = await fetch(new URL("/__fixture/sessions", envoyUrl), {
   body: JSON.stringify(
     [sessionP, sessionC, sessionQ].map((id) => ({
@@ -357,8 +300,6 @@ if (claimedIssue.route !== null && claimedIssue.route !== undefined) {
   setupFailed("route", `${claimedKey} has a route; the cases need none`);
 }
 
-// --- cases -------------------------------------------------------------------------------------
-
 await runCase("case3-ask-answer", async () => {
   const ask = (await asSession(sessionC, "POST", issuePath(claimedKey, "/asks"), {
     options: [{ label: "Ship" }, { label: "Hold" }],
@@ -368,7 +309,6 @@ await runCase("case3-ask-answer", async () => {
   note(`session C opened ask ${askId} on ${claimedKey}`);
   note(`GET /api/v1/asks/${askId}: ${reach((await asAgent(`/api/v1/asks/${askId}`)) as Json)}`);
   const inbox = (await asPerson("GET", "/api/v1/inbox")) as Json[];
-  // The ask's reach is on the row's thread, as on every ask thread the server answers.
   const row = inbox.find((item) => item.id === askId);
   note(
     `GET /api/v1/inbox row's thread: ${row === undefined ? "no row" : reach(row.thread as Json | undefined)}`
@@ -381,7 +321,6 @@ await runCase("case3-ask-answer", async () => {
   const event = await eventOf(claimedKey, after, "ask.answered", askId);
   const topics = await agentTopicsOf(event);
   note(topicsLine(event, topics));
-  // Both lists are sorted: the topics by agentTopicsOf, these as written.
   const expected = [topic(sessionC), topic(sessionP)];
   return topics.join(" ") === expected.join(" ")
     ? undefined
@@ -462,14 +401,9 @@ await runCase("unclaimed-issue", async () => {
   const event = await eventOf(key, after, "comment.created", String(comment.id));
   const topics = await agentTopicsOf(event);
   note(topicsLine(event, topics));
-  // Nobody holds the issue, it has no route and the comment mentions nobody: today's rules send
-  // it to no session's topic.
   return topics.length === 0 ? undefined : "expected no agent topic";
 });
 
-// A mention resolved to a session hands it the comment only when its send lands: the outbox skips
-// that session's own copy for a `sent` row, holds it back while the send is pending, and publishes
-// it as if the session had not been mentioned once the send failed.
 await runCase("mention-delivered-claimant", async () => {
   const { event, state } = await personMentions(
     claimedKey,

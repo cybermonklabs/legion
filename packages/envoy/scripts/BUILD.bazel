@@ -507,18 +507,6 @@ static_binaries(
 
 # The files of this package other packages' targets read, one filegroup for each package whose
 # targets read them, named in those targets' data.
-filegroup(
-    name = "reads_dispatch",
-    srcs = [
-        # e2e/__tests__/psql-password.test.ts reads its corpus.
-        "fixtures/pg-url.json",
-        # e2e/__tests__/local-instance-support.test.ts reads its cases.
-        "fixtures/shell-quote.json",
-        # e2e/__tests__/psql-password.test.ts and e2e/acceptance/replace-blocks.sh source it.
-        "lib/pg-url.sh",
-    ],
-    visibility = ["//packages/dispatch:__pkg__"],
-)
 
 # pi-legion's skill-scenario rig (scripts/skill-scenarios/rig.sh) sources both libraries.
 filegroup(
@@ -613,6 +601,7 @@ filegroup(
     visibility = [
         "//packages/dispatch:__pkg__",
         "//packages/envoy/cmd/listener:__pkg__",
+        "//packages/envoy/contractshape:__pkg__",
         "//packages/envoy/githubbody:__pkg__",
         "//packages/envoy/internal/contracts:__pkg__",
         "//packages/envoy/internal/dispatch/cievents:__pkg__",

@@ -44,7 +44,6 @@ async function open(server: string): Promise<NatsConnection> {
         name: "transport-test",
         credential: { kind: "seed", seed: { value: seed, source: "test" } },
       }),
-      // The discovery-following control alone departs from the production options.
       ...(process.env.NATS_TEST_DISCOVERY === "1"
         ? {
             ignoreClusterUpdates: false,
@@ -53,7 +52,6 @@ async function open(server: string): Promise<NatsConnection> {
             noRandomize: true,
           }
         : {}),
-      // A loaded runner can take seconds for TLS and the WebSocket upgrade through the test route.
       timeout: 5_000,
     },
     { ...NATS_DIAL_PLAN, budgetMs: 5_000 }

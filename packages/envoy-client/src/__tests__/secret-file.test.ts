@@ -6,11 +6,8 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { nkeys } from "@nats-io/nats-core";
 import { readSecretFile } from "../secret-file";
 
-// The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
-// is a hang guard, not a verdict, for every row of this file that states none of its own.
 setDefaultTimeout(HANG_GUARD_MS);
 
-/** The message `run` rejects with. */
 async function refusal(run: () => Promise<unknown>): Promise<string> {
   try {
     await run();
@@ -30,9 +27,6 @@ describe("readSecretFile", () => {
     expect(await readSecretFile("DISPATCH_TOKEN_FILE", file)).toBe("the-token");
   });
 
-  // Under a pane user the Legion daemon writes each pane secret 0640, owned by itself and
-  // readable by the group the pane user is in, so the pane reads a file it does not own. The
-  // reader holds a secret file to no mode, and this pins that.
   test("reads a group-readable file", async () => {
     const dir = makeDirectory();
     const file = path.join(dir, "token");
@@ -55,8 +49,6 @@ describe("readSecretFile", () => {
     );
   });
 
-  // A seed pasted into the pointer in place of its path is the path, which the old text, and the
-  // runtime's ENOENT text after it, both quoted; the session's notices and the model read it.
   test("a secret pasted into the pointer in place of its path is named in no error", async () => {
     const seed = new TextDecoder().decode(nkeys.createUser().getSeed());
     const unread = await refusal(() => readSecretFile("NATS_NKEY_SEED_FILE", seed));
@@ -64,7 +56,6 @@ describe("readSecretFile", () => {
     expect(unread).not.toContain(seed);
   });
 
-  // A multi-line secret cannot be one bearer, and fetch's refusal of the header would quote it.
   test("throws naming the variable, never the path or the secret, for one with whitespace inside", async () => {
     const dir = makeDirectory();
     for (const contents of ["S3CRET\nnotes\n", "S3CRET TOKEN", "S3CRET\u0000"]) {
