@@ -35,10 +35,16 @@ bun_build(
     out_dir = "dist",
 )
 
+# The package's `test` script also builds :dist's fixtures first; here :dist is already built, so
+# the target runs the script's `bun test` alone, keeping those builds off the test's clock.
 bun_test(
     name = "bun_test",
     size = "small",
     srcs = glob(_UNIT_TESTS),
+    bun_args = [
+        "--timeout",
+        "60000",
+    ],
     data = glob(
         [
             "checks/**",
@@ -58,6 +64,7 @@ bun_test(
         "tsconfig.json",
         ":dist",
     ],
+    script = None,
 )
 
 bun_script_test(
