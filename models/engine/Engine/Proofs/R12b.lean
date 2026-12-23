@@ -22,3 +22,4 @@ import Engine.Proofs.R12b.ReplayPair
 import Engine.Proofs.R12b.ParentHistory
 import Engine.Proofs.R12b.ReportWorker
 import Engine.Proofs.R12b.EarlyWakePrefix
+import Engine.Proofs.R12b.RetrySettlement
