@@ -5,10 +5,8 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/rsa"
 	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"maps"
 	"net/http"
@@ -117,10 +115,6 @@ type driveKeys struct {
 
 func newDriveKeys(t *testing.T) driveKeys {
 	t.Helper()
-	app, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate the GitHub App's key: %v", err)
-	}
 	caller, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatalf("generate the caller's key: %v", err)
@@ -130,7 +124,7 @@ func newDriveKeys(t *testing.T) driveKeys {
 		t.Fatalf("marshal the caller's key: %v", err)
 	}
 	return driveKeys{
-		AppPEM: string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(app)})),
+		AppPEM: fixtureAppPEM(t),
 		Caller: encoded,
 	}
 }
