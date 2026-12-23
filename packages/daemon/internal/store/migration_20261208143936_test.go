@@ -288,7 +288,7 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	readsCommits("after the roll forward", testing3, testStart, testEnd)
 	readsCommits("after the roll forward", reviewing4, reviewStart, "")
 
-	execAll(t, store, workerEventsFenceWayBack, blockerMergeWayBack, sharedReturnReportsFenceWayBack, fenceWayBack)
+	execAll(t, store, admissionReceiptsFenceWayBack, workerEventsFenceWayBack, blockerMergeWayBack, sharedReturnReportsFenceWayBack, fenceWayBack)
 	execAll(t, store, wayBackOf(t, AttestationBlockIdentityVersion, attestationBlockIdentityRelease))
 	execAll(t, store, wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease))
 	execAll(t, store, wayBackOf(t, noRoundCountVersion, noRoundCountRelease))
