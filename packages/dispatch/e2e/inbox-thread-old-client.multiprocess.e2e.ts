@@ -23,8 +23,8 @@ import {
   conversationFailureView,
   conversationNameSelector,
   conversationStageDifferences,
-  FROZEN_THREAD_BASE,
   failRow,
+  frozenThreadBase,
   isThreadRegistryRead,
   type Json,
   type PairSeats,
@@ -140,7 +140,6 @@ import { sqlLiteral } from "./seed";
 import { expect, test } from "./test";
 import { signIn } from "./users";
 
-const BASE = FROZEN_THREAD_BASE;
 /** The pairing the selected-conversation row and the reply-pair rows run. */
 const SEATS = pairSeatsOf(process.env);
 
@@ -159,7 +158,7 @@ for (const kind of SEED_KINDS) {
     if (binaryB === undefined) return;
     const commit = (await readFile(join(dirname(binaryB), "COMMIT"), "utf8")).trim();
     expect(
-      commit.startsWith(BASE),
+      commit.startsWith(frozenThreadBase()),
       "B must be the frozen parity base, not another historical client"
     ).toBe(true);
     const context = await browser.newContext();
@@ -392,7 +391,9 @@ for (const change of ["withdrawal", "registry rename", "reply"] as const) {
   }, info) => {
     test.skip(binaryB === undefined, "the frozen-base two-build command alone supplies B");
     if (binaryB === undefined) return;
-    expect((await readFile(join(dirname(binaryB), "COMMIT"), "utf8")).trim()).toBe(BASE);
+    expect((await readFile(join(dirname(binaryB), "COMMIT"), "utf8")).trim()).toBe(
+      frozenThreadBase()
+    );
     expect(process.env.DISPATCH_E2E_RUM_FIXTURE, "the Job records completed-result marks").toBe(
       "1"
     );
@@ -532,7 +533,7 @@ for (const change of ["withdrawal", "registry rename", "reply"] as const) {
           seed.aliases,
           target,
           answer,
-          BASE
+          frozenThreadBase()
         );
         entries.push(result.entry);
         agreements.push([key, result.agreed]);
@@ -691,7 +692,7 @@ for (const change of ["withdrawal", "registry rename", "reply"] as const) {
         {
           key: `new-client-old-server/${change}`,
           evidence: {
-            base: BASE,
+            base: frozenThreadBase(),
             page: "a",
             protectedReads: normalizedJson(protectedReads, seed.aliases),
             stages: normalizedJson(entries, seed.aliases),
@@ -795,7 +796,9 @@ async function withSelectedFixture(
   nativePaint = true
 ): Promise<void> {
   if (binaryB === undefined) throw new Error("the selected proof requires the frozen B build");
-  expect((await readFile(join(dirname(binaryB), "COMMIT"), "utf8")).trim()).toBe(BASE);
+  expect((await readFile(join(dirname(binaryB), "COMMIT"), "utf8")).trim()).toBe(
+    frozenThreadBase()
+  );
   const withControl = pair !== null;
   const seats = pair ?? CANDIDATE_BASE;
   const contexts: BrowserContext[] = [];
@@ -940,7 +943,7 @@ async function currentStage(key: string, fixture: SelectedFixture): Promise<Conv
     "alice",
     fixture.thread,
     fixture.seed.aliases,
-    BASE
+    frozenThreadBase()
   );
   expect(agreed, `${key}: selected content must match the frozen same-reader oracle`).toBe(true);
   return stage;
@@ -1412,7 +1415,7 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
       "alice",
       shown[1],
       seed.aliases,
-      BASE
+      frozenThreadBase()
     );
     expect(controlPayload.read_replies.map((id) => seed.aliases[id] ?? id).sort()).toEqual(
       oldControl.turns
@@ -1634,14 +1637,20 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
           windows.push(await frozenConversationWindow(context, seed.aliases));
         }
         const expected = noteRead(
-          await readAuthoritativeConversation(context, "alice", shown[0], seed.aliases, BASE)
+          await readAuthoritativeConversation(
+            context,
+            "alice",
+            shown[0],
+            seed.aliases,
+            frozenThreadBase()
+          )
         );
         const baseControl = await readAuthoritativeConversation(
           control.context,
           "alice",
           shown[1],
           seed.aliases,
-          BASE
+          frozenThreadBase()
         );
         const update = await measureConversationUpdate(
           info,
@@ -1726,7 +1735,7 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
                 "alice",
                 view.thread,
                 seed.aliases,
-                BASE
+                frozenThreadBase()
               )
             ),
           quietBy
@@ -1748,7 +1757,7 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
                 "alice",
                 shown[1],
                 seed.aliases,
-                BASE
+                frozenThreadBase()
               )
             ),
           quietBy
@@ -1803,7 +1812,13 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
       // After the rename and the reply, the kept draft still goes to the selected conversation,
       // under its newest message.
       const lastRead = noteRead(
-        await readAuthoritativeConversation(context, "alice", shown[0], seed.aliases, BASE)
+        await readAuthoritativeConversation(
+          context,
+          "alice",
+          shown[0],
+          seed.aliases,
+          frozenThreadBase()
+        )
       );
       const sent = await paint.stages.run(
         "retention/send-kept-draft",
@@ -1873,7 +1888,7 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
         "bob",
         view.thread,
         seed.aliases,
-        BASE
+        frozenThreadBase()
       );
       stages.push(otherStage.stage);
       // Where the selected page is the candidate's, the proof's own stages and scoped reads are
@@ -1964,7 +1979,13 @@ for (const kind of ["stale-selected", "stale-list"] as const) {
         );
         computed = await held.arrived();
         old = noteRead(
-          await readAuthoritativeConversation(context, "alice", thread, seed.aliases, BASE)
+          await readAuthoritativeConversation(
+            context,
+            "alice",
+            thread,
+            seed.aliases,
+            frozenThreadBase()
+          )
         );
         windows.push(await frozenConversationWindow(context, seed.aliases));
       } else {
@@ -1985,7 +2006,13 @@ for (const kind of ["stale-selected", "stale-list"] as const) {
           followUp: true,
         });
         const unread = noteRead(
-          await readAuthoritativeConversation(context, "alice", thread, seed.aliases, BASE)
+          await readAuthoritativeConversation(
+            context,
+            "alice",
+            thread,
+            seed.aliases,
+            frozenThreadBase()
+          )
         );
         const reply = unread.turns.find((turn) => turn.body === body);
         if (reply === undefined) throw new Error("the frozen oracle has no new unread reply");
@@ -2008,7 +2035,13 @@ for (const kind of ["stale-selected", "stale-list"] as const) {
         events.release();
         computed = await held.arrived();
         old = noteRead(
-          await readAuthoritativeConversation(context, "alice", thread, seed.aliases, BASE)
+          await readAuthoritativeConversation(
+            context,
+            "alice",
+            thread,
+            seed.aliases,
+            frozenThreadBase()
+          )
         );
         const nextPayload = (await nextMark.arrived) as { read_replies: string[] };
         expect(nextPayload.read_replies.map((id) => seed.aliases[id] ?? id).sort()).toEqual(
@@ -2047,7 +2080,13 @@ for (const kind of ["stale-selected", "stale-list"] as const) {
         expect(response.status()).toBe(201);
       }
       const current = noteRead(
-        await readAuthoritativeConversation(context, "alice", thread, seed.aliases, BASE)
+        await readAuthoritativeConversation(
+          context,
+          "alice",
+          thread,
+          seed.aliases,
+          frozenThreadBase()
+        )
       );
       windows.push(await frozenConversationWindow(context, seed.aliases));
       const applied = await applyWithoutInteraction(
@@ -2096,7 +2135,13 @@ for (const kind of ["stale-selected", "stale-list"] as const) {
       const observations = await conversationObservations(page);
       const sent = await sendKeptDraft(fixture, draft, current);
       const sentState = noteRead(
-        await readAuthoritativeConversation(context, "alice", thread, seed.aliases, BASE)
+        await readAuthoritativeConversation(
+          context,
+          "alice",
+          thread,
+          seed.aliases,
+          frozenThreadBase()
+        )
       );
       await applyWithoutInteraction(
         info,
@@ -2292,7 +2337,7 @@ for (const form of SELECTED_FAILURES) {
                 "alice",
                 entry.thread,
                 seed.aliases,
-                BASE
+                frozenThreadBase()
               )
             )
           );
@@ -2353,7 +2398,7 @@ for (const form of SELECTED_FAILURES) {
           "alice",
           thread,
           seed.aliases,
-          BASE
+          frozenThreadBase()
         );
         const lastListed = listed.at(-1) ?? { at: Number.NaN, roots: [] };
         const changedAt = Date.now();
@@ -2372,7 +2417,13 @@ for (const form of SELECTED_FAILURES) {
           ).toBe(2);
         const oracle = await Promise.all(
           sides.map((entry) =>
-            readAuthoritativeConversation(entry.context, "alice", entry.thread, seed.aliases, BASE)
+            readAuthoritativeConversation(
+              entry.context,
+              "alice",
+              entry.thread,
+              seed.aliases,
+              frozenThreadBase()
+            )
           )
         );
         // The selected page reads the window on every change below, so each state it can be
@@ -2798,7 +2849,9 @@ async function runNativeCalibration(
     fixtureCount === 1 ? 75_000 : 450_000
   );
   if (binaryB === undefined) throw new Error("calibration requires the frozen B build");
-  expect((await readFile(join(dirname(binaryB), "COMMIT"), "utf8")).trim()).toBe(BASE);
+  expect((await readFile(join(dirname(binaryB), "COMMIT"), "utf8")).trim()).toBe(
+    frozenThreadBase()
+  );
   const native = await launchPaintBrowsers(diagnostic);
   const writer = await diagnostic.run("calibration/writer-context", () =>
     browser.newContext({ baseURL: baseUrl })
@@ -2809,7 +2862,7 @@ async function runNativeCalibration(
   const currentReport = () => ({
     mode:
       fixtureCount === 1 ? "one-pair-instrument-probe" : "identical-build-instrument-diagnostic",
-    base: BASE,
+    base: frozenThreadBase(),
     declaredFixtures: fixtureCount,
     declaredPairKinds: fixtureCount * kinds.length,
     flags: [...PAINT_BROWSER_FLAGS],
@@ -2989,7 +3042,7 @@ async function runNativeCalibration(
                       "alice",
                       threads[side],
                       aliases,
-                      BASE
+                      frozenThreadBase()
                     )
                   )
                 );
@@ -3177,7 +3230,9 @@ for (const kind of REPLY_PAIR_KINDS) {
   }, info) => {
     test.skip(binaryB === undefined, "reply pairs require the frozen base server and page");
     if (binaryB === undefined) return;
-    expect((await readFile(join(dirname(binaryB), "COMMIT"), "utf8")).trim()).toBe(BASE);
+    expect((await readFile(join(dirname(binaryB), "COMMIT"), "utf8")).trim()).toBe(
+      frozenThreadBase()
+    );
     const records = await recordReplyPairs(browser, info, kind, SEATS);
     expect(
       records.flatMap((record) => [
@@ -3196,7 +3251,9 @@ for (const kind of REPLY_PAIR_KINDS) {
       "opt-in one-add candidate/base probe"
     );
     if (binaryB === undefined) throw new Error("reply pairs require the frozen base");
-    expect((await readFile(join(dirname(binaryB), "COMMIT"), "utf8")).trim()).toBe(BASE);
+    expect((await readFile(join(dirname(binaryB), "COMMIT"), "utf8")).trim()).toBe(
+      frozenThreadBase()
+    );
     const records = await recordReplyPairs(browser, info, kind, CANDIDATE_BASE, ["add"]);
     expect(
       records.flatMap((record) =>
@@ -3217,7 +3274,9 @@ for (const kind of REPLY_PAIR_KINDS) {
     );
     test.setTimeout(600_000);
     if (binaryB === undefined) throw new Error("reply calibration requires the frozen base");
-    expect((await readFile(join(dirname(binaryB), "COMMIT"), "utf8")).trim()).toBe(BASE);
+    expect((await readFile(join(dirname(binaryB), "COMMIT"), "utf8")).trim()).toBe(
+      frozenThreadBase()
+    );
     await calibrateReplyPairs(browser, info, kind, 5);
   });
 
@@ -3229,7 +3288,9 @@ for (const kind of REPLY_PAIR_KINDS) {
     );
     test.setTimeout(180_000);
     if (binaryB === undefined) throw new Error("reply calibration requires the frozen base");
-    expect((await readFile(join(dirname(binaryB), "COMMIT"), "utf8")).trim()).toBe(BASE);
+    expect((await readFile(join(dirname(binaryB), "COMMIT"), "utf8")).trim()).toBe(
+      frozenThreadBase()
+    );
     await calibrateReplyPairs(browser, info, kind, 1, ["add"]);
   });
 }

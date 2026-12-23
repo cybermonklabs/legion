@@ -2,10 +2,12 @@
 # One Job of the thread comparison's launch (inbox-open-press.md, "The two-build rule"), run by
 # inbox-thread-parity-launch.sh at the repository root of a build Job's checkout:
 #
-#   packages/dispatch/e2e/acceptance/inbox-thread-parity-job.sh --job <j> --jobs <n> \
+#   DISPATCH_E2E_THREAD_BASE=<40-hex commit> \
+#     packages/dispatch/e2e/acceptance/inbox-thread-parity-job.sh --job <j> --jobs <n> \
 #     --rounds <r> [--pairs <p>] [--out <dir>]
 #
-# It builds the frozen base, and this checkout's web app three times, each stamped with the
+# DISPATCH_E2E_THREAD_BASE names build B's commit, the frozen base the run's refs name.
+# It builds that base, and this checkout's web app three times, each stamped with the
 # checkout's commit as a production build is: as it is (the candidate), with the full-frame delay
 # control's hook turned on, and with the seeded positive control's hook turned on
 # (web/vite.config.ts, web/src/lib/e2e-delay.ts). It records each bundle's digest, each hook's
@@ -19,9 +21,10 @@
 # timing-job-launch.sh launched, it writes the Job's placement (timing-placement.sh) into
 # builds.json, stores builds.json again and copies it to <dir>/builds.json, the record that the
 # launch names (--record builds.json).
-# It exits 3 when a build, its record or a block's started.json fails, at once, so the blocks it
-# did not start are the judge's to name; and 1, after every block, when a block's rows or its
-# pairs.json store failed or the placement was not written, stored and copied.
+# It exits 64, before it builds anything, when an argument or DISPATCH_E2E_THREAD_BASE is missing
+# or malformed; 3 when a build, its record or a block's started.json fails, at once, so the
+# blocks it did not start are the judge's to name; and 1, after every block, when a block's rows
+# or its pairs.json store failed or the placement was not written, stored and copied.
 set -uo pipefail
 
 job="" jobs="" rounds="" pairs="" out=/work/out
@@ -37,12 +40,16 @@ while (($# > 1)); do
   shift 2
 done
 if (($# > 0)) || [[ -z $job || -z $jobs || -z $rounds ]]; then
-  sed -n '5,6p' "$0" >&2
+  sed -n '5,7p' "$0" >&2
   exit 64
 fi
+base=${DISPATCH_E2E_THREAD_BASE:-}
+[[ $base =~ ^[0-9a-f]{40}$ ]] || {
+  echo "inbox-thread-parity-job: DISPATCH_E2E_THREAD_BASE names build B's 40-hex commit, the base the run's refs name; it is '$base'" >&2
+  exit 64
+}
 
 cd "$(git rev-parse --show-toplevel)" || exit 3
-base=e8e1d26bdf25f82542a018411663ff985f7d6c7d
 judge=e2e/acceptance/inbox-thread-parity-judge.ts
 config=packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.json
 ref=$(git rev-parse HEAD) || exit 3

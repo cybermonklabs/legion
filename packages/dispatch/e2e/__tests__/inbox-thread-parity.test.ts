@@ -1,8 +1,9 @@
-import { describe, expect, spyOn, test } from "bun:test";
+import { beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import type { Page } from "@playwright/test";
 import { Window } from "happy-dom";
 import {
@@ -22,9 +23,9 @@ import {
   cropPaintPNG,
   decodePaintPNG,
   expectedCandidate,
-  FROZEN_THREAD_BASE,
   failRow,
   firstWitnessFrame,
+  frozenThreadBase,
   isThreadRegistryRead,
   type Json,
   liveUpdateDiagnostics,
@@ -89,6 +90,36 @@ import {
   waitForSettledReads,
 } from "../inbox-thread-pair-observations";
 import { BASE_BASE, CANDIDATE_BASE } from "../inbox-thread-pair-seats";
+
+/** Build B's commit as a launch names it in DISPATCH_E2E_THREAD_BASE, the commit every frozen
+ *  oracle read of these fixtures ran at. */
+const THREAD_BASE = "0123456789abcdef0123456789abcdef01234567";
+restoreEnvironment(["DISPATCH_E2E_THREAD_BASE"]);
+beforeEach(() => {
+  process.env.DISPATCH_E2E_THREAD_BASE = THREAD_BASE;
+});
+
+test("the frozen base is the commit DISPATCH_E2E_THREAD_BASE names, which every oracle read is held to, and an unset or malformed one is refused by name", () => {
+  expect(frozenThreadBase()).toBe(THREAD_BASE);
+  const other = "f".repeat(40);
+  process.env.DISPATCH_E2E_THREAD_BASE = other;
+  expect(selectedProofDifferences(frozenProofs())).toContain(
+    `selected-proof:retention.withdrawn.oracle.commit: "${other}" -> "${THREAD_BASE}"`
+  );
+  for (const given of [
+    undefined,
+    "",
+    THREAD_BASE.slice(1),
+    THREAD_BASE.toUpperCase(),
+    `${THREAD_BASE} `,
+  ]) {
+    if (given === undefined) delete process.env.DISPATCH_E2E_THREAD_BASE;
+    else process.env.DISPATCH_E2E_THREAD_BASE = given;
+    expect(() => frozenThreadBase()).toThrow(
+      `DISPATCH_E2E_THREAD_BASE names build B's 40-hex commit, the base the run's refs name; it is ${given === undefined ? "unset" : JSON.stringify(given)}`
+    );
+  }
+});
 
 const browserObservation = (registry = false): PairBrowserObservation => ({
   inputs: [{ at: 10, kind: "pointerdown", row: "reply:root" }],
@@ -975,7 +1006,7 @@ function frozenProofs(): SelectedConversationProof[] {
   if (current === undefined) throw new Error("missing selected stage fixture");
   const stage = structuredClone(current);
   stage.authoritative.source = {
-    commit: FROZEN_THREAD_BASE,
+    commit: THREAD_BASE,
     process: "b",
     path: "/api/v1/messages/agent/root",
     membershipPath: "/api/v1/me/replies?kind=agent&state=inbox",
@@ -1257,7 +1288,7 @@ const retiredStage = (turns: { id: string; text: string }[]): RetiredQuestionSta
   };
   return {
     source: {
-      commit: FROZEN_THREAD_BASE,
+      commit: THREAD_BASE,
       process: "b",
       paths: ["/asks/retired", "/text/retired", "/issue", "/inbox", "/artifact/retired"],
       rules: ["validation", "schema", "owner", "membership", "reader", "state", "menu", "reply"],
@@ -2771,7 +2802,7 @@ const readOutsideTheScope = (path: string) =>
 
 /** The difference each executable control is rejected for: the evidence it changed. */
 const NAMED_DIFFERENCES = {
-  "proof-oracle": `selected-proof:retention.withdrawn.oracle.commit: "${FROZEN_THREAD_BASE}" -> "candidate"`,
+  "proof-oracle": `selected-proof:retention.withdrawn.oracle.commit: "${THREAD_BASE}" -> "candidate"`,
   "proof-extra-page": readOutsideTheScope("/api/v1/agents/session/messages?offset=50"),
   "proof-larger-limit": readOutsideTheScope("/api/v1/agents/session/messages?limit=200"),
   "proof-unrelated-read": readOutsideTheScope("/api/v1/messages/unrelated"),
@@ -2955,6 +2986,7 @@ test("the CLI requires and judges frozen paired proof artifacts and their contro
     );
     const run = async (args: string[]) => {
       const child = Bun.spawn([process.execPath, script, basePath, candidatePath, ...args], {
+        env: { ...process.env, DISPATCH_E2E_THREAD_BASE: THREAD_BASE },
         stdout: "pipe",
         stderr: "pipe",
       });

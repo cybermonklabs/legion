@@ -4,8 +4,9 @@
 #
 #   packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.sh --chosen --ref <40-hex commit> \
 #     --expect-sha256 <64-hex> --out <new file>
-#   TIMING_KUBECONFIG=<manager kubeconfig> LEGION_REMOTE_TEST=<legion-remote-test.sh> \
-#     TIMING_NAMESPACE=<namespace> TIMING_CLASS=<compute class> TIMING_CLUSTER=<cluster> \
+#   DISPATCH_E2E_THREAD_BASE=<40-hex commit> TIMING_KUBECONFIG=<manager kubeconfig> \
+#     LEGION_REMOTE_TEST=<legion-remote-test.sh> TIMING_NAMESPACE=<namespace> \
+#     TIMING_CLASS=<compute class> TIMING_CLUSTER=<cluster> \
 #     packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.sh --ref <40-hex commit> \
 #     --expect-sha256 <64-hex> --jobs <n> --rounds <r> --out <new dir> [--pairs <p>] \
 #     [--deadline <seconds>]
@@ -20,11 +21,12 @@
 # chooses to delay, of the fixed input file's positive-control pair count.
 # The second writes <dir>/launch.json, with the fixed input file, and <dir>/chosen.json, then
 # starts <n> Jobs together in the namespace TIMING_NAMESPACE names, on the compute class
-# TIMING_CLASS names, each running inbox-thread-parity-job.sh at --ref: every Job runs every arm,
-# pairing and first page in each of its <r> rounds, so the launch's pairs are interleaved across
-# Jobs and time. Each pairing's pair count is the fixed input file's, and each count, halved, must
-# split into <n> Jobs of <r> rounds; --pairs <p> gives every pairing <p> for a smoke run, which
-# the judge reports as no pass.
+# TIMING_CLASS names, each running inbox-thread-parity-job.sh at --ref with the launcher's own
+# DISPATCH_E2E_THREAD_BASE, build B's commit, the frozen base the run's refs name, set at the
+# front of its command: every Job runs every arm, pairing and first page in each of its <r>
+# rounds, so the launch's pairs are interleaved across Jobs and time. Each pairing's pair count
+# is the fixed input file's, and each count, halved, must split into <n> Jobs of <r> rounds;
+# --pairs <p> gives every pairing <p> for a smoke run, which the judge reports as no pass.
 # Each Job goes through timing-job-launch.sh launch, on the candidate's side, in <dir>/job-<j>,
 # with the issue's timing label. A decisive Job is timed: no two timing Jobs of the issue share a
 # node, so one node's load cannot shift one Job's pairs. A smoke's Jobs are --untimed, since a
@@ -42,7 +44,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 dispatch=$(cd "$here/../.." && pwd)
 judge=e2e/acceptance/inbox-thread-parity-judge.ts
 usage() {
-  sed -n '5,12p' "$0" >&2
+  sed -n '5,13p' "$0" >&2
   exit 64
 }
 refuse() {
@@ -115,6 +117,8 @@ $chosen_only ||
   [[ -n $jobs && -n $rounds && -n ${LEGION_REMOTE_TEST:-} && -n ${TIMING_KUBECONFIG:-} ]] ||
   usage
 if ! $chosen_only; then
+  [[ ${DISPATCH_E2E_THREAD_BASE:-} =~ ^[0-9a-f]{40}$ ]] ||
+    refuse "DISPATCH_E2E_THREAD_BASE names build B's 40-hex commit, the base the run's refs name; it is '${DISPATCH_E2E_THREAD_BASE:-}'"
   [[ -n ${TIMING_NAMESPACE:-} ]] || refuse "TIMING_NAMESPACE names the namespace the Jobs run in"
   [[ -n ${TIMING_CLASS:-} ]] || refuse "TIMING_CLASS names the compute class the Jobs run on"
   # A smoke's Jobs run untimed, and only a timed Job is given to a cluster.
@@ -185,7 +189,7 @@ for ((j = 1; j <= jobs; j++)); do
     --record builds.json --out "$out/job-$j" -- --browser --cpus 6 --mem 12Gi "${sizes[@]}" \
     --deadline "$deadline" --store-key "$id" --artifacts /work/out \
     --title "thread parity $id job $j of $jobs" \
-    --sh "packages/dispatch/e2e/acceptance/inbox-thread-parity-job.sh --job $j --jobs $jobs --rounds $rounds${pairs:+ --pairs $pairs}" ||
+    --sh "DISPATCH_E2E_THREAD_BASE=$DISPATCH_E2E_THREAD_BASE packages/dispatch/e2e/acceptance/inbox-thread-parity-job.sh --job $j --jobs $jobs --rounds $rounds${pairs:+ --pairs $pairs}" ||
     exit
 done
 echo "inbox-thread-parity-launch: launch $id, store gs://$(jq -r .bucket "$out/job-1/launch.json")/out/legion/scored/$id/"

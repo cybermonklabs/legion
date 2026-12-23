@@ -52,7 +52,7 @@ import {
   conversationStageDifferences,
   conversationTreeText,
   cropPaintPNG,
-  FROZEN_THREAD_BASE,
+  frozenThreadBase,
   isThreadRegistryRead,
   paintWitnessGreenPrefix,
   refetchIntervalWaitMs,
@@ -1554,7 +1554,7 @@ export async function readAuthoritativeConversation(
   frozenCommit: string
 ): Promise<ConversationStage["authoritative"]> {
   expect(frozenCommit, "the content oracle must run frozen existing-server code").toBe(
-    FROZEN_THREAD_BASE
+    frozenThreadBase()
   );
   const alias = (id: string) => aliases[id] ?? id;
   const membershipPath = "/api/v1/me/replies?kind=agent&state=inbox";
