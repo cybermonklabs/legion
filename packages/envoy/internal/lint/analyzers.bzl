@@ -45,6 +45,7 @@ CODE_RULES = [
     "searchcallers",
     "searchitemswriters",
     "searchlabel",
+    "sessiontopics",
     "specgraphimports",
     "storereads",
     "storewriters",
