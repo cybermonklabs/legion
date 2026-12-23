@@ -107,6 +107,30 @@ func sessionOwnerRows(t *testing.T, database *store.Store) map[string]bool {
 	return held
 }
 
+// ageTokenUses puts every personal token's last use more than a minute back and drops the tokens'
+// entries from the identity cache, so the next request that presents a token looks it up and stamps
+// its use (lookUpPersonalToken), as each one does on a tour slow enough to pass that minute.
+func ageTokenUses(t *testing.T, tour *routeTour) {
+	t.Helper()
+	rows, err := tour.database.Pool.Query(context.Background(), `
+		with writing as (
+			update agent_tokens set last_used_at = now() - interval '2 minutes' returning id::text
+		), reading as (
+			update agent_read_tokens set last_used_at = now() - interval '2 minutes' returning id::text
+		)
+		select id from writing union all select id from reading`)
+	if err != nil {
+		t.Fatalf("age the tokens' last use: %v", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the aged tokens: %v", err)
+	}
+	for _, id := range ids {
+		tour.served.deps.IdentityCache.ForgetToken(id)
+	}
+}
+
 // refusedWriteProblems is what is wrong with what a refused request left in the database, none for
 // nothing. No table but dpop_proofs and session_owners may change. The authentication layer spends
 // a broker caller's proof before any route runs, and must (else the refused request's proof could
