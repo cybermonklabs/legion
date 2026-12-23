@@ -13,19 +13,19 @@ const HANDLERS = path.join(SOURCE, "dispatch-commands");
 const CLI = path.join(SOURCE, "dispatch-cli.ts");
 
 /**
- * How long `executeDispatchTool` is: 23 lines. The test below asserts the bound rather than this
+ * How long `executeDispatchTool` is: 56 lines. The test below asserts the bound rather than this
  * number, because a handler moved into or out of the entry is a change to review, not a test to
  * re-record; the number says what the entry costs today.
  */
-const ENTRY_LINES_BASE = 23;
+const ENTRY_LINES_BASE = 56;
 
 /**
  * How long `dispatch-execute.ts` is, counted as its text's lines rather than as its newline
- * count, so a file with a final newline counts the empty line after it: 60 lines. It is the entry
+ * count, so a file with a final newline counts the empty line after it: 110 lines. It is the entry
  * and the re-exports its callers import, so it is held to the bound every module of the split is
  * held to, for the same reason.
  */
-const FILE_LINES_BASE = 60;
+const FILE_LINES_BASE = 110;
 
 /** What the acceptance asks of the split: a small entry, and no module of it longer than this. */
 const ENTRY_BOUND = 100;
@@ -64,7 +64,7 @@ describe("the size of the command dispatcher", () => {
     );
     expect(
       lines,
-      `executeDispatchTool is ${lines} lines; it was ${ENTRY_LINES_BASE} when the split landed`
+      `executeDispatchTool is ${lines} lines, against the ${ENTRY_LINES_BASE} counted above`
     ).toBeLessThanOrEqual(ENTRY_BOUND);
   });
 
@@ -72,7 +72,7 @@ describe("the size of the command dispatcher", () => {
     const lines = readFileSync(ENTRY, "utf8").split("\n").length;
     expect(
       lines,
-      `dispatch-execute.ts is ${lines} lines; it was ${FILE_LINES_BASE} when the split landed`
+      `dispatch-execute.ts is ${lines} lines, against the ${FILE_LINES_BASE} counted above`
     ).toBeLessThanOrEqual(MODULE_BOUND);
   });
 
