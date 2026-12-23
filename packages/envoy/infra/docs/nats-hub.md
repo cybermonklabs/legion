@@ -643,7 +643,7 @@ forward may have stored the message. A repeat that finds the count at 0 is refus
 message is.
 The clients show the refusal's sentence.
 The [role publisher retry rules](../../docs/architecture.md#role-publisher-retries) describe how the general client, Legion's stall teller, phase reminder and daemon outbox handle refusals and retry waits.
-The [listener's sender limit](../README.md#the-listeners-sender-limit) describes the deployment settings.
+The [listener's sender limit](listener-tuning.md) describes the deployment settings.
 
 ## What the hub's VM runs
 
