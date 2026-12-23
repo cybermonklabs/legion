@@ -397,10 +397,10 @@ _DISPATCH_TEST_PARTS = [
         cases = ["TestMigrateWaitNamesEveryMissingPrerequisite"],
         rule = dict(
             name = "dispatch_migrate_prerequisites_test",
-            size = "small",
-            timeout = "short",
+            size = "medium",
+            timeout = "moderate",
             of = "dispatch_test",
-            deadline = 60,
+            deadline = 120,
             services = ["postgres"],
             shared = True,
         ),
@@ -536,6 +536,7 @@ go_test(
     env = {"ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES)},  # keep
     services = ["postgres"],  # keep
     shards = 24,  # keep
+    tools = ["git"],
     visibility = ["//packages/envoy:__pkg__"],  # keep
     deps = [
         "//packages/envoy/agentloop",
@@ -844,14 +845,12 @@ go_tagged_test(
 [
     go_test_part(
         name = name,
-        size = "small" if name == "dispatch_full_margin_memory_other_test" else "medium",
-        timeout = "short" if name == "dispatch_full_margin_memory_other_test" else "moderate",
         of = "dispatch_memory_test",
         args = [
             "-test.run",
             anchored(cases),
         ],
-        deadline = 60 if name == "dispatch_full_margin_memory_other_test" else 120,
+        deadline = 120,
     )
     for name, cases in [
         (

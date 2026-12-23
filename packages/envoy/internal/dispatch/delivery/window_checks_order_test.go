@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -124,17 +125,40 @@ func TestWindowChecksOrdersWithPrecedingWriterAndAsk(t *testing.T) {
 
 func testWindowChecksOrders(t *testing.T, w windowChecksWriter) {
 	t.Helper()
+	base, _ := seedWindowChecksOrder(t, "read")
+	if _, err := base.pool.Exec(t.Context(), `
+		create table window_order_seed_facts as table pull_request_window_facts;
+		create table window_order_seed_checks as table pull_request_window_checks;
+	`); err != nil {
+		t.Fatalf("save the healthy check-order fixture: %v", err)
+	}
 	for _, a := range windowChecksAnswers() {
 		for _, o := range windowChecksOrders {
 			if o.infeasible(w, a) != "" {
 				continue
 			}
 			t.Run("against "+w.name+" that "+a.name+", "+o.name, func(t *testing.T) {
-				t.Parallel()
-				testWindowChecksOrder(t, w, a, o)
+				r, ci := resetWindowChecksOrder(t, base.pool, a.before)
+				testWindowChecksOrder(t, r, ci, w, a, o)
 			})
 		}
 	}
+}
+
+func resetWindowChecksOrder(t *testing.T, pool *store.Pool, before string) (*WindowReconcile, *windowTestCI) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `
+		delete from pull_request_window_checks;
+		delete from pull_request_window_facts;
+		insert into pull_request_window_facts select * from window_order_seed_facts;
+		insert into pull_request_window_checks select * from window_order_seed_checks;
+	`); err != nil {
+		t.Fatalf("restore the healthy check-order fixture: %v", err)
+	}
+	ci := &windowTestCI{err: errors.New("the CI record could not be read")}
+	r := &WindowReconcile{pool: pool, ci: ci, clock: clocktest.New(windowTestStart)}
+	setWindowChecksBefore(t, r, before)
+	return r, ci
 }
 
 func testWindowChecksFailuresPreserveReason(t *testing.T) {
@@ -172,6 +196,13 @@ func seedWindowChecksOrder(t *testing.T, before string) (*WindowReconcile, *wind
 	if err := r.Pass(t.Context()); err != nil {
 		t.Fatalf("the healthy pass before the failed read: %v", err)
 	}
+	setWindowChecksBefore(t, r, before)
+	ci.set(cistore.State{}, false, errors.New("the CI record could not be read"))
+	return r, ci
+}
+
+func setWindowChecksBefore(t *testing.T, r *WindowReconcile, before string) {
+	t.Helper()
 	switch before {
 	case "":
 		if _, err := r.pool.Exec(t.Context(), `delete from pull_request_window_checks
@@ -181,8 +212,6 @@ func seedWindowChecksOrder(t *testing.T, before string) (*WindowReconcile, *wind
 	case "unread":
 		precedingChecksMark(t, r, 7, "head-7")
 	}
-	ci.set(cistore.State{}, false, errors.New("the CI record could not be read"))
-	return r, ci
 }
 
 func windowChecksConnection(t *testing.T, pool *store.Pool, tracer pgx.QueryTracer) (*store.Pool, uint32) {
@@ -420,11 +449,18 @@ func parkWindowChecksReason(t *testing.T, pool *store.Pool) (unpark func(), pid 
 			t.Fatal(err)
 		}
 	}
+	t.Cleanup(func() {
+		if _, err := pool.Exec(context.Background(), `
+			drop trigger park_window_checks_reason on pull_request_window_facts;
+			drop function park_window_checks_reason();
+		`); err != nil {
+			t.Errorf("remove the check-order trigger: %v", err)
+		}
+	})
 	return unpark, conn.Conn().PgConn().PID()
 }
 
-func testWindowChecksOrder(t *testing.T, w windowChecksWriter, a windowChecksAnswer, o windowChecksOrder) {
-	r, ci := seedWindowChecksOrder(t, a.before)
+func testWindowChecksOrder(t *testing.T, r *WindowReconcile, ci *windowTestCI, w windowChecksWriter, a windowChecksAnswer, o windowChecksOrder) {
 	readerPool, readPID := windowChecksConnection(t, r.pool, nil)
 	reader := &WindowReconcile{pool: readerPool, ci: ci, clock: r.clock}
 	delayWrite := !w.preceding && o.end == windowAfterRead &&

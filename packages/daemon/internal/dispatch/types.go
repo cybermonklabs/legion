@@ -331,7 +331,6 @@ const (
 	PassStandsReasonNoDeploy                = "no_deploy"
 	PassStandsReasonDeployNotMerged         = "deploy_not_merged"
 	PassStandsReasonNoResultFromDeploy      = "no_result_from_deploy"
-	PassStandsReasonNotYetDue               = "not_yet_due"
 	PassStandsReasonNoPullRequestOnBranches = "no_pull_request_on_branches"
 )
 
@@ -787,6 +786,9 @@ func Kept(err error) bool {
 }
 
 const IssueNotFound = "ISSUE_NOT_FOUND"
+
+// ProjectNotFound is Dispatch's 404 code for a project the caller cannot see or that does not exist.
+const ProjectNotFound = "PROJECT_NOT_FOUND"
 
 func NoRoute(err error) bool {
 	var refusal *Error
