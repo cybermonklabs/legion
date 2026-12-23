@@ -112,6 +112,7 @@ A daemon's pane beats every 90 s, so the run refuses a daemon case beside these.
 The gone read comes twice the horizon and 15 s after the end.
 
 The listener's nak delay doubles from a second with each offer, so in 28 s the stopped mod's admission read fails W about five times, past the third offer, at which a relay that counts each such failure against the frame gives it up and shows the session only the notice of a frame not shown; in 90 s it fails about seven times.
+A tmux session shows that notice through the mod (`session.message`, 30 s), so where Claude Code stays stopped past it, the notice is shown to nobody and the frame goes back to the stream, to be offered again once Claude Code continues: TL's card turns on Dispatch's minute, not on whether the relay counts the offers, while TW, continued inside the notice's 30 s, loses W where the relay gives it up.
 The released bridge answers a written line not taken only where the step ends before Claude Code echoes it, which no rig of the driver's chooses, so VB reads which branch happened from the not-taken words the plugin's relay logs.
 
 ## Evidence
