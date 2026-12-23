@@ -292,4 +292,22 @@ theorem missingStartResultHasNoFailureRow (r : Runner Original) (boot : Boots r)
 
 #print axioms missingStartResultHasNoFailureRow
 
+theorem noFailureHasNoConsumption (r : Runner Original) (boot : Boots r) (attempt n : Nat)
+    (missing : (r.state n).native.duties.failures attempt = none) :
+    (r.state n).native.duties.consumedFailures attempt = none := by
+  have initial := boot.2.2.2.2.2
+  have initiallyUnused : (r.state 0).native.duties.consumedFailures attempt = none :=
+    congrArg (fun s : RuleRunner.NativeState => s.duties.consumedFailures attempt) initial
+  apply Classical.byContradiction
+  intro consumed
+  obtain ⟨j, _, before, seq, owed, label⟩ :=
+    consumedFailureHasHandler r attempt 0 n (Nat.zero_le _) initiallyUnused consumed
+  have move := (r.nativeStepAt j _ label (by intro action impossible; cases impossible)).dutyEffect (Or.inr rfl)
+  obtain ⟨_, present, _⟩ := handlerSource move
+  have atN := failureRowPersists r attempt j present n (Nat.le_of_lt before)
+  rw [missing] at atN
+  cases atN
+
+#print axioms noFailureHasNoConsumption
+
 end Engine.V7.Contracts.Proofs.R9ARecovery
