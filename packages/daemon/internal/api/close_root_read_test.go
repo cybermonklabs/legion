@@ -100,13 +100,6 @@ func heldRootHarness(t *testing.T, github *heldRootGitHub, options ...func(*Opti
 	return h, facts, statuses, newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 }
 
-// The close of a held root carries what GitHub shows of each branch of its plan
-// (intake.CloseRoot.Held), which the workflow judges: whether a branch holds a commit main lacks,
-// and the open pull requests on it. GitHub answers a compare 404 when either side is missing, so
-// the branch's own ref decides: a branch GitHub does not hold holds no commit. The close of an
-// admitted root reads nothing and carries no read (TestAnArchitectClosesItsAdmittedRoot, whose
-// server holds no token source at all).
-//
 //nolint:paralleltest // Replaces the process's GitHub REST transport.
 func TestTheCloseOfAHeldRootCarriesWhatGitHubShowsOfItsBranches(t *testing.T) {
 	for _, tc := range []struct {
@@ -170,14 +163,6 @@ func TestTheCloseOfAHeldRootCarriesWhatGitHubShowsOfItsBranches(t *testing.T) {
 	}
 }
 
-// A held root whose branches GitHub does not answer for is not closed: the close answers 502
-// CLOSE_BRANCHES_UNREAD and writes and records nothing. That includes a list of open pull
-// requests that answers 404, the answer of a repository the token cannot read, which also
-// answers the compare and the ref 404: read alone, those two would show a clean branch. A compare
-// GitHub answers 404 for a branch it holds, which may hold work, is refused 409
-// CLOSE_AFTER_PHASE_STARTED, since a retry reads the same: its base is missing (a default branch
-// renamed after the record took it), or the two have no common ancestor, for which GitHub's 404
-// says so. Each writes and records nothing.
 func TestTheCloseOfAHeldRootIsRefusedWhereGitHubDoesNotAnswer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -235,11 +220,6 @@ func heldRootWorkflowHarness(t *testing.T, github *heldRootGitHub) (*harness, *s
 	return h, statuses, newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 }
 
-// The route answers what the record alone refuses before it reads GitHub (refusedBeforeRead): a
-// held root whose implementer took a turn is refused 409 CLOSE_AFTER_PHASE_STARTED, naming that
-// turn, while GitHub answers every compare 500, and GitHub is asked nothing. The control, the same
-// root whose implementer took no turn, passes the record's judgement, reads GitHub, and is answered
-// 502 CLOSE_BRANCHES_UNREAD. Neither writes anything in Dispatch.
 func TestTheRecordsRefusalOfAHeldRootComesBeforeTheReadOfItsBranches(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

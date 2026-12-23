@@ -37,25 +37,6 @@ exit ` + strconv.Itoa(prepushStandInStatus) + `
 `
 
 // If this test fails because it is brittle, delete it.
-// After the leak check clears a push that is not local, `legion leak-check pre-push` runs the
-// push step, /opt/legion/githooks/prepush-check, as a child for a destination the trusted list
-// holds: the step gets git's update lines on its standard input byte for byte, and the remote's
-// name, the URL and the remote-tracking ref of the destination's default branch as its three
-// arguments. A failing step's status is the hook's; a passing step is followed by the reread.
-// The ref is
-// refs/remotes/<remote>/HEAD for a push git names a remote for; for a push to a URL it is that ref
-// of the first remote, in `git remote` order (sorted, not the order the remotes were added), whose
-// URL names the same listed repository; and with no such remote it is empty. The command passes
-// the name, and the step reads the ref itself (`git rev-parse -q --verify`), so no case makes one.
-// A ref read that fails below its bound, a `git remote` that exits 1, prints one line that says
-// so with git's own words, and the step runs with no ref.
-// No step runs and nothing more is printed for a destination the list does not hold, a push the
-// leak check refuses and a push the leak check clears as local. A list that cannot be read trusts
-// no repository, with one line that says so. A step that cannot start, since its standard input
-// cannot be kept for it or its file is missing, lets the push go on, with one line that says so.
-// Each case's commit adds a line the fixture rule file refuses, which only the refusing case
-// names: the others run under a deployment that names no shared check and no rule file, where the
-// leak check clears the push.
 func TestTheLeakCheckHandsTheScriptItsLinesAndRef(t *testing.T) {
 	t.Parallel()
 	if builtPrepushCheckPath != "/opt/legion/githooks/prepush-check" {
@@ -288,18 +269,6 @@ echo "$PPID" >"$record/ppid"
 while [ ! -f "$record/release" ]; do sleep 0.05; done
 `
 
-// A signal that reaches `legion leak-check pre-push` stops its push step. A SIGINT that comes
-// while the command reads the default branch's remote-tracking ref for a trusted destination
-// starts no step, and the command ends with 130, a status git refuses the push for. A SIGTERM sent
-// to the command's process alone while the step runs reaches the step at once, and the command
-// ends with the step's status, 128 plus the signal; a step that exits 0 on that SIGTERM ends the
-// command with 128 plus the signal as well, and no git starts after the step, so no source reread
-// runs after a signal. The push is of origin, at hostURL, the trusted list's one line. In the
-// SIGINT row a git first on PATH holds the ref read on `git remote` once it has said so, and the
-// release is there before the push starts, so a step that starts after the signal ends at once and
-// says it ran; in the SIGTERM rows the stand-in holds the push until the row releases it or the
-// signal ends it, and in the last a git first on PATH adds the line `git` to the stand-in's order
-// file before it runs the real git.
 func TestASignalToThePrePushHookStopsItsPushStep(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -440,11 +409,6 @@ func TestASignalToThePrePushHookStopsItsPushStep(t *testing.T) {
 	})
 }
 
-// A signal that ends the command's context after its check before the push step and before the
-// step's start keeps exec from starting the step: exec.Cmd.Start answers the context's error. The
-// command reports that as the signal, 128 plus it, and prints no "could not start" line, since the
-// step was stopped by the signal and not unable to run. The context here has ended with the SIGHUP
-// hangupCancels names before run is called.
 func TestASignalBeforeThePushStepStartsEndsTheHookWithTheSignal(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancelCause(context.Background())
@@ -456,14 +420,6 @@ func TestASignalBeforeThePushStepStartsEndsTheHookWithTheSignal(t *testing.T) {
 	}
 }
 
-// The guard's call record of `legion leak-check pre-push`, its legion_gh_calls lines, is the
-// guard's alone: the call ends once the guard has answered, before the push step's decision, so
-// its final line carries the guard's status, and its seconds end before the step starts, and the
-// call's GitHub relays close before the step runs the pushed commit's own code. The push is of
-// acme/widgets, whose visibility the guard reads through the relay (ghRelayRig), which is what
-// makes the call write its lines; the trusted list holds it, and the stand-in step writes a line of
-// its own to the container's log as it starts (prepushStepStarted), after which that log holds no
-// line of the call, and exits prepushStandInStatus, which is the hook's status.
 func TestThePrePushCallRecordEndsBeforeThePushStep(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)

@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// The bridge blocked writing Claude Code a prompt it never reads, with no shim reading its frames:
-// SIGHUP still ends Claude Code, and the bridge exits and removes its inbox, whether its input has
-// ended first or is still open.
 func TestClaudeBridgeEndsAClaudeCodeItIsBlockedWritingTo(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -47,9 +44,6 @@ func TestClaudeBridgeEndsAClaudeCodeItIsBlockedWritingTo(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// The shim goes, both its pipes closed, while the bridge is blocked writing Claude Code a prompt it
-// never reads and a daemon frame follows the prompt: the end of the bridge's input alone, with no
-// signal, ends Claude Code, and the bridge exits and removes its inbox.
 func TestClaudeBridgeEndsWithItsInputWhileBlockedWritingToClaudeCode(t *testing.T) {
 	t.Parallel()
 	p := startClaudeBridge(t, "touch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n", goneShim(t), productBoundsEnv)
@@ -67,8 +61,6 @@ func TestClaudeBridgeEndsWithItsInputWhileBlockedWritingToClaudeCode(t *testing.
 }
 
 // If this test fails because it is brittle, delete it.
-// The shim alive but no longer reading, a frame larger than a pipe holds unread: SIGHUP still ends
-// Claude Code, and the bridge exits and removes its inbox, saying it leaves that frame unwritten.
 func TestClaudeBridgeEndsWithItsFramesUnread(t *testing.T) {
 	t.Parallel()
 	shim, stdout, err := os.Pipe()
@@ -97,10 +89,6 @@ func TestClaudeBridgeEndsWithItsFramesUnread(t *testing.T) {
 	}
 }
 
-// The shim stops reading, as it does while its write to the daemon waits, for longer than the
-// bridge holds frames, and Claude Code writes on: the bridge stops taking Claude Code's output, so
-// Claude Code waits on its own stdout and is never signalled, and once the shim reads again every
-// frame arrives, in order, and the session ends as Claude Code ends it.
 func TestClaudeBridgeHoldsClaudeCodeWhileTheShimPauses(t *testing.T) {
 	t.Parallel()
 	const frames = 2000
