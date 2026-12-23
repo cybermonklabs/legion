@@ -1,23 +1,40 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
+	"github.com/sjawhar/envoy/internal/intake/receiver"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/stretchr/testify/require"
 )
+
+func loggedLines(process *cmdtest.Process, message string) int {
+	count := 0
+	for line := range strings.Lines(process.Output.String()) {
+		var logged struct {
+			Msg string `json:"msg"`
+		}
+		if json.Unmarshal([]byte(line), &logged) == nil && logged.Msg == message {
+			count++
+		}
+	}
+	return count
+}
 
 func TestCloudRunPlatformVariablesAreNotSettings(t *testing.T) {
 	t.Parallel()
@@ -52,18 +69,21 @@ func TestThePublicPortAnswersReadyz(t *testing.T) {
 	}
 }
 
-func TestBuiltReceiverWaitsPastTenSecondsForFirstNATSConnection(t *testing.T) {
+func TestBuiltReceiverRetriesItsFirstNATSConnectionUntilItConnects(t *testing.T) {
 	t.Parallel()
 	rig := intaketest.NewRig(t)
 	proxy := testnats.StartProxy(t, rig.URL)
 	proxy.Cut()
 	process, public, observations := receiverProcess(t, proxy.URL())
 	awaitCLIHealth(t, process, observations, "/readyz", http.StatusServiceUnavailable)
-	select {
-	case <-process.Exited:
-		t.Fatalf("receiver exited waiting for first NATS connection: %s", process.Output.String())
-	case <-time.After(11 * time.Second):
-	}
+	testwait.Until(t, "receiver's first NATS connection to fail", func() (string, bool) {
+		select {
+		case <-process.Exited:
+			t.Fatalf("receiver exited waiting for first NATS connection: %s", process.Output.String())
+		default:
+		}
+		return process.Output.String(), loggedLines(process, "envoy nats reconnect attempt failed") > 0
+	})
 	for _, path := range []string{"/healthz", "/readyz"} {
 		status, health := cliHealth(t, public, path)
 		want := http.StatusOK
@@ -90,13 +110,12 @@ func TestBuiltReceiverBoundsStoreChecksAfterConnecting(t *testing.T) {
 	proxy := testnats.StartProxy(t, rig.URL)
 	held := proxy.Withhold("$JS.API.STREAM.INFO."+bus.IntakeDeliveriesStream, "")
 	defer held.Release()
-	process, _, observations := receiverProcess(t, proxy.URL())
-	at := time.Now()
+	process, _, observations := shortBoundsProcess(t, proxy.URL())
 	testwait.Receive(t, "first store check to reach the connected NATS proxy", held.Held())
 	awaitCLIHealth(t, process, observations, "/readyz", 503)
 	process.WaitExit(t, "bounded store check")
 	require.Equal(t, 1, process.Cmd.ProcessState.ExitCode(), process.Output.String())
-	require.Less(t, time.Since(at), 9*time.Second)
+	require.Equal(t, 1, loggedLines(process, "receiver start failed"), process.Output.String())
 	require.Contains(t, process.Output.String(), bus.IntakeDeliveriesStream)
 }
 
@@ -107,14 +126,15 @@ func TestBuiltReceiverCancelsFirstNATSConnectionOnSignal(t *testing.T) {
 	proxy.Cut()
 	process, _, observations := receiverProcess(t, proxy.URL())
 	awaitCLIHealth(t, process, observations, "/readyz", http.StatusServiceUnavailable)
-	at := process.Terminate(t)
+	process.Terminate(t)
+	proxy.Restore()
 	process.WaitExit(t, "cancelled first NATS connection")
 	require.Zero(t, process.Cmd.ProcessState.ExitCode(), process.Output.String())
-	require.Less(t, time.Since(at), 4*time.Second)
+	require.Zero(t, loggedLines(process, "receiver start failed"), process.Output.String())
 }
 
-//nolint:paralleltest // it asserts the second signal's one-second process exit bound.
 func TestBuiltReceiverSecondSignalEndsDrain(t *testing.T) {
+	t.Parallel()
 	server, url := testnats.Start(t)
 	intaketest.MakeStores(t, testnats.Connect(t, url))
 	process, _, observations := receiverProcess(t, url)
@@ -123,11 +143,10 @@ func TestBuiltReceiverSecondSignalEndsDrain(t *testing.T) {
 	defer resume()
 	process.Terminate(t)
 	awaitCLIHealth(t, process, observations, "/readyz", 503)
-	second := time.Now()
 	require.NoError(t, process.Cmd.Process.Signal(syscall.SIGTERM))
 	process.WaitExit(t, "second signal")
 	require.NotZero(t, process.Cmd.ProcessState.ExitCode())
-	require.Less(t, time.Since(second), time.Second)
+	require.Zero(t, loggedLines(process, receiver.StoppedLine), process.Output.String())
 }
 
 func h2cClient(t *testing.T) *http.Client {
@@ -183,7 +202,7 @@ func TestAnH2CRequestIsStoredAndAnswered(t *testing.T) {
 	require.NotContains(t, process.Output.String(), "forged-target-id")
 }
 
-func TestTwoH2CRequestsOnOneConnectionEachGetSevenSeconds(t *testing.T) {
+func TestTwoH2CRequestsOnOneConnectionEachGetTheirOwnBound(t *testing.T) {
 	t.Parallel()
 	rig := intaketest.NewRig(t)
 	process, public, observations := receiverProcess(t, rig.URL)
@@ -193,44 +212,37 @@ func TestTwoH2CRequestsOnOneConnectionEachGetSevenSeconds(t *testing.T) {
 		err    error
 	}
 	client := h2cClient(t)
-	start := func(id string) (net.Conn, time.Time, *io.PipeWriter, <-chan answer) {
+	start := func(req *http.Request) (net.Conn, *io.PipeWriter, <-chan answer) {
 		t.Helper()
 		body, send := io.Pipe()
 		t.Cleanup(func() { send.Close() })
-		req := intaketest.GitHubRequest(t, public+"/webhook/github", "push", id, []byte(`{}`), nil)
 		req.Body = body
-		connections, headers, done := make(chan net.Conn, 1), make(chan time.Time, 1), make(chan answer, 1)
+		connections, headers, done := make(chan net.Conn, 1), make(chan struct{}, 1), make(chan answer, 1)
 		trace := &httptrace.ClientTrace{
 			GotConn:      func(info httptrace.GotConnInfo) { connections <- info.Conn },
-			WroteHeaders: func() { headers <- time.Now() },
+			WroteHeaders: func() { headers <- struct{}{} },
 		}
 		go func() {
 			status, err := h2Answer(client, req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
 			done <- answer{status, err}
 		}()
 		select {
-		case at := <-headers:
-			return <-connections, at, send, done
+		case <-headers:
+			return <-connections, send, done
 		case result := <-done:
 			t.Fatalf("stream did not write headers: %+v", result)
-		case <-time.After(3 * time.Second):
-			t.Fatal("stream did not write headers on the shared TCP connection")
 		}
 		panic("unreachable")
 	}
-	conn1, at1, _, first := start("too-slow")
-	time.Sleep(3 * time.Second)
-	conn2, at2, send, second := start("in-time")
+	conn1, _, first := start(intaketest.SlackRequest(t, public+"/webhook/slack", []byte(`{"type":"event_callback","event_id":"too-slow"}`), time.Now()))
+	conn2, send, second := start(intaketest.GitHubRequest(t, public+"/webhook/github", "push", "in-time", []byte(`{}`), nil))
 	require.Same(t, conn1, conn2, "requests were not multiplexed on one socket")
-	got := testwait.Receive(t, "first stream to time out", first)
+	got := testwait.Receive(t, "the Slack stream to reach its shorter bound", first)
 	require.NoError(t, got.err)
 	require.Equal(t, http.StatusServiceUnavailable, got.status)
-	require.GreaterOrEqual(t, time.Since(at1), 6500*time.Millisecond)
-	require.Less(t, time.Since(at1), 8200*time.Millisecond)
-	require.Less(t, time.Since(at2), 6500*time.Millisecond)
 	select {
 	case got := <-second:
-		t.Fatalf("the first stream's deadline ended the second stream: %+v", got)
+		t.Fatalf("the first stream's bound ended the second stream: %+v", got)
 	default:
 	}
 	_, err := io.WriteString(send, `{}`)

@@ -1,11 +1,5 @@
 package main
 
-// raise_holder_epochs.go is the listener binary's one command besides serving:
-// `envoy-listener raise-holder-epochs`, the raise of the holder epoch of every standing role claim
-// (store.Registry.RaiseHolderEpochs) that a restore of the role bucket runs before any listener
-// serves the restored store, so no epoch a listener answered before the restore is answered again
-// or passed.
-
 import (
 	"context"
 	"errors"
@@ -22,11 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 )
 
-// raiseHolderEpochsCommand is the first argument that runs the raise rather than the listener
-// (main reads it before config.Load).
 const raiseHolderEpochsCommand = "raise-holder-epochs"
 
-// raiseHolderEpochsHelp is the command's --help.
 const raiseHolderEpochsHelp = `usage: envoy-listener raise-holder-epochs
 
 Gives every standing role claim of the role bucket (envoy_roles) a new holder epoch above the
@@ -46,13 +37,6 @@ ENVOY_MACHINE_ID, the listener's NATS credential and, for an edge listener, ENVO
 and opens the role bucket alone: it creates no bucket and no stream.
 `
 
-// runRaiseHolderEpochs is the command run with args, the arguments after its name, writing its
-// line to stdout and every refusal to stderr, and answers the process's exit status. It takes no
-// argument but --help (or -h), which prints raiseHolderEpochsHelp to stdout and answers 0. It
-// reads the listener's configuration (config.Load), connects as the listener's main client does
-// but owns no stream (bus.Connect, with an edge listener's connect options where
-// ENVOY_EDGE_PROJECTS names a project), opens the role bucket alone (store.OpenRoleClaims) and
-// raises (raiseHolderEpochs), until the raise ends or the process is interrupted.
 func runRaiseHolderEpochs(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("envoy-listener "+raiseHolderEpochsCommand, flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -100,11 +84,6 @@ func runRaiseHolderEpochs(args []string, stdout, stderr io.Writer) int {
 	return raiseHolderEpochs(ctx, registry, stdout, stderr)
 }
 
-// raiseHolderEpochs raises every standing claim of registry's role bucket within ctx
-// (store.Registry.RaiseHolderEpochs) and writes to out the one line of what it raised and what it
-// left. It answers 0 only when it left nothing - no claim a write changed first, no record it
-// cannot read, and no raise that failed - and 1 otherwise. A raise that could not list the bucket
-// writes its error to stderr and answers 1.
 func raiseHolderEpochs(ctx context.Context, registry *store.Registry, out, stderr io.Writer) int {
 	raise, err := registry.RaiseHolderEpochs(ctx)
 	if err != nil {

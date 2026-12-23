@@ -30,6 +30,7 @@ go_library(
 
 go_test(
     name = "ghtool_test",
+    size = "medium",  # keep
     srcs = [
         "ghtool_test.go",
         "leakcheck_test.go",
@@ -47,7 +48,6 @@ go_test(
     race = "on",  # keep
     # Its tests use a Postgres server of the target's own (services) and reach no server a job runs.
     services = ["postgres"],
-    size = "medium",  # keep
     deps = [
         "//packages/daemon/internal/appauth",
         "//packages/daemon/internal/claim",
