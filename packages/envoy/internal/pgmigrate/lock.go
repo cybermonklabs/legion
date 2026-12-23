@@ -56,7 +56,7 @@ const LockTimeout = 5 * time.Second
 // or index build on those tables. Postgres cancels none of those, nor an anti-wraparound
 // autovacuum: the first lock waits for each FirstLockTimeout an attempt, whatever lock_timeout the
 // migration sets for its own statements, and times out on one that outlasts it, as any wait does.
-const FirstLockTimeout = 2 * time.Second
+const FirstLockTimeout = 3 * time.Second
 
 // IndexBuildLockTimeout bounds each lock wait of a non-transactional migration's concurrent index
 // build or drop, and of the drop of the INVALID index an earlier build left
