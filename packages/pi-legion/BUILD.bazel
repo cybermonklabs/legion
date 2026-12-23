@@ -1,4 +1,5 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
+load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files", "go_binary")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
@@ -290,9 +291,28 @@ bun_test(
 
 _CONTROLLER_P0_TICK = "controller-p0 T36: "
 
+# label-texts.sh checks that its five fixture sources exist even when it runs the prebuilt test
+# binaries, so T36's lane takes those files alone.
+tree_files(
+    name = "controller_p0_fixture_sources",
+    testonly = True,
+    srcs = [
+        "//packages/daemon/internal/api:test_go_srcs",
+        "//packages/daemon/internal/daemon:test_go_srcs",
+        "//packages/daemon/internal/workflow:test_go_srcs",
+    ],
+    paths = [
+        "packages/daemon/internal/api/rig_plan_test.go",
+        "packages/daemon/internal/daemon/rig_daemon_live_test.go",
+        "packages/daemon/internal/daemon/rig_daemon_test.go",
+        "packages/daemon/internal/daemon/rig_launch_test.go",
+        "packages/daemon/internal/workflow/rig_world_test.go",
+    ],
+)
+
 # Under Bazel the rig runs the prebuilt programs alone (SKILL_SCENARIOS_REQUIRE_PREBUILT), so these
-# lanes take no Go tool or source: the runner copies and git-indexes every declared file before Bun
-# starts, inside the lane's 60 s.
+# lanes take no Go tool or package sources: the runner copies and git-indexes every declared file
+# before Bun starts, inside the lane's 60 s.
 [bun_test(
     name = name,
     size = "small",
@@ -302,7 +322,9 @@ _CONTROLLER_P0_TICK = "controller-p0 T36: "
         "-t",
         rows,
     ],
-    data = _RIG_DATA + _RIG_BINARIES.values() + [":daemon_pane_programs"],
+    data = _RIG_DATA + _RIG_BINARIES.values() + [":daemon_pane_programs"] + (
+        [":controller_p0_fixture_sources"] if name == "bun_test_controller_p0_tick" else []
+    ),
     deadline = 60,
     env = dict(
         _RIG_ENV,
