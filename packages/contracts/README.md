@@ -287,6 +287,7 @@ When a newer run from another App takes its place in `check_runs`, a consumer th
 The field is left out when it would contain only the runs already in `check_runs`.
 In that case, a consumer reads `check_runs` as each App's newest run.
 `check_runs` still names each check once, by its newest run; the Legion daemon rejects duplicate names there.
+Legion also compares the secondary Apps' Dispatch verification results before suppressing a wake for a settlement that adds only skipped jobs.
 `check_runs`, the groups and `failing_checks` are unchanged by this field.
 `fixtures/checks-settlement/runs-of-two-apps.json` holds a settlement with it.
 Older consumers ignore the field; older listeners send none and drop the extra App runs when they next write the record.

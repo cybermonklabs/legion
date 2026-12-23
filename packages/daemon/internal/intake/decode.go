@@ -1867,6 +1867,16 @@ func decodeChecks(subject string, repository ghrepo.Repository, links *linkIndex
 		}
 	}
 	verificationGroup := readUngroupedRuns(runs, raw, failed, cancelled, skipped, hasSkipped && unreadable == "")
+	for i := range runs {
+		if runs[i].Name == "Dispatch verification" {
+			results, defect := secondaryVerificationAppResults(raw["check_runs_by_app"], runs[i].AppID)
+			runs[i].SecondaryVerificationAppResults = results
+			if defect != "" {
+				unread = append(unread, "check_runs_by_app "+defect+": secondary verification App results were not read")
+			}
+			break
+		}
+	}
 	concluded, unreadConcluded := rawConcludedRuns(raw["concluded_runs"])
 	unread = append(unread, unreadConcluded...)
 	checks := PullRequestChecks{Repo: linkName(links, repository, number), Number: number, HeadSHA: headSHA, CheckRuns: runs, Generation: generation,
@@ -2053,6 +2063,55 @@ func rawCheckRuns(value json.RawMessage) (runs []record.AttemptRun, unread []str
 	}
 	sort.Slice(runs, func(i, j int) bool { return runs[i].Name < runs[j].Name })
 	return runs, unread, ""
+}
+
+// secondaryVerificationAppResults reads the App copies not represented in the named verification
+// result. Keep their order-independent identity for wake comparison, not as distinct CI checks
+// in the daemon's one-run-per-name fence.
+func secondaryVerificationAppResults(value json.RawMessage, primaryApp int64) (string, string) {
+	if value == nil {
+		return "", ""
+	}
+	var incoming []struct {
+		Name       string          `json:"name"`
+		ID         int64           `json:"id"`
+		AppID      json.RawMessage `json:"app_id"`
+		Conclusion json.RawMessage `json:"conclusion"`
+	}
+	if err := json.Unmarshal(value, &incoming); err != nil {
+		return "", "is not a list of check runs"
+	}
+	type result struct {
+		app, id int64
+		word    string
+	}
+	var results []result
+	for _, item := range incoming {
+		if item.Name != "Dispatch verification" {
+			continue
+		}
+		app, defect := rawAppID(item.AppID)
+		if defect != "" {
+			return "", "has a verification run with an invalid App"
+		}
+		if app == 0 || app == primaryApp {
+			continue
+		}
+		word, defect := rawConclusionWord(item.Conclusion)
+		if item.ID <= 0 || defect != "" {
+			return "", "has a secondary verification run with an invalid ID or conclusion"
+		}
+		results = append(results, result{app, item.ID, word})
+	}
+	sort.Slice(results, func(i, j int) bool { return results[i].app < results[j].app })
+	var key strings.Builder
+	for i, result := range results {
+		if i > 0 && results[i-1].app == result.app {
+			return "", "names a secondary verification App twice"
+		}
+		fmt.Fprintf(&key, "%d:%d:%s;", result.app, result.id, result.word)
+	}
+	return key.String(), ""
 }
 
 // rawAppID reads one check run's optional App id, a whole number above 0 as GitHub gives an App's

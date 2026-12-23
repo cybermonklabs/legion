@@ -484,10 +484,11 @@ func settledChecks(pr record.PullRequest) string {
 // so the line and the test of what a settlement changes of the one standing before it
 // (changesOnlySkippedRuns) read the same words and cannot drift apart.
 type settledView struct {
-	head     string
-	shown    map[string]string
-	runs     map[string]int64
-	statuses string
+	head                            string
+	shown                           map[string]string
+	runs                            map[string]int64
+	statuses                        string
+	secondaryVerificationAppResults string
 }
 
 // settledViewOf is the settledView of pr, each part read as settledChecks says.
@@ -514,6 +515,7 @@ func settledViewOf(pr record.PullRequest) settledView {
 	}
 	// The fence holds one run per name (classify's mergeAttemptSets), the run that decided it.
 	runs := make(map[string]int64, len(pr.CheckRuns))
+	var secondaryVerificationAppResults string
 	for _, run := range pr.CheckRuns {
 		conclusion := conclusions[run.Name]
 		if run.InNoGroup {
@@ -521,8 +523,12 @@ func settledViewOf(pr record.PullRequest) settledView {
 		}
 		shown[run.Name] = shownAs(run, conclusion)
 		runs[run.Name] = run.ID
+		if run.SecondaryVerificationAppResults != "" {
+			secondaryVerificationAppResults = run.SecondaryVerificationAppResults
+		}
 	}
-	return settledView{head: pr.CheckedHead, shown: shown, runs: runs, statuses: namedStatuses(keptStatuses(pr, pr.CheckedHead))}
+	return settledView{head: pr.CheckedHead, shown: shown, runs: runs, statuses: namedStatuses(keptStatuses(pr, pr.CheckedHead)),
+		secondaryVerificationAppResults: secondaryVerificationAppResults}
 }
 
 // line is the view spelled as settledChecks says: "" while no settlement stands.
@@ -572,7 +578,8 @@ func (v settledView) line() string {
 // cancelled, since that check's word changed, nor one that adds a run of a check new to the head
 // that is not skipped, nor one that changes a commit status beside its skipped runs.
 func (v settledView) changesOnlySkippedRuns(told settledView) bool {
-	if told.head == "" || v.head != told.head || v.statuses != told.statuses {
+	if told.head == "" || v.head != told.head || v.statuses != told.statuses ||
+		v.secondaryVerificationAppResults != told.secondaryVerificationAppResults {
 		return false
 	}
 	for name, word := range told.shown {
