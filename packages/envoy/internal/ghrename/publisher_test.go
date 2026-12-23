@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -51,6 +52,13 @@ func (b *recordingBus) PublishEachWithin(_ context.Context, item contracts.Envel
 
 // MaxPayload answers the max payload of a hub at NATS's default, 1 MiB.
 func (b *recordingBus) MaxPayload(context.Context) (int64, bool) { return 1 << 20, true }
+
+func (b *recordingBus) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, _ time.Duration, published func(string, bool, bool)) (uint64, error) {
+	if err := b.PublishEachWithin(ctx, item, published); err != nil {
+		return 0, err
+	}
+	return uint64(b.calls), nil
+}
 
 // topics are the topics the bus was handed, in order, which is what a fan-out case states.
 func (b *recordingBus) topics() []string {

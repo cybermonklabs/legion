@@ -42,7 +42,7 @@ const localRun = "From the repository root, build the listener image, then the h
 	".github/workflows/ci.yaml builds both images (//packages/envoy:smoke_image and " +
 	"//packages/envoy/infra/host/heldportwrapper:heldport_image), fetches the plugin " +
 	"(.github/actions/install-docker-plugin) and runs the tests as " +
-	"//packages/envoy/infra/host:host_pulumilive_test."
+	"//packages/envoy/infra/host:host_pulumilive_test"
 
 // DockerPluginVersion is the docker provider plugin the live programs pin, and so the version of
 // the tarball DockerPluginEnv names. The `pulumi-docker` row of .github/ci-tools.yaml carries that

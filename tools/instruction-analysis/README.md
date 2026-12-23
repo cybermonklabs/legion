@@ -6,6 +6,39 @@ Each command has its own `--help`.
 Run `bazel test //tools/instruction-analysis:unittest_test` from the repository root to test the tool with synthetic data.
 Do not put live input or output in this checkout.
 
+## Check claims against tool results
+
+Run `instruction_analysis.py claims --start <UTC time> --end <UTC time> --transcript-store <events.jsonl> --legion-postgres <events.jsonl> --words <words.jsonl> --out-dir <new directory>`.
+The start time is included and the end time is not.
+Include earlier tool results for sessions that continue into the window.
+
+Both event exports are newline-delimited JSON sorted by `(host, session_id, seq)`.
+Export each session from only one source.
+Each row has `host`, `session_id`, `seq`, `raw_line`, `ts`, and `kind`.
+Set `kind` to `assistant` for agent prose or `tool_result` for a completed tool response, with `text` in both cases.
+To compare a claim and tool result, give both the same `turn_id` from their source; do not derive it from their proximity. Set `revision` when the source identifies the revision.
+On a tool result, give the complete `command` or its lowercase hexadecimal SHA-256 `command_digest`. With a digest, set `direct_command: true` only if the result belongs to one command, not to a shell wrapper. Give `category` such as `test` or `build` and `test_target` only when the call identifies a single target.
+A shell wrapper exported with a digest and `direct_command: false` may also give a `command_prefix_digest`: the lowercase SHA-256 digest of an exact initial command separated from the rest by shell syntax. It identifies a possible invocation, not the inner command's exit status.
+Keep `input_line`, the original invocation line, on results when repeated calls could finish out of order. Record an unfinished call as `kind: tool_call` with its command identity and `input_line`. A result with the same `call_id` and compatible command identity can use the call's `input_line` if the result omits it.
+A tool result may have an integer `exit_code`, a `count_metric` for unlabeled numeric output from a raw or digest-backed command, and `expected_failure: true` for a known negative test. A running command has no completed exit code.
+Set `kind` to `dispatch` and give the numeric `event_id` for a Dispatch event delivered to the session.
+Use a `session` row for a session with no checkable turns.
+
+`--words` reads the owner words export and its adjacent `pull-receipt.json`, which must attest that the Dispatch and typed-message sources were read.
+Keep the adjacent `direct-deliveries.json` from the pull. It verifies where and when an owner message reached a session as a direct user message instead of an event card. A targeted owner message with no proven delivery is not counted as no correction.
+With no pull export, use `--dispatch-events <events.jsonl> --owner-id <actor ID>` instead.
+The fallback reads Dispatch comments and ask answers from the exact owner identity, excluding writes made through an agent session or token.
+Only a subsequent delivery to the session can count as a Dispatch correction.
+The report marks this fallback's corrected share as Dispatch-only; it does not count typed corrections.
+
+The checker compares a success assertion with the latest result for the command or test target it explicitly names in the same turn. It excludes results from a different revision and known negative controls. A control plan identifies the next matching invocation in the turn, or the next command invocation if the plan does not name one. A report that does not identify its control can leave other claims in the message unknown.
+A shell wrapper or redirection can identify a possible invocation, not its exit status. A matching wrapper keeps the run unknown while it is pending or if its result arrived at or after the last direct invocation began.
+A count or equation must name its sources in a complete list next to the claim, for example `from` one quoted command `and from` another. An explicit continuation in the next clause or sentence leaves the run unknown, even after a period. Unrelated quotes in other sentences do not count as sources. The results must identify the same metric and, for an equation, supply the operands. A leading or trailing condition can qualify a claim. A value correction must either name the same source commands or leave the source unstated; a bare location like `in docs` does not establish a match.
+Missing turn, run, or metric identity is counted separately as `UNKNOWN`, never as a confirmed or disproved claim.
+`claims.jsonl` lists flags with their source locations and correction references, without transcript text.
+`summary.json` gives the count and corrected share per kind and overall, along with source coverage and the number of claims that had comparable evidence.
+A missing source is `UNKNOWN`, and a share with no denominator is `null`.
+
 ## Run a diagnosis
 
 Set `ANALYSIS_OUTPUT` to a new private directory outside the checkout.
@@ -88,3 +121,25 @@ Within a kind, one broadcast counts as one correction even when several sessions
 Use `report-check.json` to see how many report rows and example links were checked against the saved labels and episodes.
 Publish the report only after the run exits successfully and the episode links open from the private result directory.
 The first diagnosis does not attribute causes to instruction passages.
+
+## Export a weekly review packet
+
+Install Inspect AI in the export environment (matching the version used by the review page).
+Run `export` with the finished diagnosis directory, a UTC Monday and the batch's saved seed:
+
+```sh
+python3 tools/instruction-analysis/instruction_analysis.py export \
+  --input "$ANALYSIS_OUTPUT" --output "$REVIEW_PACKET" \
+  --dataset review-week --week-start 2026-01-05 --seed 42
+```
+
+The output is a new `.eval` file. Publish it to the review page's log prefix.
+The sample covers up to 20 distinct classified episodes; an episode can have more than one proposed kind.
+Each review case keeps the classifier's case ID and proposal revision.
+Each exported turn shows its source line, so reviewers can find the evidence cited by the classifier.
+Export fails rather than silently withholding evidence that the credential filter cannot scan.
+
+Use `diagnose --phase finish --page-labels "$LABEL_STORE" --counted-identity "$REVIEWER"` to apply signed reviews.
+A disagreement removes the matching proposal from the reported counts; it does not overwrite classifier evidence.
+Reviews of older revisions and other identities do not change the counts.
+Two disagreements on distinct cases of the same kind in a UTC week mark its definition for reopening in the report and run receipt.

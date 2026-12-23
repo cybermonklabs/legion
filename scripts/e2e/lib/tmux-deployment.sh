@@ -5,8 +5,8 @@
 # runtime seam lib/workflow.sh reads a pane through, and the watcher that checks every pane's
 # endpoints before it registers.
 #
-# Sourced, never run, first thing, so drop_role_environment can run before anything else: the file
-# defines functions alone. They call lib/rig.sh, lib/process-tree.sh (through lib/rig.sh),
+# Source this before drop_role_environment. The container and Dispatch starts come from rig-services.sh.
+# The functions also call lib/rig.sh, lib/process-tree.sh (through lib/rig.sh),
 # lib/dispatch-identity.sh, lib/dispatch-broker.sh, lib/workflow.sh (which sources
 # lib/github-apps.sh), packages/envoy/scripts/lib/nats-host.sh and lib/nats-server.sh, which the
 # caller sources before it calls them. The caller sets
@@ -25,6 +25,9 @@
 # installed. The caller defines note and fail, and agent_descendant INCARNATION, the pane's agent,
 # which pane_watcher and assert_claim_endpoints read (an Oh My Pi pane's is
 # `launched "$shim" "$omp_exe"` below the shim pane_shim names).
+
+# shellcheck source-path=SCRIPTDIR source=rig-services.sh
+. "$(dirname "${BASH_SOURCE[0]}")/rig-services.sh"
 
 # ---- the caller's own environment, which no process of the run inherits ------------------------
 # drop_role_environment takes out of this shell, before anything else runs, what of its caller's own
@@ -76,18 +79,7 @@ drop_role_environment() {
 # their DSNs.
 start_postgres() {
   if command -v docker >/dev/null; then
-    # The password reaches the container through a file of the run's own that only its user reads
-    # (--env-file), not through docker's arguments, which every user of the machine can read until
-    # the container starts.
-    (umask 077 && printf 'POSTGRES_USER=legion\nPOSTGRES_PASSWORD=%s\nPOSTGRES_DB=dispatch\n' "$(cat "$work/postgres-password")" >"$work/postgres.env")
-    docker run -d --name "$pg_container" --cpus 2 --memory 2g --shm-size 1g --mount type=tmpfs,destination=/var/lib/postgresql \
-      --env-file "$work/postgres.env" \
-      -p "127.0.0.1::5432" ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6 -c pg_textsearch.compress_segments=off >/dev/null
-    port_pg=$(docker port "$pg_container" 5432/tcp | sed -n '1s/.*://p')
-    [ -n "$port_pg" ] || fail "docker assigned Postgres no host port"
-    until_true 60 "Postgres to accept TCP connections" docker exec "$pg_container" pg_isready -h 127.0.0.1 -p 5432 -U legion -d dispatch
-    docker exec "$pg_container" createdb -U legion legion
-    pg_url="postgres://legion:$(cat "$work/postgres-password")@127.0.0.1:$port_pg"
+    start_docker_postgres
     rig_postgres="container $pg_container"
     return 0
   fi
@@ -119,7 +111,7 @@ start_nats() {
     docker run -d --name "$nats_container" --cpus 1 --memory 512m -p "$nats_host::4222" "$nats_image" -js >/dev/null
     port_nats=$(docker port "$nats_container" 4222/tcp | sed -n '1s/.*://p')
     [ -n "$port_nats" ] || fail "docker assigned NATS no host port"
-    until_true 60 "NATS to be ready" sh -c "docker logs '$nats_container' 2>&1 | grep -q 'Server is ready'"
+    until_true "$rig_service_wait" "NATS to be ready" sh -c "docker logs '$nats_container' 2>&1 | grep -q 'Server is ready'"
     rig_nats="container $nats_container ($nats_image)"
     return 0
   fi
@@ -290,27 +282,7 @@ start_listener() {
 # start_dispatch [VAR=VALUE…] starts the scratch Dispatch, each VAR=VALUE a setting of the run's own
 # added to the server's environment.
 start_dispatch() {
-  local dispatch_token envoy_token
-  dispatch_token=$(cat "$work/dispatch-token")
-  envoy_token=$(cat "$work/envoy-token")
-  mkdir -p "$work/dispatch-home"
-  chmod 0700 "$work/dispatch-home"
-  # HOME and XDG_CONFIG_HOME are the scratch home, so the server reads no envoy.json of the
-  # operator's. They are the server's alone, set by its env, not the held-port helper's that runs it.
-  DATABASE_URL="$pg_url/dispatch?sslmode=disable" \
-    DISPATCH_AGENT_TOKEN="$dispatch_token" ENVOY_TOKEN="$envoy_token" \
-    DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 \
-    DISPATCH_LISTEN_HOST=127.0.0.1 NATS_URLS="nats://$nats_host:$port_nats" \
-    ENVOY_URL="http://127.0.0.1:$port_listener" \
-    start_held dispatch port_dispatch DISPATCH_LISTEN_FD \
-    --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- \
-    env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" \
-    HOME="$work/dispatch-home" XDG_CONFIG_HOME="$work/dispatch-home/.config" PATH="$rig_path" "${dispatch_identity_dispatch_env[@]}" \
-    "${dispatch_broker_dispatch_env[@]}" "$@" \
-    "$work/envoy-dispatch"
-  await_start dispatch "$dispatch_pid" 60 "the scratch Dispatch server" \
-    curl -fsS "http://127.0.0.1:$port_dispatch/api/v1"
-  dispatch_base="http://127.0.0.1:$port_dispatch"
+  listener_host=127.0.0.1 start_scratch_dispatch "$work/envoy-dispatch" "$@"
 }
 
 # start_daemon [VAR=VALUE…] writes legion.yaml with the caller's write_legion_config and runs the

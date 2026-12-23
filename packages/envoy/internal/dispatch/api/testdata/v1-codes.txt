@@ -409,6 +409,4 @@ WORKFLOW_UNREADABLE 503 # #4184, a CI run's token writes its project's results a
 # REPO_PROJECT_IN_USE 409 # #3730, a mapping issues name as their repository is moved and deleted like any other
 
 # Added on main after c8a44f97 and no longer answered, since a merge on main dropped the refusal.
-# DOCUMENT_WRITER_NOT_ARCHITECT 403 # #4725's refusal is gone: any credential that may write a project writes the spec and Verification document, the children and the parent of an issue Legion runs
-# LEGION_STATUS_SCOPE_REQUIRED 403 # #4601's refusal is gone: any credential that may write a project writes a Legion issue's status, its legion label and its parent
 # ARTIFACT_NOT_DELETABLE 409 # #6573's refusal is gone: both delete routes remove only an untouched document of an open issue again, and refuse any other ARTIFACT_NOT_UNTOUCHED or ARTIFACT_PROJECT_DOCUMENT

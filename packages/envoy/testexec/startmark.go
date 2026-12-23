@@ -15,9 +15,6 @@ import (
 // Linux's /proc/uptime truncates to it too, and gVisor's rounds to it, so each reading is off by
 // less than a tick, and the bias is gVisor's: there an uptime reads half a tick later on average
 // than a starttime of the same moment. One reading is sound to a tick.
-// TestTheStartClockAgreesWithTheUptimeClock checks that a process this machine starts writes a
-// starttime, by its own MarkStart, within a tick of the span from an uptime read before its Start
-// to one read after its Wait.
 const clockTick = 10 * time.Millisecond
 
 // MarkStart is shell that writes, to the file the shell word to names, when the kernel made the

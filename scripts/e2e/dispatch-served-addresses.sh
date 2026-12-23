@@ -31,7 +31,7 @@
 # BASE_COMMIT names that commit, which must be in this checkout's history. Unset, it is the merge
 # base of main and the checkout's commit, the main commit the branch's latest merge of main took:
 # lib/merge-base.sh reads it from origin, and the script fetches it into the checkout's repository
-# where it lacks it, as dispatch-openapi-document.sh does. c-l-served (6) then holds this build's
+# where it lacks it. c-l-served (6) then holds this build's
 # answers with no list equal to those of that main commit, the code ORIGIN_REFUSED
 # among them. A fixed commit would fall behind: once main edits a migration that commit's build
 # applied as another text, that build refuses the database this build migrates. A checkout whose

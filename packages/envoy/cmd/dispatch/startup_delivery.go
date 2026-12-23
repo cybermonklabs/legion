@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"log/slog"
-	"os"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -36,7 +35,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	// (it never touches it); the NATS consumer that catches events between reconcile passes needs
 	// a client, exactly like the outbox (startOutbox). Both take the event broker: each writes
 	// issue.deployed on a pull request's issue once its shipping run is known (LEGION-781).
-	reconcile := delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).RecordGitHubReads(recordGitHubRead)
+	reconcile := delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).RecordGitHubReads(recordGitHubRead).ServesBuild(buildCommit)
 	reconcile.ClosePullRequests(boot.pullRequestCloser(database.Pool, appCtx.GitHub(), broker, attributor, appCtx.APIDeps().Envoy))
 	slog.Info("dispatch: automatic pull request close", "enabled", boot.ClosePullRequests)
 	if boot.ReconcileAtStart {
@@ -44,6 +43,9 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	}
 	if boot.DeliveryReconcileInterval > 0 {
 		reconcile.TickEvery(boot.DeliveryReconcileInterval)
+	}
+	if boot.ParentPullRequestReadEvery > 0 {
+		reconcile.ReadParentPullRequestsEvery(boot.ParentPullRequestReadEvery)
 	}
 	// Timer that stays.
 	go reconcile.Run(ctx, deliveryReconcileLeases)
@@ -61,9 +63,8 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	// names the stopped process's deliver subject, which a process of the build before holds,
 	// binding by lookup, goes on delivering at, so the next holder would read that binding as a dead
 	// holder's and take it over. Every exit after the intakes start runs it too (exitAfterIntakes,
-	// stopIntakesOnExit, and the stop during the registry's admission wait), since each intake can
-	// hold its durable before this process serves anything. With no NATS client there is nothing
-	// to wait for.
+	// stopIntakesOnExit, and a step-off stop during admission), since an intake can hold its
+	// durable before this process serves requests. With no NATS client there is nothing to wait for.
 	if natsClient != nil {
 		// The intake and the job intake (LEGION-690) each bind a durable, and the Legion state
 		// intake a third, so each takes a client of its own (delivery.StartIntakes,
@@ -95,7 +96,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels, takeDeadline)
 		if err != nil {
 			slog.Error("dispatch delivery: connect NATS", "error", err)
-			os.Exit(1)
+			state.exitBoot()
 		}
 		// dispatch://INFRA-3931: each project whose legion_settings row names a Legion daemon has
 		// its observations written from the state events that daemon publishes, which the Legion
@@ -111,7 +112,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			slog.Error("dispatch: connect the Legion state intake to NATS", "error", err)
 			cancel()
 			stopIntakes()
-			os.Exit(1)
+			state.exitBoot()
 		}
 		// The CI intake, the one writer of Dispatch's CI record, reads
 		// the GitHub lane's CI copies on the notification stream through its durable dispatch-ci,
@@ -128,7 +129,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			cancel()
 			stopIntakes()
 			stopLegionIntake()
-			os.Exit(1)
+			state.exitBoot()
 		}
 		waitIntakes = func() {
 			stopIntakes()

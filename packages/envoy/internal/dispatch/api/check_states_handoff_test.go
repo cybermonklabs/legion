@@ -120,18 +120,6 @@ func listedHandoff(t *testing.T, listed map[string]map[string]json.RawMessage, p
 	return item
 }
 
-// recordedSeq is the sequence of the handoff.recorded of the handoff id in issue's log.
-func recordedSeq(t *testing.T, database *store.Store, issue, id string) int64 {
-	t.Helper()
-	var seq int64
-	if err := database.Pool.QueryRow(context.Background(), `
-		select seq from events where issue_key = $1 and type = 'handoff.recorded' and payload->>'handoff_id' = $2`,
-		issue, id).Scan(&seq); err != nil {
-		t.Fatalf("read the handoff.recorded of %s on %s: %v", id, issue, err)
-	}
-	return seq
-}
-
 // handoffsOf is how many handoffs of phase issue holds, and how many handoff.recorded events of
 // that phase its log holds.
 func handoffsOf(t *testing.T, database *store.Store, issue, phase string) (records, events int) {

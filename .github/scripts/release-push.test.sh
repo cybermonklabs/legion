@@ -74,7 +74,28 @@
 # --notes-file held, so each case reads the body release-section would write,
 # byte for byte, over bodies holding that section nowhere, in the middle, at
 # the end, before another heading and already as it would be written, and over
-# a content or a heading it must refuse. The
+# a content or a heading it must refuse. The `aws-provider-decision` cases run
+# against a stub gh of their own, whose REST tag route answers a 404 or a
+# published release held in a directory, over a tag another clone pushed: no
+# tag builds, a tag on this commit whose release is not published, or is
+# published short of a file, finishes, the same tag from another commit
+# refuses, a complete release recording this identity does nothing, a record
+# of another identity refuses, and a SHA256SUMS that does not hold the record
+# or a file, a record with no identity, a failed lookup and malformed
+# arguments each refuse. The `release-gaps` cases drive that stub too, whose
+# upload refuses a name the release holds as gh does without --clobber, and
+# put what it names on the release with `add-asset`: no published release
+# uploads every file and a SHA256SUMS over them; a published one gets the
+# files it lacks alone, refused where the published SHA256SUMS does not list
+# a rebuilt file with its digest, and a SHA256SUMS of the published files' own
+# digests where it has none; an upload over a held name exits 3 with the
+# published file unchanged. The `aws-provider-notes` cases tag a repository's
+# commits as release runs do and read the section each release gets, the
+# consumer contract copied from README.md with its patterns made concrete, and
+# pipe one through release-section; a README.md without the contract's heading
+# or with nothing under it refuses. The
+# provider's version form, X.Y.Z-infra8591.N, is read by `tagged`, `tag` and
+# `handed` under envoy-infra-aws-v alone, each malformed form refused. The
 # `push-tag` cases push to a local bare origin through a URL rewrite. The cases that reach
 # github.com itself, with the pinned host keys and with a copy of the script whose pinned key
 # GitHub does not hold, and the comparison of the pinned keys with `gh api meta`, are
@@ -809,6 +830,71 @@ check "tag fetches the tags and no branch: the new tag arrives, refused as anoth
   "$(is "$rc|$(git -C "$work/t2/a" rev-list -n 1 pkg-v1.4.0)|$(git -C "$work/t2/a" for-each-ref refs/remotes/origin/side)" "1|$other|")"
 
 echo
+echo "Case 10d: tagged and tag take X.Y.Z-infra8591.N under the AWS provider's prefix, and that prefix nothing else"
+# The patched AWS provider plugin's own releases, envoy-infra-aws-v<version>, carry a build number N
+# after the Pulumi AWS release they are built from. Each malformed provider version below is named
+# by what is wrong with it.
+provider_malformed=(
+  "no build number=7.50.0"
+  "no N=7.50.0-infra8591"
+  "an N of 0=7.50.0-infra8591.0"
+  "an N with a leading zero=7.50.0-infra8591.01"
+  "a base with a leading zero=07.50.0-infra8591.1"
+  "a base of two fields=7.50-infra8591.1"
+  "another issue's base=7.50.0-infra8592.1"
+  "an extra suffix=7.50.0-infra8591.1-rc.1"
+  "an extra field=7.50.0-infra8591.1.2"
+)
+setup "$work/pv"
+clone="$work/pv/a"
+head_sha=$(git -C "$clone" rev-parse HEAD)
+git -C "$clone" tag envoy-infra-aws-v7.50.0-infra8591.1
+tagged "$clone" envoy-infra-aws-v
+check "tagged: the provider's tag on HEAD is printed" "$(is "$rc $out" "0 envoy-infra-aws-v7.50.0-infra8591.1")"
+tagged "$clone" envoy-infra-v
+check "tagged: envoy-infra-v reads no envoy-infra-aws-v tag" "$(is "$rc|$out|$err" "0||")"
+git -C "$clone" tag envoy-infra-aws-v7.50.0-infra8591.12
+tagged "$clone" envoy-infra-aws-v
+check "tagged: of two provider tags on HEAD, the higher build number" "$(is "$out" envoy-infra-aws-v7.50.0-infra8591.12)"
+git -C "$clone" tag -d envoy-infra-aws-v7.50.0-infra8591.1 envoy-infra-aws-v7.50.0-infra8591.12 >/dev/null
+for entry in "${provider_malformed[@]}"; do
+  what=${entry%%=*} v=${entry#*=}
+  git -C "$clone" tag "envoy-infra-aws-v$v"
+  tagged "$clone" envoy-infra-aws-v
+  check "tagged: a provider tag of $what on HEAD: refused, naming it and the form, with no tag printed" \
+    "$(is "$rc|$out|$(contains "$err" "^::error::release-push\.sh tagged: envoy-infra-aws-v${v//./\\.}, the release tag for this checkout, is not envoy-infra-aws-vX\.Y\.Z-infra8591\.N; refusing it$")" "1||true")"
+  git -C "$clone" tag -d "envoy-infra-aws-v$v" >/dev/null
+done
+git -C "$clone" tag pkg-v7.50.0-infra8591.1
+tagged "$clone" pkg-v
+check "tagged: another prefix still refuses the provider's form as not X.Y.Z" \
+  "$(is "$rc|$out|$(contains "$err" 'pkg-v7\.50\.0-infra8591\.1, the release tag for this checkout, is not pkg-vX\.Y\.Z; refusing it$')" "1||true")"
+git -C "$clone" tag -d pkg-v7.50.0-infra8591.1 >/dev/null
+tag_run "$clone" 7.50.0-infra8591.1 envoy-infra-aws-v7.50.0-infra8591.1
+check "tag: makes the provider's tag on \$GITHUB_SHA" \
+  "$(is "$rc|$(git -C "$clone" rev-list -n 1 envoy-infra-aws-v7.50.0-infra8591.1)" "0|$head_sha")"
+tag_run "$clone" 7.50.0-infra8591.1 envoy-infra-aws-v7.50.0-infra8591.1
+check "tag: reuses the provider's tag already on this commit" \
+  "$(is "$rc|$(contains "$out" '^Tag envoy-infra-aws-v7\.50\.0-infra8591\.1 already exists for version 7\.50\.0-infra8591\.1; reusing it$')" '0|true')"
+for entry in "${provider_malformed[@]}"; do
+  what=${entry%%=*} v=${entry#*=}
+  tag_run "$clone" "$v" "envoy-infra-aws-v$v"
+  check "tag: a provider version of $what: refused, naming it and the form, with nothing tagged" \
+    "$(is "$rc|$(contains "$out" "^::error::release-push\.sh tag: the release version ${v//./\\.} is not X\.Y\.Z-infra8591\.N, each field a number without leading zeros and N above 0; refusing it$")|$(git -C "$clone" tag -l)" \
+      "1|true|envoy-infra-aws-v7.50.0-infra8591.1")"
+done
+tag_run "$clone" 7.50.0-infra8591.2 envoy-infra-aws-v7.50.0-infra8591.3
+check "tag: a provider tag that is not envoy-infra-aws-v<version>: refused, with nothing tagged" \
+  "$(is "$rc|$(contains "$out" '^::error::release-push\.sh tag: the tag envoy-infra-aws-v7\.50\.0-infra8591\.3 is not envoy-infra-aws-v7\.50\.0-infra8591\.2, the tag of version 7\.50\.0-infra8591\.2; refusing it$')|$(git -C "$clone" tag -l)" \
+    "1|true|envoy-infra-aws-v7.50.0-infra8591.1")"
+tag_run "$clone" 1.2.3 envoy-infra-aws-v1.2.3
+check "tag: a plain X.Y.Z under the provider's prefix: refused" \
+  "$(is "$rc|$(contains "$out" '^::error::release-push\.sh tag: the release version 1\.2\.3 is not X\.Y\.Z-infra8591\.N')" "1|true")"
+tag_run "$clone" 7.50.0-infra8591.2 envoy-infra-v7.50.0-infra8591.2
+check "tag: the provider's form under another prefix: refused as not X.Y.Z" \
+  "$(is "$rc|$(contains "$out" '^::error::release-push\.sh tag: the release version 7\.50\.0-infra8591\.2 is not X\.Y\.Z, each field a number without leading zeros; refusing it$')" "1|true")"
+
+echo
 echo "Case: one publish job releases two packages from the run's commit"
 # release.yaml's publish job releases its packages one after another from one checkout, each from
 # the run's commit: `git checkout --force --detach "$GITHUB_SHA"` and `git clean -ffdx`, then
@@ -1447,6 +1533,519 @@ check "--after with the digest of no text: exits 2, calling no gh, naming why" \
 section_views=''
 section_after=''
 section_after_sha=''
+
+echo
+echo "Case 11c: aws-provider-decision decides from the AWS provider's own release: build, nothing, refuse or finish"
+# A bare origin and two clones, as the tag cases have them. The provider's tag is pushed from clone
+# b, so clone a, which the command runs in, meets it only through the fetch the command makes. The
+# stub gh, first on PATH in a directory of its own, logs each call to $APD_DIR/calls. The REST tag
+# route answers GitHub's 404, as it does for a draft and for no release alike, unless
+# $APD_DIR/release exists: that directory is then the published release, and the route applies
+# the call's --jq to {draft: false, assets: [each file there]}. `gh release download` copies each
+# --pattern file of it into --dir, and `gh release upload` copies each asset into it, refusing a
+# name it holds without --clobber as gh 2.98.0 does. $APD_FAIL=read fails the lookup as a 502.
+# gh-read.sh's read of the rate_limit route is answered with both budgets whole.
+apd="$work/apd"
+mkdir -p "$apd/bin"
+cat > "$apd/bin/gh" <<'GH'
+#!/usr/bin/env bash
+if [ "$1 $2" = "api rate_limit" ]; then
+  jq -n --argjson reset "$(($(date +%s) + 3600))" \
+    '{resources: {core: {remaining: 5000, reset: $reset}, graphql: {remaining: 5000, reset: $reset}}}' | jq -r "$4"
+  exit 0
+fi
+{ printf '[%s]' "$@"; printf '\n'; } >> "$APD_DIR/calls"
+release=$APD_DIR/release
+case "$1 $2" in
+  "api repos/example/repo/releases/tags/"*)
+    if [ "${APD_FAIL:-}" = read ]; then
+      echo "gh: Server Error (HTTP 502)" >&2
+      exit 1
+    elif [ ! -d "$release" ]; then
+      echo "gh: Not Found (HTTP 404)" >&2
+      exit 1
+    fi
+    [ "$3" = --jq ] || { echo "a lookup without --jq: $*" >&2; exit 3; }
+    (cd "$release" && ls -A) | jq -R . | jq -s '{draft: false, assets: map({name: .})}' | jq -r "$4" ;;
+  "release download")
+    dir='' patterns=()
+    shift 3
+    while [ $# -gt 0 ]; do
+      case $1 in
+        --dir) dir=$2; shift 2 ;;
+        --pattern) patterns+=("$2"); shift 2 ;;
+        --repo) shift 2 ;;
+        *) echo "unexpected download argument: $1" >&2; exit 3 ;;
+      esac
+    done
+    mkdir -p "$dir"
+    for pattern in "${patterns[@]}"; do cp "$release/$pattern" "$dir/"; done ;;
+  "release upload")
+    assets=() clobber=false
+    shift 3
+    while [ $# -gt 0 ]; do
+      case $1 in
+        --repo) shift 2 ;;
+        --clobber) clobber=true; shift ;;
+        *) assets+=("$1"); shift ;;
+      esac
+    done
+    for asset in "${assets[@]}"; do
+      if [ -e "$release/${asset##*/}" ] && ! "$clobber"; then
+        echo "asset under the same name already exists: [${asset##*/}]" >&2
+        exit 1
+      fi
+    done
+    for asset in "${assets[@]}"; do cp "$asset" "$release/"; done ;;
+  *) echo "unexpected gh call: $*" >&2; exit 3 ;;
+esac
+GH
+chmod +x "$apd/bin/gh"
+apd_version=7.50.0-infra8591.1
+apd_tag=envoy-infra-aws-v$apd_version
+apd_record=pulumi-resource-aws-v$apd_version-build.json
+apd_files=("pulumi-resource-aws-v$apd_version-source.tar.gz")
+for target in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do
+  apd_files+=("pulumi-resource-aws-v$apd_version-$target.tar.gz")
+done
+apd_identity=$(printf '1%.0s' $(seq 64))
+apd_other=$(printf '2%.0s' $(seq 64))
+# apd_release <identity>: the complete published release of $apd_tag: each file, the build record
+# holding <identity>, and SHA256SUMS over them, as aws-provider-publish writes it.
+apd_release() {
+  rm -rf "$apd/release"
+  mkdir -p "$apd/release"
+  for name in "${apd_files[@]}"; do
+    printf 'bytes of %s\n' "$name" > "$apd/release/$name"
+  done
+  jq -n --arg identity "$1" '{version: "7.50.0-infra8591.1", identity: $identity}' > "$apd/release/$apd_record"
+  (cd "$apd/release" && sha256sum -- "${apd_files[@]}" "$apd_record" > SHA256SUMS)
+}
+# apd_run <sha> [<argument>...]: the command from clone a with $GITHUB_SHA <sha>, over the tag, this
+# checkout's identity, the record and the files where no argument is given; sets out, rc, err and
+# calls.
+apd_run() {
+  local sha=$1
+  shift
+  [ $# -gt 0 ] || set -- "$apd_tag" "$apd_identity" "$apd_record" "${apd_files[@]}"
+  : > "$apd/calls"
+  set +e
+  out=$(cd "$apd/repo/a" && env GITHUB_SHA="$sha" GITHUB_REPOSITORY=example/repo APD_DIR="$apd" \
+    APD_FAIL="${apd_fail:-}" PATH="$apd/bin:$PATH" "$release_push" aws-provider-decision "$@" 2>"$apd/err")
+  rc=$?
+  set -e
+  err=$(<"$apd/err")
+  calls=$(<"$apd/calls")
+}
+apd_lookup=$(argv api "repos/example/repo/releases/tags/$apd_tag" --jq '.draft, .assets[].name')
+# The lookup, then one download of the record and SHA256SUMS alone, into a directory of the
+# command's own.
+apd_read_record() {
+  local first=${calls%%$'\n'*} second=${calls#*$'\n'}
+  [ "$first" = "$apd_lookup" ] && [[ $second != *$'\n'* ]] &&
+    [[ $second == "[release][download][$apd_tag][--repo][example/repo][--dir]["*"][--pattern][$apd_record][--pattern][SHA256SUMS]" ]] &&
+    echo true || echo false
+}
+setup "$apd/repo"
+x=$(git -C "$apd/repo/a" rev-parse HEAD)
+
+apd_run "$x"
+check "no tag: action=build, with no call to GitHub" "$(is "$rc|$out|$calls" "0|action=build|")"
+
+git -C "$apd/repo/b" tag "$apd_tag"
+git -C "$apd/repo/b" push -q origin "$apd_tag"
+change "$apd/repo/a" README.md "fix: a later commit"
+y=$(git -C "$apd/repo/a" rev-parse HEAD)
+apd_run "$x"
+check "a tag on this commit with no published release: action=finish, after the lookup alone" \
+  "$(is "$rc|$out|$calls" "0|action=finish|$apd_lookup")"
+check "a tag another clone pushed: the command fetched it" \
+  "$(is "$(git -C "$apd/repo/a" rev-list -n 1 "$apd_tag")" "$x")"
+apd_run "$y"
+check "a tag on another commit with no published release: refused, naming both commits, with no action" \
+  "$(is "$rc|$out|$(contains "$err" "^::error::release-push\.sh aws-provider-decision: tag ${apd_tag//./\\.} names $x, not $y, the commit this run builds, and has no published release: only a run at $x finishes it, so nothing was built$")" "1||true")"
+
+apd_release "$apd_identity"
+apd_run "$y"
+check "a complete release recording this checkout's identity: action=none" "$(is "$rc|$out" "0|action=none")"
+check "a complete release recording this checkout's identity: reads the release, then its record and SHA256SUMS alone" \
+  "$(apd_read_record)"
+apd_run "$x"
+check "a complete release recording this checkout's identity, from the tag's own commit: action=none" \
+  "$(is "$rc|$out" "0|action=none")"
+apd_run "$y" "$apd_tag" "$apd_other" "$apd_record" "${apd_files[@]}"
+check "a complete release recording another identity: refused before any build, naming both identities" \
+  "$(is "$rc|$out|$(contains "$err" "^::error::release-push\.sh aws-provider-decision: the release ${apd_tag//./\\.} records the source identity $apd_identity, and this checkout's is $apd_other: the build inputs changed under a version a release holds, so give pins\.json a new version; nothing was built$")" "1||true")"
+check "a complete release recording another identity: read no more than the record and SHA256SUMS" "$(apd_read_record)"
+
+rm "$apd/release/pulumi-resource-aws-v$apd_version-darwin-arm64.tar.gz"
+apd_run "$x"
+check "a published release short of an archive, from the tag's commit: action=finish, naming what it lacks" \
+  "$(is "$rc|$out|$(contains "$err" "^The published release ${apd_tag//./\\.} lacks pulumi-resource-aws-v${apd_version//./\\.}-darwin-arm64\.tar\.gz: this run builds it at its tag's commit and uploads those files alone$")" "0|action=finish|true")"
+check "a published release short of an archive: read no more than the record and SHA256SUMS" "$(apd_read_record)"
+apd_run "$y"
+check "a published release short of an archive, from another commit: refused, naming both commits and what it lacks" \
+  "$(is "$rc|$out|$(contains "$err" "^::error::release-push\.sh aws-provider-decision: tag ${apd_tag//./\\.} names $x, not $y, the commit this run builds, and its published release lacks pulumi-resource-aws-v${apd_version//./\\.}-darwin-arm64\.tar\.gz: only a run at $x finishes it, so nothing was built$")" "1||true")"
+apd_run "$x" "$apd_tag" "$apd_other" "$apd_record" "${apd_files[@]}"
+check "a published release short of an archive whose record holds another identity: refused, even from the tag's commit" \
+  "$(is "$rc|$out|$(contains "$err" "records the source identity $apd_identity, and this checkout's is $apd_other")" "1||true")"
+apd_release "$apd_identity"
+rm "$apd/release/SHA256SUMS"
+apd_run "$x"
+check "a published release without SHA256SUMS, from the tag's commit: action=finish, naming SHA256SUMS" \
+  "$(is "$rc|$out|$(contains "$err" "lacks SHA256SUMS: this run builds it")" "0|action=finish|true")"
+apd_run "$y"
+check "a published release without SHA256SUMS, from another commit: refused naming both commits" \
+  "$(is "$rc|$out|$(contains "$err" "names $x, not $y, the commit this run builds, and its published release lacks SHA256SUMS")" "1||true")"
+apd_release "$apd_identity"
+rm "$apd/release/$apd_record"
+apd_run "$x"
+check "a published release without its record, from the tag's commit: action=finish, downloading SHA256SUMS alone" \
+  "$(is "$rc|$out|$([[ ${calls#*$'\n'} == "[release][download][$apd_tag][--repo][example/repo][--dir]["*"][--pattern][SHA256SUMS]" ]] && echo true || echo false)" "0|action=finish|true")"
+apd_release "$apd_identity"
+jq -n --arg identity "$apd_other" '{identity: $identity}' > "$apd/release/$apd_record"
+apd_run "$y" "$apd_tag" "$apd_other" "$apd_record" "${apd_files[@]}"
+check "a record that is not the one SHA256SUMS lists: refused, even where it holds this checkout's identity" \
+  "$(is "$rc|$out|$(contains "$err" "$apd_record of the release ${apd_tag//./\\.} is not the file its SHA256SUMS lists$")" "1||true")"
+apd_release "$apd_identity"
+grep -v -- "-linux-arm64.tar.gz$" "$apd/release/SHA256SUMS" > "$apd/sums" && mv "$apd/sums" "$apd/release/SHA256SUMS"
+rm "$apd/release/pulumi-resource-aws-v$apd_version-linux-arm64.tar.gz"
+apd_run "$x"
+check "a published SHA256SUMS that does not list an archive the release lacks: refused before any build, from the tag's commit too" \
+  "$(is "$rc|$out|$(contains "$err" "lists pulumi-resource-aws-v${apd_version//./\\.}-linux-arm64\.tar\.gz 0 times, not once, and a published checksum file is never changed")" "1||true")"
+apd_release "$apd_identity"
+printf '{}\n' > "$apd/release/$apd_record"
+(cd "$apd/release" && sha256sum -- "${apd_files[@]}" "$apd_record" > SHA256SUMS)
+apd_run "$y"
+check "a record with no identity: refused" \
+  "$(is "$rc|$out|$(contains "$err" "$apd_record of the release ${apd_tag//./\\.} records no source identity$")" "1||true")"
+apd_release "$apd_identity"
+apd_fail='read' apd_run "$y"
+check "a lookup GitHub fails other than with its 404: refused, showing gh's words" \
+  "$(is "$rc|$out|$(contains "$err" "GitHub's release lookup for ${apd_tag//./\\.} failed, as gh says above, so nothing was decided$")|$(contains "$err" 'HTTP 502')" "1||true|true")"
+
+for entry in "${provider_malformed[@]}"; do
+  what=${entry%%=*} v=${entry#*=}
+  apd_run "$y" "envoy-infra-aws-v$v" "$apd_identity" "$apd_record" "${apd_files[@]}"
+  check "a provider tag of $what: refused before git or GitHub is read" \
+    "$(is "$rc|$out|$calls|$(contains "$err" "the tag envoy-infra-aws-v${v//./\\.} is not envoy-infra-aws-vX\.Y\.Z-infra8591\.N; refusing it$")" "1|||true")"
+done
+apd_run "$y" "envoy-infra-v$apd_version" "$apd_identity" "$apd_record" "${apd_files[@]}"
+check "a tag of another prefix: refused" "$(is "$rc|$out|$calls" "1||")"
+for bad in "${apd_identity:1}" "${apd_identity}1" "${apd_identity:1}g" "$(printf 'A%.0s' $(seq 64))" ''; do
+  printf -v shown '%q' "$bad"
+  apd_run "$y" "$apd_tag" "$bad" "$apd_record" "${apd_files[@]}"
+  check "an identity that is not 64 lower-case hex ($shown): refused" \
+    "$(is "$rc|$out|$calls|$(contains "$err" 'is not 64 lower-case hex; refusing it$')" "1|||true")"
+done
+apd_run "$y" "$apd_tag" "$apd_identity" "$apd_record" '*.tar.gz'
+check "a file name gh would read as more than one file: refused" \
+  "$(is "$rc|$out|$calls|$(contains "$err" "is not a file name of letters, digits")" "1|||true")"
+apd_run not-a-sha
+check "a \$GITHUB_SHA that is not 40 lower-case hex: refused" \
+  "$(is "$rc|$out|$(contains "$err" 'GITHUB_SHA names the commit this run releases')" "1||true")"
+apd_run "$y" "$apd_tag" "$apd_identity" "$apd_record"
+check "no file: refused naming what is needed" \
+  "$(is "$rc|$out|$(contains "$err" 'a tag, a source identity, a record and at least one file are needed')" "1||true")"
+
+echo
+echo "Case 11c2: release-gaps names what the provider's publish uploads, and add-asset replaces no published file"
+# The stub gh of Case 11c, whose release directory is the published release of $apd_tag.
+# $apd/built holds the six files a build hands over, each archive a gzipped tar as the leak guard
+# lists one. Each case makes the published release from them, copies them to $apd/out as this
+# run's build, changes one thing, and runs release-gaps there; where it names files to upload,
+# gaps_upload puts each on the release with add-asset, as aws-provider-publish's last step does.
+mkdir -p "$apd/built" "$apd/tar"
+for name in "${apd_files[@]}"; do
+  printf 'payload of %s\n' "$name" > "$apd/tar/payload"
+  tar -czf "$apd/built/$name" -C "$apd/tar" payload
+done
+jq -n --arg identity "$apd_identity" '{version: "7.50.0-infra8591.1", identity: $identity, seconds: 1}' > "$apd/built/$apd_record"
+gaps_names=("${apd_files[@]}" "$apd_record")
+darwin=pulumi-resource-aws-v$apd_version-darwin-arm64.tar.gz
+amd64=pulumi-resource-aws-v$apd_version-linux-amd64.tar.gz
+source_archive=pulumi-resource-aws-v$apd_version-source.tar.gz
+sha_of() { sha256sum -- "$1" | cut -d' ' -f1; }
+# gaps_published [<name>...]: the published release, every built file and SHA256SUMS over them,
+# without the <name>s.
+gaps_published() {
+  local name
+  rm -rf "$apd/release"
+  cp -r "$apd/built" "$apd/release"
+  (cd "$apd/release" && sha256sum -- "${gaps_names[@]}" > SHA256SUMS)
+  for name in "$@"; do
+    rm "$apd/release/$name"
+  done
+}
+gaps_fresh() {
+  rm -rf "$apd/out"
+  cp -r "$apd/built" "$apd/out"
+}
+# gaps_run [<argument>...]: release-gaps from $apd, over the tag, out and the six files where no
+# argument is given; sets rc, out, err and calls.
+gaps_run() {
+  [ $# -gt 0 ] || set -- "$apd_tag" out "${gaps_names[@]}"
+  : > "$apd/calls"
+  set +e
+  out=$(cd "$apd" && env GITHUB_REPOSITORY=example/repo APD_DIR="$apd" APD_FAIL='' PATH="$apd/bin:$PATH" \
+    "$release_push" release-gaps "$@" 2>"$apd/err")
+  rc=$?
+  set -e
+  err=$(<"$apd/err")
+  calls=$(<"$apd/calls")
+}
+# gaps_block <subjects|files>: the lines of that multiline output.
+gaps_block() {
+  awk -v opening="$1<<${1^^}" -v closing="${1^^}" 'on && $0 == closing { exit } on { print } $0 == opening { on = 1 }' <<<"$out"
+}
+gaps_add_asset() {
+  (cd "$apd" && env GITHUB_REPOSITORY=example/repo APD_DIR="$apd" APD_FAIL='' PATH="$apd/bin:$PATH" \
+    "$release_push" add-asset "$apd_tag" "$1") >> "$apd/upload.out" 2>&1
+}
+# gaps_upload: add-asset of each file the files output names, stopping at the first that fails;
+# sets rc.
+gaps_upload() {
+  local file
+  rc=0
+  : > "$apd/upload.out"
+  while IFS= read -r file; do
+    [ -n "$file" ] || continue
+    gaps_add_asset "$file" || { rc=$?; return 0; }
+  done <<<"$(gaps_block files)"
+}
+
+rm -rf "$apd/release"
+gaps_fresh
+gaps_run
+check "no published release: published=false, every file attested, every file and SHA256SUMS uploaded" \
+  "$(is "$rc|$(head -n 1 <<<"$out")|$(gaps_block subjects)|$(gaps_block files)" \
+    "0|published=false|$(printf 'out/%s\n' "${gaps_names[@]}")|$(printf 'out/%s\n' "${gaps_names[@]}" SHA256SUMS)")"
+check "no published release: SHA256SUMS over the six files this run built" \
+  "$(is "$(<"$apd/out/SHA256SUMS")" "$(cd "$apd/built" && sha256sum -- "${gaps_names[@]}")")"
+
+gaps_published
+gaps_fresh
+gaps_run
+check "a complete published release: nothing to attest or upload, and no SHA256SUMS written" \
+  "$(is "$rc|$out|$([ ! -e "$apd/out/SHA256SUMS" ] && echo none)" "0|published=true"$'\n''subjects<<SUBJECTS'$'\n''SUBJECTS'$'\n''files<<FILES'$'\n''FILES|none')"
+
+gaps_published "$darwin"
+gaps_fresh
+gaps_run
+check "a published release short of an archive this run rebuilt as SHA256SUMS lists it: that archive alone attested and uploaded" \
+  "$(is "$rc|$(head -n 1 <<<"$out")|$(gaps_block subjects)|$(gaps_block files)|$([ ! -e "$apd/out/SHA256SUMS" ] && echo none)" \
+    "0|published=true|out/$darwin|out/$darwin|none")"
+gaps_upload
+check "a published release short of an archive: add-asset puts it there, every file and the SHA256SUMS it held unchanged" \
+  "$(is "$rc|$(cd "$apd/release" && sha256sum --quiet -c SHA256SUMS && echo all-match)|$(find "$apd/release" -type f | wc -l)" "0|all-match|7")"
+
+gaps_published "$darwin" "$apd_record"
+gaps_fresh
+printf 'another build\n' > "$apd/tar/payload"
+tar -czf "$apd/out/$darwin" -C "$apd/tar" payload
+jq -n --arg identity "$apd_identity" '{version: "7.50.0-infra8591.1", identity: $identity, seconds: 2}' > "$apd/out/$apd_record"
+gaps_run
+check "rebuilt files whose digests are not the ones the published SHA256SUMS lists: refused naming each and both digests" \
+  "$(is "$rc|$out|$(contains "$err" "does not hold this run's $darwin, which it lists as $(sha_of "$apd/built/$darwin") and this run built as $(sha_of "$apd/out/$darwin"); $apd_record, which it lists as $(sha_of "$apd/built/$apd_record") and this run built as $(sha_of "$apd/out/$apd_record"): nothing was uploaded$")" "1||true")"
+
+gaps_published "$darwin"
+grep -v -- "$darwin\$" "$apd/release/SHA256SUMS" > "$apd/sums" && mv "$apd/sums" "$apd/release/SHA256SUMS"
+gaps_fresh
+gaps_run
+check "a file the release lacks that its SHA256SUMS does not list: refused, with nothing to upload" \
+  "$(is "$rc|$out|$(contains "$err" "$darwin, which it does not list once: nothing was uploaded$")" "1||true")"
+
+# The published source archive is another build's than this run's, so the SHA256SUMS written can
+# hold its digest only by hashing the published copy.
+gaps_published "$amd64" SHA256SUMS
+printf 'the published source\n' > "$apd/tar/payload"
+tar -czf "$apd/release/$source_archive" -C "$apd/tar" payload
+rm -rf "$apd/expected"
+cp -r "$apd/release" "$apd/expected"
+cp "$apd/built/$amd64" "$apd/expected/"
+gaps_fresh
+gaps_run
+check "a published release without SHA256SUMS: the archive it lacks attested, that archive and SHA256SUMS uploaded" \
+  "$(is "$rc|$(head -n 1 <<<"$out")|$(gaps_block subjects)|$(gaps_block files)" "0|published=true|out/$amd64|out/$amd64"$'\n'"out/SHA256SUMS")"
+check "a published release without SHA256SUMS: written from the published files' own digests and the rebuilt archive's" \
+  "$(is "$(<"$apd/out/SHA256SUMS")" "$(cd "$apd/expected" && sha256sum -- "${gaps_names[@]}")")"
+gaps_upload
+check "a published release without SHA256SUMS: add-asset puts both there, the published source archive unchanged" \
+  "$(is "$rc|$(cd "$apd/release" && sha256sum --quiet -c SHA256SUMS && echo all-match)|$(sha_of "$apd/release/$source_archive")" \
+    "0|all-match|$(sha_of "$apd/expected/$source_archive")")"
+
+held_before=$(sha_of "$apd/release/$source_archive")
+gaps_fresh
+: > "$apd/upload.out"
+gaps_add_asset "out/$source_archive" && rc=0 || rc=$?
+check "an upload over a name the published release holds: exits 3, the published file unchanged" \
+  "$(is "$rc|$(sha_of "$apd/release/$source_archive")|$(contains "$(<"$apd/upload.out")" "holds an asset named ${source_archive//./\\.} already, and it was not replaced")" "3|$held_before|true")"
+
+gaps_published
+gaps_fresh
+rm "$apd/out/$darwin"
+gaps_run
+check "a file this run did not build: refused before GitHub is read" \
+  "$(is "$rc|$out|$calls|$(contains "$err" "out/$darwin is not a regular file$")" "1|||true")"
+gaps_fresh
+printf 'a build job wrote this\n' > "$apd/out/SHA256SUMS"
+gaps_run
+check "a directory already holding SHA256SUMS: refused before GitHub is read" \
+  "$(is "$rc|$out|$calls|$(contains "$err" 'already holds a SHA256SUMS, which this command writes$')" "1|||true")"
+gaps_fresh
+gaps_run "$apd_tag" out "${gaps_names[@]}" SHA256SUMS
+check "SHA256SUMS among the files: refused, since the command writes it" \
+  "$(is "$rc|$out|$calls|$(contains "$err" 'other than SHA256SUMS, which this command writes; refusing it$')" "1|||true")"
+
+echo
+echo "Case 11d: aws-provider-notes names the AWS provider a component release accepts where the previous release accepted another"
+# One repository whose commits release runs tagged: the first holds no pins.json, the next accepts
+# 7.50.0-infra8591.1, then one changes neither and the next raises N. Each README.md holds the
+# consumer contract between a heading above and one below; the contract holds a level-five heading
+# and a code fence whose `#` line is no heading, both of which the copy keeps, and the patterns
+# envoy-infra-aws-v<version> and ${VERSION}, twice each, which the notes write as the concrete tag
+# and version. A tag that is no release (an rc, the provider's own tag) and a higher release on an
+# older commit bound nothing.
+an="$work/an"
+git init -q -b main "$an"
+identity "$an"
+an_contract=$(
+  cat <<'CONTRACT'
+Set both on the existing registration, in one update: the version the release envoy-infra-aws-v<version> carries and `https://github.com/example/repo/releases/download/envoy-infra-aws-v${VERSION}`.
+
+##### A detail
+
+```
+# a comment, no heading
+pulumi plugin install resource aws --server 'https://github.com/example/repo/releases/download/envoy-infra-aws-v${VERSION}'
+```
+
+Run a preview first, with no replacement of the Cloud Map service or the ECS service. envoy-infra-aws-v<version> holds the archives.
+CONTRACT
+)
+# What the notes hold for that contract, @V@ standing for the provider version.
+an_concrete=$(
+  cat <<'CONTRACT'
+Set both on the existing registration, in one update: the version the release envoy-infra-aws-v@V@ carries and `https://github.com/example/repo/releases/download/envoy-infra-aws-v@V@`.
+
+##### A detail
+
+```
+# a comment, no heading
+pulumi plugin install resource aws --server 'https://github.com/example/repo/releases/download/envoy-infra-aws-v@V@'
+```
+
+Run a preview first, with no replacement of the Cloud Map service or the ECS service. envoy-infra-aws-v@V@ holds the archives.
+CONTRACT
+)
+# an_commit <tag> <README.md's contract section, or - for none> [<pins.json version>]: commit README.md
+# and pins.json as given, then tag the commit.
+an_commit() {
+  mkdir -p "$an/packages/envoy/infra/aws-provider"
+  if [ "$2" = - ]; then
+    printf '# envoy-infra\n\n### The command\n\nMore.\n' > "$an/packages/envoy/infra/README.md"
+  else
+    printf '# envoy-infra\n\n### The AWS provider for `aws:NatsService`\n\nIntro.\n\n#### The consumer contract\n\n%s\n\n### The command\n\nMore.\n' \
+      "$2" > "$an/packages/envoy/infra/README.md"
+  fi
+  if [ -n "${3:-}" ]; then
+    printf '{\n  "version": "%s"\n}\n' "$3" > "$an/packages/envoy/infra/aws-provider/pins.json"
+  fi
+  git -C "$an" add -A
+  git -C "$an" commit -q -m "release $1"
+  git -C "$an" tag "$1"
+}
+aws_notes_run() {
+  set +e
+  out=$(cd "$an" && GITHUB_REPOSITORY=example/repo "$release_push" aws-provider-notes "$@" 2>"$work/an.err")
+  rc=$?
+  set -e
+  err=$(<"$work/an.err")
+}
+an_expected() {
+  # shellcheck disable=SC2016 # literal Markdown backticks
+  printf 'This release'\''s `aws:NatsService` accepts the corrected AWS provider plugin pulumi-resource-aws `%s` alone. %s\n\n' "$1" "$2"
+  # shellcheck disable=SC2016 # literal Markdown backticks
+  printf -- '- version: `%s`\n' "$1"
+  printf -- '- provider release: [envoy-infra-aws-v%s](https://github.com/example/repo/releases/tag/envoy-infra-aws-v%s)\n' "$1" "$1"
+  # shellcheck disable=SC2016 # literal Markdown backticks
+  printf -- '- download URL: `https://github.com/example/repo/releases/download/envoy-infra-aws-v%s`\n\n%s' "$1" "${an_concrete//@V@/$1}"
+}
+# no_pattern: whether the notes in $out hold neither pattern and name the concrete download URL
+# where the README.md section named the pattern's.
+no_pattern() {
+  # shellcheck disable=SC2016 # the literal pattern, which no notes may hold
+  if [[ $out != *'${VERSION}'* && $out != *'envoy-infra-aws-v<version>'* ]] &&
+    [ "$(grep -o "https://github\.com/example/repo/releases/download/envoy-infra-aws-v${1//./\\.}" <<<"$out" | wc -l)" = 3 ]; then
+    echo true
+  else
+    echo false
+  fi
+}
+an_commit envoy-infra-v0.1.0 "$an_contract"
+git -C "$an" tag envoy-infra-v0.2.5-rc.1
+an_commit envoy-infra-v0.2.0 "$an_contract" 7.50.0-infra8591.1
+git -C "$an" tag envoy-infra-v0.9.0
+git -C "$an" tag envoy-infra-aws-v7.50.0-infra8591.1
+printf 'A later line.\n' >> "$an/packages/envoy/infra/README.md"
+git -C "$an" commit -q -am "docs: a line outside the contract"
+git -C "$an" tag envoy-infra-v0.3.0
+an_commit envoy-infra-v0.4.0 "$an_contract" 7.50.0-infra8591.2
+
+aws_notes_run envoy-infra-v0.1.0
+check "a release that accepts no provider: prints nothing" "$(is "$rc|$out" "0|")"
+aws_notes_run envoy-infra-v0.2.0
+check "the first release to accept a provider: the section, the contract copied from README.md with its patterns made concrete" \
+  "$(is "$rc|$out" "0|$(an_expected 7.50.0-infra8591.1 'The previous release, envoy-infra-v0.1.0, accepted no corrected AWS provider.')")"
+check "the first release to accept a provider: no envoy-infra-aws-v<version> or \${VERSION} left, the concrete URL each time" \
+  "$(no_pattern 7.50.0-infra8591.1)"
+aws_notes_run envoy-infra-v0.3.0
+check "a release that accepts what the release below it accepted: prints nothing, past an rc tag" "$(is "$rc|$out" "0|")"
+aws_notes_run envoy-infra-v0.4.0
+check "a release that raised N: the section names the previous release below it and what it accepted" \
+  "$(is "$rc|$out" "0|$(an_expected 7.50.0-infra8591.2 'The previous release, envoy-infra-v0.3.0, accepted 7.50.0-infra8591.1.')")"
+check "a release that raised N: the raised version's concrete tag and URL, with no pattern left" \
+  "$(no_pattern 7.50.0-infra8591.2)"
+an_section=$out
+printf 'envoy-infra v0.4.0\n' > "$work/body.md"
+rm -f "$work/edited.md"
+set +e
+printf '%s\n' "$an_section" | (cd "$work" && GITHUB_REPOSITORY=example/repo GH_TEST_DIR="$work" GH_TEST_RELEASE=published \
+  GH_TEST_FAIL='' LEAK_REFUSE='' PATH="$work/bin:$PATH" "$release_push" release-section envoy-infra-v0.4.0 '## AWS provider' -) \
+  > "$work/an-section.out" 2>&1
+rc=$?
+set -e
+check "the section, piped to release-section as publish's step does: written under ## AWS provider" \
+  "$(is "$rc|$(<"$work/edited.md")" "0|$(printf 'envoy-infra v0.4.0\n\n## AWS provider\n\n%s' "$an_section")")"
+
+an_commit envoy-infra-v0.5.0 - 7.50.0-infra8591.3
+aws_notes_run envoy-infra-v0.5.0
+check "a README.md without the contract's heading: refused naming it, printing nothing" \
+  "$(is "$rc|$out|$(contains "$err" "packages/envoy/infra/README\.md at envoy-infra-v0\.5\.0 holds no heading line '#### The consumer contract'")" "1||true")"
+an_commit envoy-infra-v0.6.0 '' 7.50.0-infra8591.4
+aws_notes_run envoy-infra-v0.6.0
+check "a contract section with no text: refused naming it, printing nothing" \
+  "$(is "$rc|$out|$(contains "$err" "the '#### The consumer contract' section of packages/envoy/infra/README\.md at envoy-infra-v0\.6\.0 holds no text$")" "1||true")"
+an_commit envoy-infra-v0.7.0 "$an_contract" 7.50.0
+aws_notes_run envoy-infra-v0.7.0
+check "a pins.json version of another form: refused naming it" \
+  "$(is "$rc|$out|$(contains "$err" "packages/envoy/infra/aws-provider/pins\.json at envoy-infra-v0\.7\.0 holds the version 7\.50\.0, not X\.Y\.Z-infra8591\.N")" "1||true")"
+aws_notes_run envoy-infra-v9.9.9
+check "a tag the checkout lacks: refused" "$(is "$rc|$out|$(contains "$err" 'this checkout holds no tag envoy-infra-v9\.9\.9$')" "1||true")"
+for bad in envoy-infra-aws-v7.50.0-infra8591.1 envoy-infra-v0.4 envoy-infra-v0.04.0; do
+  aws_notes_run "$bad"
+  check "a tag that is not envoy-infra-vX.Y.Z ($bad): refused" \
+    "$(is "$rc|$out|$(contains "$err" "the tag ${bad//./\\.} is not envoy-infra-vX\.Y\.Z; refusing it$")" "1||true")"
+done
+aws_notes_run
+check "no tag: refused naming the usage" "$(is "$rc|$out|$(contains "$err" 'usage: release-push\.sh aws-provider-notes <tag>$')" "1||true")"
+an2="$work/an2"
+git init -q -b main "$an2"
+identity "$an2"
+an=$an2 an_commit envoy-infra-v0.1.0 "$an_contract" 7.50.0-infra8591.1
+an=$an2 aws_notes_run envoy-infra-v0.1.0
+check "the first envoy-infra release of all: the section says no earlier release exists" \
+  "$(is "$rc|$out" "0|$(an_expected 7.50.0-infra8591.1 'No earlier envoy-infra release exists.')")"
 
 echo
 echo "Case: release.yaml's worker_image_release names the image on the release from a checkout"
@@ -2591,6 +3190,42 @@ out=$("$release_push" handed envoy-infra-v 0.1.0 "$hd/real" 2>"$hd/no-files.err"
 rc=$?
 set -e
 refused "no file to check"
+
+echo
+echo "Case: handed takes X.Y.Z-infra8591.N under the AWS provider's prefix, and that prefix nothing else"
+# The six files aws-provider-publish names from pins.json's version, as aws-provider-build hands
+# them over.
+pd="$hd/provider"
+mkdir -p "$pd"
+provider_names=()
+for target in "${handed_targets[@]}"; do
+  provider_names+=("pulumi-resource-aws-v7.50.0-infra8591.1-$target.tar.gz")
+done
+provider_names+=(pulumi-resource-aws-v7.50.0-infra8591.1-source.tar.gz pulumi-resource-aws-v7.50.0-infra8591.1-build.json)
+for name in "${provider_names[@]}"; do
+  printf 'bytes of %s\n' "$name" > "$pd/$name"
+done
+handed_provider() {
+  set +e
+  out=$(cd "$hd" && "$release_push" handed "$1" "$2" "$pd" "${provider_names[@]}" 2>"$hd/provider.err")
+  rc=$?
+  set -e
+  err=$(<"$hd/provider.err")
+}
+handed_provider envoy-infra-aws-v 7.50.0-infra8591.1
+check "the provider's files and version: prints exactly its tag, saying nothing on stderr" \
+  "$(is "$rc|$out|$err" "0|envoy-infra-aws-v7.50.0-infra8591.1|")"
+for entry in "${provider_malformed[@]}"; do
+  what=${entry%%=*} v=${entry#*=}
+  handed_provider envoy-infra-aws-v "$v"
+  refused "a provider version of $what"
+  check "a provider version of $what: names it and the form" \
+    "$(contains "$err" "version ${v//./\\.} is not X\.Y\.Z-infra8591\.N, each field a number without leading zeros and N above 0; refusing it$")"
+done
+handed_provider envoy-infra-v 7.50.0-infra8591.1
+refused "the provider's version under envoy-infra-v"
+check "the provider's version under envoy-infra-v: refused as not X.Y.Z" \
+  "$(contains "$err" 'version 7\.50\.0-infra8591\.1 is not X\.Y\.Z, each field a number without leading zeros; refusing it$')"
 
 echo
 echo "Case: legion-targets prints the legion targets, one a line, and refuses one that is not <os>/<arch>"
@@ -3933,4 +4568,4 @@ check "  an index no read finds: exit 1 after waits of 1, 2, 4, 8 and 16 seconds
   "$(is "$rc|$sleeps|$(contains "$out" "^::error::buildx could not read $readback_image@$readback_digest, the index this step pushed")" \
     "1|1 2 4 8 16 |true")"
 
-summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-section, push-tag, push-pin, pin-commit, the leak guard over all eight of their writes to GitHub, check-built, extract-built, handed, hand-over, plugin-pair, legion-targets, legion-assets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's hand-over, plugin pair, legion archive check and worker_image_release steps and attestation gate, go-release-notices.sh's legion read, its checks of the built release binaries and its notices writes, the image read of release-envoy-listener.yaml's Determine latest step, and the read-back of the two version tag steps and the index step"
+summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-gaps, release-section, aws-provider-decision, aws-provider-notes, push-tag, push-pin, pin-commit, the leak guard over all eight of their writes to GitHub, check-built, extract-built, handed, hand-over, plugin-pair, legion-targets, legion-assets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's hand-over, plugin pair, legion archive check and worker_image_release steps and attestation gate, go-release-notices.sh's legion read, its checks of the built release binaries and its notices writes, the image read of release-envoy-listener.yaml's Determine latest step, and the read-back of the two version tag steps and the index step"

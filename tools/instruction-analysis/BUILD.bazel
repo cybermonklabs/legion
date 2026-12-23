@@ -6,6 +6,7 @@ deadline_test(
     src = "//bazel/sh:python-unittest.sh",
     args = [
         "tools/instruction-analysis",
+        "claims_test",
         "instruction_analysis_test",
         "before_window_test",
         "sources_test",
@@ -16,6 +17,7 @@ deadline_test(
         "classify_test",
         "report_test",
         "live_test",
+        "page_data_test",
     ],
     data = glob(
         ["**"],

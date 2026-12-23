@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
@@ -202,10 +203,16 @@ func tapMessage(t *testing.T, tap *nats.Subscription) *nats.Msg {
 	return msg
 }
 
-func noTapMessage(t *testing.T, tap *nats.Subscription, period time.Duration) {
+// noTapMessage holds that tap has nothing pending. Its caller has first passed a marker from the
+// connection that would have sent (publishedAfterSubs): the server forwards one connection's
+// messages in order, and the admin's connection hands each to its subscription in that order.
+func noTapMessage(t *testing.T, tap *nats.Subscription) {
 	t.Helper()
-	msg, err := tap.NextMsg(period)
-	require.ErrorIs(t, err, nats.ErrTimeout, "unexpected wire delivery: %v", msg)
+	pending, _, err := tap.Pending()
+	require.NoError(t, err)
+	if pending != 0 {
+		t.Fatalf("unexpected wire delivery: %v", tapMessage(t, tap))
+	}
 }
 
 func subscribe(t *testing.T, r *envoybus.Rooms, pattern string, bound envoybus.QueueBound, handle, dropped func(envoybus.RoomMessage)) *envoybus.RoomSubscription {
@@ -233,10 +240,15 @@ func roomInbox(t *testing.T, r *envoybus.Rooms, subject string) (*envoybus.RoomS
 	return sub, inbox
 }
 
-func noRoomMessage(t *testing.T, inbox <-chan envoybus.RoomMessage, period time.Duration) {
+const inboxMarker = "inbox marker"
+
+// One publisher's messages reach one subscription, and so its worker, in the order sent.
+// An extra delivery from that publisher would come before its marker.
+func nextIsMarker(t *testing.T, inbox <-chan envoybus.RoomMessage, subject string) {
 	t.Helper()
-	testwait.Quiet(t, "the room inbox", inbox, period,
-		"room deliveries use real NATS sockets, and a marker on another subscription does not order calls on this subscription's worker")
+	m := testwait.Receive(t, "the marker on "+subject, inbox)
+	require.Equal(t, subject, m.Subject, "unexpected room delivery: %q", m.Data)
+	require.Equal(t, inboxMarker, string(m.Data), "unexpected room delivery on %s", m.Subject)
 }
 
 func (h roomHub) patterns(t *testing.T) {
@@ -254,13 +266,17 @@ func (h roomHub) patterns(t *testing.T) {
 	publishedAfterSubs(t, h.admin, d1)
 	data := bytes.Repeat([]byte{0, 1, 127, 255}, 256)
 	require.NoError(t, d2.Publish(subject, data))
+	const otherMarker = "dispatch.rooms.doc-2.mark"
+	for _, marker := range []string{subject, otherMarker} {
+		require.NoError(t, d2.Publish(marker, []byte(inboxMarker)))
+	}
 	for _, inbox := range []<-chan envoybus.RoomMessage{byDocument, byKind} {
 		m := testwait.Receive(t, "the matching room publish", inbox)
 		require.Equal(t, subject, m.Subject)
 		require.Equal(t, data, m.Data)
-		noRoomMessage(t, inbox, 100*time.Millisecond)
+		nextIsMarker(t, inbox, subject)
 	}
-	noRoomMessage(t, other, 100*time.Millisecond)
+	nextIsMarker(t, other, otherMarker)
 }
 
 func (h roomHub) echoAndOrder(t *testing.T) {
@@ -305,6 +321,21 @@ type roomLoad struct {
 	handled       *atomic.Int32
 	release       func()
 	marker        <-chan envoybus.RoomMessage
+	forwarder     *forwardProgress
+}
+
+const forwarderMarker = "forwarder marker"
+
+// forwardProgress is the rig's signal of the forwarder's progress: the forwarder calls the drop
+// function on its own goroutine once it has counted the drop, so its drop of a forwarderMarker,
+// which it reports on passed, shows it has finished with every message before that marker.
+type forwardProgress struct {
+	passed chan struct{}
+	// markers counts those drops, which the subscription's queue drop count includes.
+	markers atomic.Uint64
+	// goroutine is the forwarder's goroutine id (goroutinetest.ID), so a row can wait for the
+	// forwarder to return.
+	goroutine atomic.Uint64
 }
 
 func (h roomHub) heldHandler(t *testing.T, bound envoybus.QueueBound, dropped func(envoybus.RoomMessage)) roomLoad {
@@ -313,6 +344,7 @@ func (h roomHub) heldHandler(t *testing.T, bound envoybus.QueueBound, dropped fu
 	_, marker := roomInbox(t, receiver, loadMarker)
 	gate, release := roomGate(t)
 	processed, handled := make(chan int, 512), new(atomic.Int32)
+	forwarder := &forwardProgress{passed: make(chan struct{}, 1)}
 	sub := subscribe(t, receiver, relaySubject, bound, func(m envoybus.RoomMessage) {
 		handled.Add(1)
 		n := number(m)
@@ -320,9 +352,19 @@ func (h roomHub) heldHandler(t *testing.T, bound envoybus.QueueBound, dropped fu
 		if n == 1 {
 			<-gate
 		}
-	}, dropped)
+	}, func(m envoybus.RoomMessage) {
+		if string(m.Data) == forwarderMarker {
+			forwarder.goroutine.Store(goroutinetest.ID())
+			forwarder.markers.Add(1)
+			forwarder.passed <- struct{}{}
+			return
+		}
+		if dropped != nil {
+			dropped(m)
+		}
+	})
 	publishedAfterSubs(t, h.admin, receiver)
-	return roomLoad{receiver, pub, sub, processed, handled, release, marker}
+	return roomLoad{receiver, pub, sub, processed, handled, release, marker, forwarder}
 }
 
 func (l roomLoad) holdFirst(t *testing.T, data []byte) {
@@ -347,10 +389,22 @@ func (l roomLoad) pace(t *testing.T, data []byte, last int) {
 	}
 }
 
+// The handler must be held with its queue full, or the forwarder queues the marker instead.
+func (l roomLoad) passForwarderMarker(t *testing.T) {
+	t.Helper()
+	require.NoError(t, l.pub.Publish(relaySubject, []byte(forwarderMarker)))
+	testwait.Receive(t, "the forwarder to drop the marker sent after the load", l.forwarder.passed)
+}
+
+// settled reads the counts a second time once the forwarder has dropped a marker sent after the
+// load: the channel length and the counts are separate reads, and only the forwarder's drop of a
+// later message shows that it has finished its updates for every message before it. The counts
+// it reads and returns leave out the markers.
 func (l roomLoad) settled(t *testing.T, sent int) (envoybus.RoomRetained, envoybus.RoomDrops) {
 	t.Helper()
 	read := func() (envoybus.RoomRetained, envoybus.RoomDrops, bool) {
 		retained, drops := l.sub.Retained(), l.sub.Dropped()
+		drops.Queue -= l.forwarder.markers.Load()
 		seen := int(l.handled.Load()) + retained.QueueMessages + int(drops.Channel+drops.Queue)
 		return retained, drops, retained.ChannelMessages == 0 && seen == sent
 	}
@@ -358,9 +412,8 @@ func (l roomLoad) settled(t *testing.T, sent int) (envoybus.RoomRetained, envoyb
 		_, _, ok := read()
 		return ok
 	})
-	// The channel must stay empty and every sent message must stay accounted for.
-	testwait.Span(t, 100*time.Millisecond,
-		"the channel length and counts are separate reads; a NATS marker orders network delivery, not the forwarder's updates to those counts")
+	// The marker goes out once the channel is empty, so it finds room there.
+	l.passForwarderMarker(t)
 	retained, drops, ok := read()
 	require.True(t, ok, "second reading: retained %+v, dropped %+v, handled %d, sent %d", retained, drops, l.handled.Load(), sent)
 	return retained, drops
@@ -510,67 +563,82 @@ func (h roomHub) closeCountsLoss(t *testing.T) {
 func (h roomHub) publishBeforeBind(t *testing.T) {
 	receiver, pub := h.dispatch(t, "D1"), h.dispatch(t, "D2")
 	tap := roomTap(t, h.admin, relaySubject)
-	started, sent := make(chan error, 1), make(chan error, 1)
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	advance, sent := make(chan struct{}, 1), make(chan error, 1)
 	go func() {
-		ticker := time.NewTicker(time.Millisecond)
-		defer ticker.Stop()
 		data := make([]byte, 1024)
 		for n := 1; n <= 500; n++ {
 			if n > 1 {
 				select {
-				case <-t.Context().Done():
+				case <-ctx.Done():
 					return
-				case <-ticker.C:
+				case <-advance:
 				}
 			}
 			binary.LittleEndian.PutUint64(data, uint64(n))
 			err := pub.Publish(relaySubject, data)
-			if n == 1 {
-				started <- err
-			}
+			sent <- err
 			if err != nil {
-				sent <- err
 				return
 			}
 		}
-		sent <- nil
 	}()
-	require.NoError(t, testwait.Receive(t, "publisher to begin before subscribing", started))
+	require.NoError(t, testwait.Receive(t, "publisher to begin before subscribing", sent))
 	first := tapMessage(t, tap)
 	require.EqualValues(t, 1, binary.LittleEndian.Uint64(tapPlaintext(t, first)))
 	require.NoError(t, tap.Unsubscribe())
+	gate, release := roomGate(t)
 	got := make(chan int, 500)
 	sub := subscribe(t, receiver, relaySubject, envoybus.QueueBound{Messages: 8, Bytes: 1 << 20}, func(m envoybus.RoomMessage) {
 		got <- number(m)
-		<-time.After(5 * time.Millisecond) // The handler is intentionally slower than the publisher.
+		<-gate
 	}, nil)
 	publishedAfterSubs(t, h.admin, receiver)
-	last := 0
+	publishNext := func() {
+		advance <- struct{}{}
+		require.NoError(t, testwait.Receive(t, "the publisher's next send", sent))
+	}
+	last, calls := 0, 0
 	check := func(n int) {
 		t.Helper()
 		require.Greater(t, n, last, "handler numbers increase without duplicates")
 		last = n
+		calls++
 		require.LessOrEqual(t, sub.PeakRetained().QueueMessages, 8)
 		require.LessOrEqual(t, sub.Retained().ChannelMessages, 8)
 	}
-	testwait.Eventually(t, "the publisher to finish and the handler to see room traffic", func() bool {
-		for len(got) != 0 {
+	drain := func() {
+		for range len(got) {
 			check(<-got)
 		}
-		select {
-		case err := <-sent:
-			require.NoError(t, err)
-			return true
-		default:
-			return false
-		}
+	}
+	for n := 2; n <= 11; n++ {
+		publishNext()
+		testwait.Eventually(t, fmt.Sprintf("publish %d to be handled, queued or queue-dropped", n), func() bool {
+			return len(got)+sub.Retained().QueueMessages+int(sub.Dropped().Queue) == n-1
+		})
+	}
+	require.EqualValues(t, 1, sub.Dropped().Queue)
+	release()
+	// Empty the held call and its eight queued deliveries before admitting later publishes.
+	// The next handler call then proves delivery resumed after the release.
+	testwait.Eventually(t, "the released handler to finish its nine retained deliveries", func() bool {
+		drain()
+		return calls == 9
+	})
+	for n := 12; n <= 500; n++ {
+		publishNext()
+		drain()
+	}
+	testwait.Eventually(t, "the released handler to take a later publish", func() bool {
+		drain()
+		return calls > 9
 	})
 	require.Positive(t, last)
 	require.NoError(t, sub.Close())
 	testwait.Receive(t, "the handler to finish", sub.Done())
-	for len(got) != 0 {
-		check(<-got)
-	}
+	drain()
 }
 
 func (h roomHub) publishAcrossClose(t *testing.T) {
@@ -607,8 +675,10 @@ func (h roomHub) publishAcrossClose(t *testing.T) {
 	require.NoError(t, testwait.Receive(t, "second publisher to finish", finished))
 	load.release()
 	testwait.Receive(t, "the held handler to finish", load.sub.Done())
-	testwait.Span(t, 200*time.Millisecond,
-		"Done waits for the handler, not the forwarder; the subscription exposes no forwarder completion signal, and no later publish reaches the unsubscribed worker")
+	// Done waits for the handler, not for the forwarder, the counts' other writer.
+	testwait.Eventually(t, "the subscription's forwarder to return", func() bool {
+		return !goroutinetest.Live(load.forwarder.goroutine.Load())
+	})
 	require.Equal(t, cutoff, load.sub.Dropped())
 	require.GreaterOrEqual(t, cutoff.Channel+cutoff.Queue, uint64(91))
 	require.EqualValues(t, 1, load.handled.Load(), "no handler call starts after Close")
@@ -619,11 +689,11 @@ func (h roomHub) fullChannel(t *testing.T) {
 	sendNumbers(t, load.pub, data, 11, 18)
 	load.passMarker(t, load.pub)
 	require.Equal(t, 8, load.sub.Retained().ChannelMessages)
-	testwait.Span(t, 100*time.Millisecond,
-		"the channel length is a snapshot, and the NATS marker confirms delivery but cannot show that the held forwarder stays stopped between reads")
-	require.Equal(t, 8, load.sub.Retained().ChannelMessages)
+	// 19 and 20 find the channel full only while the held forwarder takes nothing from it: the
+	// second reading after their marker and the two channel drops below show that it stayed stopped.
 	sendNumbers(t, load.pub, data, 19, 20)
 	load.passMarker(t, load.pub)
+	require.Equal(t, 8, load.sub.Retained().ChannelMessages)
 	release[10]()
 	_, drops := load.settled(t, 20)
 	require.EqualValues(t, 2, drops.Channel)
@@ -719,9 +789,11 @@ func reconnectInPlace(t *testing.T) {
 	testwait.Receive(t, "the reconnected subscription to signal possible loss", sub.Lost())
 	testwait.Eventually(t, "the hub's admin to reconnect", h.admin.IsConnected)
 	publishedAfterSubs(t, h.admin, r)
-	require.NoError(t, h.dispatch(t, "publisher").Publish(relaySubject, []byte("after")))
+	publisher := h.dispatch(t, "publisher")
+	require.NoError(t, publisher.Publish(relaySubject, []byte("after")))
+	require.NoError(t, publisher.Publish(relaySubject, []byte(inboxMarker)))
 	require.Equal(t, "after", string(testwait.Receive(t, "publish after the reconnect", inbox).Data))
-	noRoomMessage(t, inbox, 100*time.Millisecond)
+	nextIsMarker(t, inbox, relaySubject)
 }
 
 func (h roomHub) closeDuringHandler(t *testing.T) {
@@ -831,10 +903,12 @@ func (h roomHub) malformedSubjects(t *testing.T) {
 	noCommandsFor(t, frames, "dispatch.rooms.a.b", "dispatch.rooms.a.b.x")
 }
 
+// watchSubjects taps subjects and the wire marker on the admin's connection, into one channel,
+// which that connection fills in the order the server sends.
 func (h roomHub) watchSubjects(t *testing.T, subjects ...string) <-chan *nats.Msg {
 	t.Helper()
 	inbox := make(chan *nats.Msg, 32)
-	for _, subject := range subjects {
+	for _, subject := range slices.Concat(subjects, []string{wireMarker}) {
 		sub, err := h.admin.ChanSubscribe(subject, inbox)
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = sub.Unsubscribe() })
@@ -843,10 +917,15 @@ func (h roomHub) watchSubjects(t *testing.T, subjects ...string) <-chan *nats.Ms
 	return inbox
 }
 
+// The rooms connection sends the end marker after every refused operation.
+// The admin's taps and marker share one connection and channel, preserving that order.
 func noAdminMessage(t *testing.T, inbox <-chan *nats.Msg) {
 	t.Helper()
-	testwait.Quiet(t, "the admin's subject taps", inbox, time.Second,
-		"admin delivery uses real NATS sockets; the recorder's end marker neither waits for those deliveries nor rules out a delayed send")
+	for _, marker := range []string{"start", "end"} {
+		msg := testwait.Receive(t, "the "+marker+" wire marker on the admin's taps", inbox)
+		require.Equal(t, wireMarker, msg.Subject, "unexpected admin delivery: %q", msg.Data)
+		require.Equal(t, marker, string(tapPlaintext(t, msg)))
+	}
 }
 
 func (h roomHub) outsideSubjects(t *testing.T) {
@@ -987,7 +1066,9 @@ func (h roomHub) isolatedRoomConnection(t *testing.T) {
 	for n := 11; n <= 60; n++ {
 		require.Len(t, tapMessage(t, tap).Data, 1024+roomOverhead)
 	}
-	noTapMessage(t, tap, 100*time.Millisecond)
+	// The server refused the listener's publish, and settled's marker is the publisher's last
+	// message: an extra delivery from the publisher would reach the tap before it.
+	require.Equal(t, forwarderMarker, string(tapPlaintext(t, tapMessage(t, tap))), "the wire's next message after the load")
 }
 
 func (h roomHub) closedRooms(t *testing.T) {
@@ -1216,7 +1297,7 @@ func (h roomHub) noDeadline(t *testing.T) {
 	_, err := r.Request(context.Background(), querySubject, []byte("not sent"), normalBound, finishReply)
 	require.ErrorIs(t, err, envoybus.ErrNoDeadline)
 	publishedAfterSubs(t, h.admin, r)
-	noTapMessage(t, tap, time.Second)
+	noTapMessage(t, tap)
 
 	t.Run("nil callback", func(t *testing.T) {
 		h.replyWhen(t, "unexpected", nil) // Force a real reply if Request sends.
@@ -1225,7 +1306,7 @@ func (h roomHub) noDeadline(t *testing.T) {
 		_, err := r.Request(ctx, querySubject, []byte("not sent"), normalBound, nil)
 		require.EqualError(t, err, "bus: room request requires a callback")
 		publishedAfterSubs(t, h.admin, r)
-		noTapMessage(t, tap, time.Second)
+		noTapMessage(t, tap)
 	})
 }
 

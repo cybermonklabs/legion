@@ -3,8 +3,11 @@ package contracts
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // GithubCIKind is the kind token, after a repository, under which every CI subject of GitHub's lane
@@ -14,6 +17,145 @@ import (
 // other envelope of either: a pull request's CI folds into the CI store, and a finished Actions job
 // is also published as job.<run_id>.completed.
 const GithubCIKind = "ci"
+
+// GitHubCICopyTTL leaves the stream's longer retention for evidence that can name an expired copy.
+const GitHubCICopyTTL = 12 * time.Hour
+
+// GitHubCIReceiptTTL bounds the recovery evidence while leaving ordinary notifications unchanged.
+const GitHubCIReceiptTTL = 24 * time.Hour
+
+const GitHubCIReceiptKind = "receipt"
+
+// GitHubCIReceiptFilter is the exact receipt subject filter for the Dispatch CI consumer.
+const GitHubCIReceiptFilter = GithubTopicPrefix + "*.*." + GithubCIKind + "." + GitHubCIReceiptKind
+
+func IsGitHubCIReceiptSubject(subject string) bool {
+	rest, ok := strings.CutPrefix(subject, GithubTopicPrefix)
+	if !ok {
+		return false
+	}
+	owner, rest, _ := strings.Cut(rest, ".")
+	repo, suffix, _ := strings.Cut(rest, ".")
+	return owner != "" && repo != "" && suffix == GithubCIKind+"."+GitHubCIReceiptKind
+}
+
+type GitHubCIReceiptRepository struct {
+	FullName string `json:"full_name"`
+	ID       uint64 `json:"id,omitempty"`
+}
+
+// GitHubCIReceipt names a raw copy without retaining the signed body past that copy's expiry.
+// The broker's receipt timestamp bounds the raw store time from above.
+type GitHubCIReceipt struct {
+	Repository   GitHubCIReceiptRepository `json:"repository"`
+	HeadSHA      string                    `json:"head_sha"`
+	Kind         string                    `json:"kind"`
+	ObjectID     uint64                    `json:"object_id,omitempty"`
+	Context      string                    `json:"context,omitempty"`
+	Attempt      uint64                    `json:"attempt,omitempty"`
+	DeliveryGUID string                    `json:"-"`
+	RawSequence  uint64                    `json:"raw_sequence"`
+}
+
+func GitHubCIReceiptDedupeKey(delivery string) string { return "ci-receipt." + delivery }
+
+// GitHubCIReceiptFor names the object of the signed delivery whose raw copy the stream acknowledged.
+func GitHubCIReceiptFor(input GithubEnvelopeInput, rawSequence uint64) (Envelope, error) {
+	id, context, attempt, head := githubCIObject(input.Event, input.Body)
+	switch input.Event {
+	case "status":
+		id = ""
+	case "pull_request":
+		// The repository and pull request number together identify a queue entry.
+		id = nestedNumberString(input.Body, "pull_request", "number")
+		if id == "" {
+			id = nestedNumberString(input.Body, "number")
+		}
+	}
+	owner, repo := githubRepo(input.Body)
+	fullName := nestedString(input.Body, "repository", "full_name")
+	if fullName == "" {
+		// Do not promote the raw subject's "unknown" fallback to a repository name.
+		login := nestedString(input.Body, "repository", "owner", "login")
+		name := nestedString(input.Body, "repository", "name")
+		if login != "" && name != "" {
+			fullName = login + "/" + name
+		}
+	}
+	objectID, _ := strconv.ParseUint(id, 10, 64)
+	runAttempt, _ := strconv.ParseUint(attempt, 10, 64)
+	repoID, _ := strconv.ParseUint(nestedNumberString(input.Body, "repository", "id"), 10, 64)
+	receipt := GitHubCIReceipt{
+		Repository: GitHubCIReceiptRepository{FullName: fullName, ID: repoID},
+		HeadSHA:    head, Kind: input.Event, ObjectID: objectID, Context: context, Attempt: runAttempt,
+		DeliveryGUID: input.Delivery, RawSequence: rawSequence,
+	}
+	topic := githubCIReceiptSubject(owner, repo)
+	if err := receipt.validate(topic); err != nil {
+		return Envelope{}, err
+	}
+	payload, err := json.Marshal(receipt)
+	if err != nil {
+		return Envelope{}, err
+	}
+	item := githubCIEnvelope(input, topic, "CI receipt")
+	item.DedupeKey = GitHubCIReceiptDedupeKey(input.Delivery)
+	item.Source = "envoy"
+	item.Payload = string(payload)
+	return item, nil
+}
+
+// DecodeGitHubCIReceipt takes the delivery GUID from the envelope instead of repeating it in the
+// payload. A consumer must still check its repository grant.
+func DecodeGitHubCIReceipt(subject string, envelope Envelope) (GitHubCIReceipt, error) {
+	var receipt GitHubCIReceipt
+	if !IsGitHubCIReceiptSubject(subject) || envelope.Topic != subject || envelope.Source != "envoy" ||
+		envelope.DedupeKey != GitHubCIReceiptDedupeKey(envelope.SourceEventID) {
+		return receipt, fmt.Errorf("invalid GitHub CI receipt envelope on %q", subject)
+	}
+	if err := json.Unmarshal([]byte(envelope.Payload), &receipt); err != nil {
+		return GitHubCIReceipt{}, err
+	}
+	receipt.DeliveryGUID = envelope.SourceEventID
+	if err := receipt.validate(subject); err != nil {
+		return GitHubCIReceipt{}, err
+	}
+	return receipt, nil
+}
+
+func githubCIReceiptSubject(owner, repo string) string {
+	return GithubSubject(owner, repo, GithubCIKind+"."+GitHubCIReceiptKind)
+}
+
+var receiptHead = regexp.MustCompile(CommitIDPattern)
+
+func (r GitHubCIReceipt) validate(subject string) error {
+	owner, repo, split := strings.Cut(r.Repository.FullName, "/")
+	_, kind := githubCICopyActions[r.Kind]
+	if !split || owner == "" || repo == "" || strings.Contains(repo, "/") ||
+		!strings.EqualFold(subject, githubCIReceiptSubject(owner, repo)) {
+		return fmt.Errorf("GitHub CI receipt does not name the subject's repository")
+	}
+	if !kind || !receiptHead.MatchString(r.HeadSHA) || r.DeliveryGUID == "" || r.RawSequence == 0 {
+		return fmt.Errorf("GitHub CI receipt lacks kind, head, delivery or raw sequence")
+	}
+	if r.Kind == GithubWorkflowRun && r.Attempt == 0 {
+		return fmt.Errorf("GitHub CI workflow run receipt must name the exact attempt")
+	}
+	switch r.Kind {
+	case "status":
+		if r.Context == "" || r.ObjectID != 0 {
+			return fmt.Errorf("GitHub CI status receipt must name a context")
+		}
+	case "merge_group":
+		// GitHub identifies a merge group by its head; it does not send an object ID.
+	default:
+		if r.ObjectID == 0 || r.Context != "" {
+			return fmt.Errorf("GitHub CI receipt must name an object ID")
+		}
+	}
+	return nil
+}
 
 // GithubWorkflowJob and GithubWorkflowRun are the GitHub events of an Actions job and of a run.
 const (

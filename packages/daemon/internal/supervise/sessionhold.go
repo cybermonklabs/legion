@@ -487,7 +487,7 @@ func RecordedHolds(session, sessionFile string) []Hold {
 	}
 	holds = append(holds, Hold{Kind: HoldFileName, Name: base})
 	if stem, ok := strings.CutSuffix(base, ".jsonl"); ok {
-		if _, id, ok := strings.Cut(stem, "_"); ok && id != "" {
+		if id := ompSessionFileID(stem); id != "" {
 			holds = append(holds, Hold{Kind: HoldFileID, Name: id})
 		}
 		if claudelaunch.IsSessionID(stem) && stem != session {
@@ -495,6 +495,11 @@ func RecordedHolds(session, sessionFile string) []Hold {
 		}
 	}
 	return holds
+}
+
+func ompSessionFileID(stem string) string {
+	_, id, _ := strings.Cut(stem, "_")
+	return id
 }
 
 // byIDHolds is every name a resume of session by its id alone runs under (Machine.start, for a

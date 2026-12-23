@@ -481,16 +481,48 @@ func (c *comparisonReader) commitRepositoryName(ctx context.Context, issueKey st
 }
 
 // rowRepository is the linked repository commitRepo names as the result's row spells it, and ""
-// where it names none or names the repository the check's issue resolves to now.
+// where it names none or names the repository the check's issue resolves to now, or names a fork's
+// parent whose pull request the issue holds read through that repository (parentReadThroughOwn):
+// the name the release before gave the fork's commit at such a pull request's head, during a roll
+// or after a rollback, since it read the row under the parent's key as the head's repository. So
+// such a result is read as every result recorded at the fork's commit is, at the parent's head and
+// elsewhere, and no read of the parent, on which the App is installed nowhere, is made for it.
 func (c *comparisonReader) rowRepository(ctx context.Context, issueKey string, commitRepo *string) string {
 	if commitRepo == nil {
 		return ""
 	}
 	linked := *commitRepo
-	if own, answered := c.repositoryOf(ctx, issueKey); answered && own != nil && strings.EqualFold(linked, *own) {
+	own, answered := c.repositoryOf(ctx, issueKey)
+	if !answered || own == nil {
+		return linked
+	}
+	if strings.EqualFold(linked, *own) {
+		return ""
+	}
+	if heads, err := c.attributedHeads(ctx, issueKey); err == nil && parentReadThroughOwn(heads, *own, linked) {
 		return ""
 	}
 	return linked
+}
+
+// parentReadThroughOwn reports whether repo names, compared without case, the repository of a pull
+// request of a fork's parent that heads, the issue's heads (delivery.HeadsAttributedTo), hold read
+// through own, the repository the issue resolves to (delivery.AttributedHead.PullRepo with Repo
+// own), and no pull request of repo the issue links: a result's commit repository so named is the
+// release before's name for own's commit at that pull request's head (rowRepository, and the check
+// states settler's placement). A repository the issue links a pull request in is that repository's
+// own, as its link names it.
+func parentReadThroughOwn(heads []delivery.AttributedHead, own, repo string) bool {
+	held := false
+	for _, head := range heads {
+		switch {
+		case head.LinkedRepo != "" && strings.EqualFold(head.LinkedRepo, repo):
+			return false
+		case head.PullRepo != "" && strings.EqualFold(head.PullRepo, repo) && strings.EqualFold(head.Repo, own):
+			held = true
+		}
+	}
+	return held
 }
 
 // spelledOnce is repo under the one spelling this read walks a linked repository by

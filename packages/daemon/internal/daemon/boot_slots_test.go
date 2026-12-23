@@ -244,11 +244,17 @@ const treeFenceMigration = 20261222035058
 // store that withholds the fence withholds it too, and Store.Migrate applies it after the fence.
 const blockerMergeReadsMigration = 20261222161319
 
+// sharedReturnReportsFenceMigration is 20261222161205_shared_return_reports_fence, whose triggers
+// call the fence's function too, so it cannot apply before treeFenceMigration either. A store that
+// withholds the fence withholds it too, and Store.Migrate applies it after the fence.
+const sharedReturnReportsFenceMigration = 20261222161205
+
 // storeWithholding is a database of the test's own, named after database, carrying every embedded
-// migration but versions, and but treeFenceMigration and blockerMergeReadsMigration where it
-// withholds any, each applied as Store.Migrate applies it (applyMigrationsByHand), so a later
-// Store.Migrate, the test's own or a booting daemon's, applies the versions it withholds. It
-// answers the store, for the test's seeds and reads, and its URL, for a daemon's configuration.
+// migration but versions, and but treeFenceMigration, sharedReturnReportsFenceMigration and
+// blockerMergeReadsMigration where it withholds any, each applied as Store.Migrate applies it
+// (applyMigrationsByHand), so a later Store.Migrate, the test's own or a booting daemon's, applies
+// the versions it withholds. It answers the store, for the test's seeds and reads, and its URL, for
+// a daemon's configuration.
 func storeWithholding(t *testing.T, database string, versions ...int) (*store.Store, string) {
 	t.Helper()
 	dsn := testdb.Database(t, database)
@@ -262,7 +268,7 @@ func storeWithholding(t *testing.T, database string, versions ...int) (*store.St
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	if len(versions) > 0 {
-		versions = append(slices.Clone(versions), treeFenceMigration, blockerMergeReadsMigration)
+		versions = append(slices.Clone(versions), treeFenceMigration, sharedReturnReportsFenceMigration, blockerMergeReadsMigration)
 	}
 	applyMigrationsByHand(t, st, slices.DeleteFunc(all, func(migration migrations.Migration) bool {
 		return slices.Contains(versions, migration.Version)

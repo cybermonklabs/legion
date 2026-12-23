@@ -78,7 +78,9 @@ func closeMintGitHub(t *testing.T, granted map[string]string, response map[strin
 			if r.Header.Get("Authorization") != "Bearer "+closeTestWriteToken {
 				t.Error("the run read did not use the token the scoped mint answered")
 			}
-			fmt.Fprint(w, `{"id":5,"status":"in_progress"}`)
+			if _, err := fmt.Fprint(w, `{"id":5,"status":"in_progress"}`); err != nil {
+				t.Errorf("write run 5's read: %v", err)
+			}
 		case "GET /repos/acme/web/actions/workflows/ci.yaml/runs", "GET /repos/acme/web/actions/runs/5/jobs",
 			"GET /repos/acme/web/actions/runs/5/attempts/1/jobs", "GET /repos/acme/web/actions/runs/5/artifacts",
 			"GET /repos/acme/web/actions/artifacts":
