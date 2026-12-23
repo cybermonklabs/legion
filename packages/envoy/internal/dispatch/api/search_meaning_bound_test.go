@@ -1592,44 +1592,54 @@ func TestASearchAtACutWhoseMeaningStatementEndsAnswersItsKeywordHitsAtTheCutWith
 // TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff holds the keyword fallback at
 // a cut before its BEGIN, on the server's clock, in the row whose fallback answers: 3 s, about what
 // the keyword statement at a cut took on production (2.9 s, searchKeywordBudgetAtACut), past the
-// 1 s a search of the present gives its fallback (searchTimeoutFallbackBudget).
+// 1 s a search of the present gives its fallback (searchTimeoutFallbackBudget) and inside the 6 s a
+// search at a cut gives it.
 const keywordFallbackAtACutHeld = 3 * time.Second
 
 // searchBeginAtACut is the BEGIN of every search transaction at a cut: store.Pool opens each
 // transaction under a cut read-only, and pgx writes its begin from those options.
 const searchBeginAtACut = "begin read only"
 
-// A search at a cut gives the keyword statement its meaning timeout falls back to the server's
-// keyword budget at a cut, on both of the fallback's deadlines: the Go deadline the server arms on
-// its own clock before the pool's acquire (searchDeadline), and the deadline its transaction
-// records for Postgres (searchDeadlineSetting), which counts from that transaction's BEGIN. The
-// verdict does not depend on how long the machine takes: the server's clock is a fake that stands
-// still until the test moves it. The meaning statement runs under the less of its share and what
-// is left of the deadline on Postgres's clock, which the fake does not reach, so the server's
-// whole bound at a cut and its keyword budget are both past any run: the share, the whole bound
-// less the budget, stays in force however long the setup took. With embeddings held
-// (holdMeaningStatements) the test cancels the meaning statement once Postgres shows it waiting,
-// which starts the fallback; a search that answers with no fallback fails the test at once with
-// its answer. The test holds the fallback before its BEGIN (statementTrace.holdStart), moves the
-// clock on, and lets it go: that wait counts against the fallback's Go deadline, armed before it,
-// and not against Postgres's, which starts at the BEGIN after it.
+// A search at a cut gives the keyword statement its meaning timeout falls back to production's
+// keyword budget at a cut (searchKeywordBudgetAtACut), on both of the fallback's deadlines: the Go
+// deadline the server arms on its own clock before the pool's acquire (searchDeadline), and the
+// deadline its transaction records for Postgres (searchDeadlineSetting), which counts from that
+// transaction's BEGIN. How long the machine takes before any BEGIN does not count: the server's
+// clock is a fake that stands still until the test moves it, and Postgres's deadlines count from
+// the BEGINs. The server's whole bound at a cut is past any run, and production's budget bounds two
+// spans on Postgres's clock, which no hold reaches. One is the meaning transaction's own setup,
+// from its BEGIN to the meaning statement's setting: the statement runs under the less of its
+// share, the whole bound less the budget, and what is left of the deadline, and a setup longer
+// than the budget leaves it under the deadline, whose end leaves no time for a fallback
+// (searchLeftOf), as in production. The other is the fallback's own, from its BEGIN to the end of
+// its keyword statement. With embeddings held (holdMeaningStatements) the test cancels the meaning
+// statement once Postgres shows it waiting, which starts the fallback; a search that answers with
+// no fallback fails the test at once with its answer. The test holds the fallback before its BEGIN
+// (statementTrace.holdStart), moves the clock on, and lets it go: that wait counts against the
+// fallback's Go deadline, armed before it, and not against Postgres's, which starts at the BEGIN
+// after it.
 //
 // In the first row the test moves the clock keywordFallbackAtACutHeld on, and the search answers
 // 200 marked meaning_timeout with its hit. No lock holds the keyword statement, so the row reads
 // the limit the statement ran under rather than waiting it out: its run, past the store's prepare
 // of it (statementRunAt), comes right after searchStatementLeft in its pipeline, whose limit is
-// what is left of the deadline its transaction recorded, and that record must be at least the
-// hold (searchTimeoutBefore). In the second the test moves the clock to the fallback's Go deadline,
-// which ends the fallback before pgx sends its BEGIN, and the search answers the 503
-// SEARCH_TIMEOUT that names the meaning statement's limit, its share, as the route's description
-// says. searchFallbackBound's own rows (TestTheFallbackTakesWhatIsLeftOfTheDeadline) hold the
-// bound a budget gives the fallback.
+// what is left of the deadline its transaction recorded, and that record must be production's
+// budget and at least the hold (searchTimeoutBefore). In the second the test moves the clock to the
+// fallback's Go deadline, which ends the fallback before pgx sends its BEGIN, and the search
+// answers the 503 SEARCH_TIMEOUT that names the meaning statement's limit, its share, as the
+// route's description says. searchFallbackBound's own rows
+// (TestTheFallbackTakesWhatIsLeftOfTheDeadline) hold the bound a budget gives the fallback.
 func TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff(t *testing.T) {
 	t.Parallel()
+	production := searchKeywordBudgetAtACut
+	if keywordFallbackAtACutHeld <= searchTimeoutFallbackBudget || keywordFallbackAtACutHeld >= production {
+		t.Fatalf("the keyword fallback is held %s, want longer than the present's %s budget and shorter than a cut's %s",
+			keywordFallbackAtACutHeld, searchTimeoutFallbackBudget, production)
+	}
 	trace := &statementTrace{}
 	fake := clocktest.New(time.Now())
 	w := newSearchAtCutWorldWith(t, testServerOptions{
-		tracer: trace, clock: fake, cutStatementBound: 2 * pastTheRun, searchCutKeywordBudget: pastTheRun,
+		tracer: trace, clock: fake, cutStatementBound: 2 * pastTheRun,
 	}, "CUTSLOW", "Tend the herb garden", "The gardener's notes.")
 	comment := w.comment(t, "The marigold bed needs water.")
 	cut := w.cut(t)
@@ -1656,6 +1666,9 @@ func TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff(t *testi
 			healthy.Results, healthy.Degraded, comment)
 	}
 	share, budget := w.served.searchBoundsAtACut()
+	if budget != production {
+		t.Fatalf("the server gives the keyword fallback at a cut %s, want production's %s", budget, production)
+	}
 
 	for _, row := range []struct {
 		name    string
@@ -1704,9 +1717,9 @@ func TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff(t *testi
 			events := trace.recorded()[mark:]
 			keywordRan := statementRunAt(events, keywordAtTheCut)
 			if keywordRan >= 0 {
-				if limit, set := searchTimeoutBefore(events, keywordRan); !set || limit < row.held {
-					t.Fatalf("the keyword fallback's statement ran under a statement_timeout read as %s (read %t), want at least the %s it was held",
-						limit, set, row.held)
+				if limit, set := searchTimeoutBefore(events, keywordRan); !set || limit != budget || limit < row.held {
+					t.Fatalf("the keyword fallback's statement ran under a statement_timeout read as %s (read %t), want production's %s budget, at least the %s it was held",
+						limit, set, budget, row.held)
 				}
 			}
 			if answer.Code != http.StatusOK {
