@@ -7,10 +7,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func (w *workflowRuntime) signalEngineWait() {
@@ -100,24 +100,22 @@ func (w *workflowRuntime) deliverEngineWake(ctx context.Context, wait record.Eng
 	}); err != nil {
 		return err
 	}
-	if !found || attempt.State != record.SessionWanted {
+	if !found || attempt.State != record.SessionWanted || attempt.SessionID != wait.SessionID {
 		return nil
 	}
-	token := claim.Token(attempt.Claim)
-	machine, release, ok, err := w.outbox.supervisor.MachineOf(ctx, token)
-	if err != nil {
-		return err
-	}
+	sender, ok := w.outbox.notices.(interface {
+		Send(context.Context, notify.Message) error
+	})
 	if !ok {
-		return fmt.Errorf("the waiting session's claim %s is not available", token)
+		return fmt.Errorf("cannot address waiting session %s without the Envoy sender", wait.SessionID)
 	}
-	defer release()
-	if machine.View().Session != wait.SessionID {
-		return fmt.Errorf("the waiting session no longer holds claim %s", token)
-	}
-	id := "engine-wait:" + wait.AttemptID + ":" + wait.ID
-	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: token, ID: id, NewsOnly: true,
-		Task: "Your wait ended. Read your work record in Dispatch."}); err != nil {
+	if err := sender.Send(ctx, notify.Message{
+		Target:         wait.SessionID,
+		SourceSession:  dispatch.DaemonSession(w.dispatchProject),
+		Text:           "Your wait ended. Read your work record in Dispatch.",
+		IdempotencyKey: "engine-wait:" + wait.AttemptID + ":" + wait.ID,
+		LiveOnly:       true,
+	}); err != nil {
 		return err
 	}
 	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {

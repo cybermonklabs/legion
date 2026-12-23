@@ -180,15 +180,25 @@ func PendingEngineWake(ctx context.Context, tx pgx.Tx) (EngineWait, bool, error)
 		where w.state = 'woken' and w.delivered_at is null and exists (
 		select 1 from session_attempts s join engine_issues i on i.issue_key = s.issue_key
 		where s.attempt_id = w.attempt_id and s.state = 'wanted' and i.run_epoch = w.run_epoch
-		  and i.mode_epoch = w.mode_epoch and i.mode = 'a2')
+		  and i.mode_epoch = w.mode_epoch and i.mode = 'a2' and s.session_id = w.session_id)
 		order by w.declared_at, w.attempt_id limit 1`))
 }
 
 func DeliverEngineWake(ctx context.Context, tx pgx.Tx, w EngineWait, at time.Time) error {
-	if _, err := tx.Exec(ctx, `update declared_waits set delivered_at = $3
-		where attempt_id = $1 and wait_id = $2 and state = 'woken' and delivered_at is null`, w.AttemptID, w.ID, at); err != nil {
+	var current string
+	err := tx.QueryRow(ctx, `select state from session_attempts where attempt_id = $1 and session_id = $2 for update`,
+		w.AttemptID, w.SessionID).Scan(&current)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil || current != SessionWanted {
 		return err
 	}
-	_, err := tx.Exec(ctx, `update session_attempts set state = 'running' where attempt_id = $1 and state = 'wanted'`, w.AttemptID)
+	tag, err := tx.Exec(ctx, `update declared_waits set delivered_at = $3
+		where attempt_id = $1 and wait_id = $2 and state = 'woken' and delivered_at is null`, w.AttemptID, w.ID, at)
+	if err != nil || tag.RowsAffected() == 0 {
+		return err
+	}
+	_, err = tx.Exec(ctx, `update session_attempts set state = 'running' where attempt_id = $1`, w.AttemptID)
 	return err
 }
