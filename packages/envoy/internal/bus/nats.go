@@ -770,15 +770,12 @@ type Client struct {
 	jetStreamDefaultTimeout time.Duration
 	keepClock               clock.Clock
 	pullClock               clock.Clock
-	// pullExpires is L, the expiry of each pull request of a SessionConsumers over this client and
-	// the MaxRequestExpires of each consumer it creates or updates (WithPullExpires; zero is
-	// sessionPullExpires). It is set before the client connects and never changed.
-	pullExpires       time.Duration
-	clock             clock.Clock
-	dialClock         clock.Clock
-	requestWait       time.Duration
-	connectedVersion  func(context.Context, *nats.Conn) (string, error)
-	finishedTakeovers finishedTakeovers
+	pullExpires             time.Duration
+	clock                   clock.Clock
+	dialClock               clock.Clock
+	requestWait             time.Duration
+	connectedVersion        func(context.Context, *nats.Conn) (string, error)
+	finishedTakeovers       finishedTakeovers
 
 	recovering int32
 	stopCh     chan struct{}

@@ -862,6 +862,8 @@ func holdOutage(err error) bool {
 	return errors.Is(err, errRepositoriesUnknown) || errors.Is(err, errPrivateProjectsUnknown)
 }
 
+const outageRenewalFailedLine = "listener could not renew the session's entry through the outage of a read its registration needs"
+
 // renewThroughOutage renews the session entry of a registration the hold refused for want of a
 // read it needs (answerRepositoryOutage), so a session whose row follows a topic that needs it - a
 // GitHub topic at the edge, a topic of a project its token does not name off it - stays registered,
@@ -881,7 +883,7 @@ func (h *edgeTopicHold) renewThroughOutage(ctx context.Context, sessions *sessio
 		return entry.MachineID == machineID && slices.Equal(slices.Sorted(slices.Values(entry.Projects)), projects)
 	}
 	if err := sessions.RenewWithin(ctx, h.sessionID, owns, sentSeries(h.checkCounters.EdgeSessionWrites, "kind", "renewal")); err != nil {
-		h.logger.Warn("listener could not renew the session's entry through the outage of a read its registration needs",
+		h.logger.Warn(outageRenewalFailedLine,
 			slog.String("session_id", h.sessionID), slog.String("error", err.Error()))
 	}
 }

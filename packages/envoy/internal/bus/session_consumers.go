@@ -202,15 +202,12 @@ type SessionConsumers struct {
 	deleteSendFault            func(consumer string) error
 	infoFault                  func(consumer string) error
 	recordFault                func(sessionID string) error
-	// pauseHold, when not nil, takes the place of the server's apply of each pause a fence sends
-	// (SetPauseHold). It is nil outside tests.
-	pauseHold func(consumer string)
-	// fences holds a token for each fence call running (Fence), sessionFenceLimit at most.
-	fences         chan struct{}
-	flushEnded     func(SessionPullFlushEnd)
-	drainBegun     func()
-	beforeNextPull func(sessionID string)
-	narrowed       func(sessionID string, passedOver map[string]uint64, confirmed bool)
+	pauseHold                  func(consumer string)
+	fences                     chan struct{}
+	flushEnded                 func(SessionPullFlushEnd)
+	drainBegun                 func()
+	beforeNextPull             func(sessionID string)
+	narrowed                   func(sessionID string, passedOver map[string]uint64, confirmed bool)
 
 	streamMu      sync.Mutex
 	streamNext    *streamRead
@@ -677,8 +674,7 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 // of the messages the stream stores after the loss below N + 1
 // (TestRestartAtFloorRestartsAConsumerAWholeLossLeftUnreconciledAtTheStreamsFirstSequence). The
 // other is a consumer an earlier build created past the stream's end, before create clamped every
-// start, which that server reports with an ack floor of OptStartSeq - 1
-// (TestAConsumerAnEarlierBuildLeftPastTheEndIsRestartedAtTheStreamsFirstSequence). A restore from a
+// start, which that server reports with an ack floor of OptStartSeq - 1. A restore from a
 // backup brings each consumer back at the backup's own floor, inside the restored stream, so it
 // does not reach that state. A start at the stream's first sequence can hand the session again
 // messages it was handed before the sequences went back, which its plugin's ledger drops within
@@ -1113,8 +1109,7 @@ func ackFloor(info *jetstream.ConsumerInfo) uint64 {
 // TestRestartAtFloorAfterAOneCopyStreamLostDataDeliversThePendingMessagesAgain too). One whose
 // stream lost every message has a stream floor of 0 and, if it had delivered anything before the
 // loss, a consumer floor above 0, so AckFloor.Consumer == 0 fails
-// (TestRestartAtFloorAfterEveryMessageWasLostRedeliversPastTheStartWhenTheConsumerHadDelivered;
-// TestRestartAtFloorAfterAOneCopyStreamLostEveryMessageDeliversThePendingMessagesAgain too).
+// (TestRestartAtFloorAfterEveryMessageWasLostRedeliversPastTheStartWhenTheConsumerHadDelivered).
 //
 // The delivered condition guards a reconciled consumer with both floors at 0, one whose stream lost
 // every message and that had delivered nothing before the loss: its delivered stream sequence, 0
@@ -1146,10 +1141,9 @@ func ackFloor(info *jetstream.ConsumerInfo) uint64 {
 //
 // The clause for a consumer with nothing awaiting an ack reads nothing unacked as acked because a
 // session consumer carries MaxDeliver -1, no limit (applySettings), so a message awaits an ack
-// until it is acked, however long ago its ack wait passed. Measured against nats-server v2.15.1 in
-// TestAMessageWhoseAckWaitPassedStillAwaitsAnAck: a message delivered once and never answered,
-// its ack wait passed three times over, still counts in NumAckPending and the server's floor stays
-// below it, before a later message is acked and after, so a restart hands it to the session again.
+// until it is acked, however long ago its ack wait passed: a message delivered once and never
+// answered still counts in NumAckPending and the server's floor stays below it, before a later
+// message is acked and after, so a restart hands it to the session again.
 // A limit would break that: the server drops a message that reached it from what awaits an ack,
 // and this clause would then read that message as acked. A consumer of Dispatch's delivery intakes
 // carries no MaxDeliver either (internal/dispatch/delivery, deliveryConsumerConfig and

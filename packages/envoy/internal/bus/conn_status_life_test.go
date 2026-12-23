@@ -28,7 +28,7 @@ var heldClientKinds = []struct {
 // read waits for nats.go's connection lock, which the handshake holds. The drain holds nats.go's
 // report of the drop (reportTaken), so the request's life is still current and closedUnder reads
 // the connection, as it does for an answer read in the drain's lag after a drop. The gate holds the
-// request's own end at the loss (withLifeEndGate), so the watch names nothing and the answer is
+// request's own end at the loss (WithLifeEndGateForTest), so the watch names nothing and the answer is
 // closedUnder's. The row decides by order: the answer must come while the handshake is still held.
 //
 // The control is closedUnder reading nats.go's IsConnected and Stats on its caller's goroutine: no
@@ -39,7 +39,7 @@ func TestACloseAnswerDuringAHeldHandshakeAnswersAtOnce(t *testing.T) {
 		t.Run(kind.name, func(t *testing.T) {
 			t.Parallel()
 			gate := newLifeEndHold()
-			client, hold := proxiedClient(t, append([]ConnectOption{withLifeEndGate(gate.gate)}, kind.options...)...)
+			client, hold := proxiedClient(t, append([]ConnectOption{WithLifeEndGateForTest(gate.gate)}, kind.options...)...)
 			t.Cleanup(gate.release)
 			conn := client.Connection()
 			reported := make(chan struct{})

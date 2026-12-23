@@ -73,7 +73,7 @@ func TestARestartWhoseDetachWaitGivesUpReadsNoConsumerAndWaitsForTheConnection(t
 		t.Fatalf("have nats.go reconnect the session-consumer connection: %v", err)
 	}
 	waitFor(t, "the kept pull's connection to be down while its proxy is cut", func() bool { return !kept.Connected() })
-	relays.restarts <- struct{}{}
+	release := holdRestartTurns(relays)
 
 	type answer struct {
 		pull    *bus.SessionPull
@@ -108,7 +108,7 @@ func TestARestartWhoseDetachWaitGivesUpReadsNoConsumerAndWaitsForTheConnection(t
 	})
 	link.Restore()
 	waitFor(t, "the kept pull's connection to be back", kept.Connected)
-	<-relays.restarts
+	release()
 	got := after.returned
 	if got == nil {
 		returned := testwait.Receive(t, "the restart that left its wait to return", answered)
@@ -153,6 +153,17 @@ type restartState struct {
 	// inConnectionWait is one parked in that wait itself: the select of
 	// bus.Client.ensureConnWithContext, which only the connection, a recheck or ctx's end wakes.
 	inConnectionWait bool
+}
+
+func holdRestartTurns(relays *sessionRelays) (release func()) {
+	for range cap(relays.restarts) {
+		relays.restarts <- struct{}{}
+	}
+	return func() {
+		for range cap(relays.restarts) {
+			<-relays.restarts
+		}
+	}
 }
 
 // restartStateOf reads the trace of the goroutine id.

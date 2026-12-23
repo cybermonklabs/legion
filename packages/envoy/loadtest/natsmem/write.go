@@ -64,8 +64,6 @@ func (p *publisher) close() error {
 	return p.err
 }
 
-// The request goes through bus.RequestConfirmedOnConn, so a reply the connection's loss dropped
-// fails at that loss (bus.ErrRequestLostWithConnection) rather than at apiTimeout.
 func snapshot(ctx context.Context, nc *nats.Conn, stream string) (int64, error) {
 	inbox := nats.NewInbox()
 	chunks, err := nc.SubscribeSync(inbox)
@@ -78,6 +76,7 @@ func snapshot(ctx context.Context, nc *nats.Conn, stream string) (int64, error) 
 		return 0, fmt.Errorf("snapshot %s: %w", stream, err)
 	}
 	askCtx, cancel := context.WithTimeout(ctx, apiTimeout)
+	// A reply the connection's loss dropped fails at that loss, not at apiTimeout.
 	answer, err := bus.RequestConfirmedOnConn(askCtx, nc, "$JS.API.STREAM.SNAPSHOT."+stream, request)
 	cancel()
 	if err != nil {

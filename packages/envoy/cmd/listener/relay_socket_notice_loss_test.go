@@ -122,18 +122,13 @@ func TestARelaySocketsNoticeReadTheDropLostHoldsTheNoticeUntilTheRelaySendsItAga
 			if lines := edgeSessionLogLines(rig.socket.logs.String(), "INFO", verifiedLine, session); len(lines) != 1 || lines[0]["held"] != float64(1) {
 				t.Errorf("the socket logged %v once it verified the notice, want one line naming the one notice it held", lines)
 			}
-			turns := rig.owner.relays.restarts
-			for range cap(turns) {
-				turns <- struct{}{}
-			}
+			release := holdRestartTurns(rig.owner.relays)
 			client.pub(frame.Reply, relayReplyDone)
 			testwait.Until(t, fmt.Sprintf("the consumer to acknowledge the message at %d on the probe's done, while the row holds every restart turn", seq), func() (uint64, bool) {
 				floor := ackFloorOf(t, rig.owner.consumers, session)
 				return floor, floor >= seq
 			})
-			for range cap(turns) {
-				<-turns
-			}
+			release()
 			markerSeq := rig.requireMarkerNextByTheGiveUp(t, client, session)
 			requireSettledBefore(t, rig.owner.consumers, session, seq, markerSeq)
 		})

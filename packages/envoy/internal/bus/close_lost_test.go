@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func withLifeEndGate(gate func()) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.lifeEndGate = gate })
-}
-
 func (c *Client) bindRequest(ctx context.Context) (context.Context, func(error) error) {
 	watch := c.watchConnection()
 	bound, stop := watch.bound(ctx)
@@ -47,7 +43,7 @@ func (h *lifeEndHold) release() { h.releaseOnce.Do(func() { close(h.released) })
 func gatedClient(t *testing.T, hold *lifeEndHold) (*Client, *testnats.ReplyHold) {
 	t.Helper()
 	relay := testnats.StartReplyHold(t, testnats.URL(t))
-	client, err := ConnectOwningStream([]string{relay.URL()}, WithReplicas(1), withLifeEndGate(hold.gate))
+	client, err := ConnectOwningStream([]string{relay.URL()}, WithReplicas(1), WithLifeEndGateForTest(hold.gate))
 	if err != nil {
 		t.Fatalf("connect through the hold: %v", err)
 	}
