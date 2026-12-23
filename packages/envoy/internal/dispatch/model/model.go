@@ -1015,7 +1015,6 @@ type Issue struct {
 	RunEpoch  int64  `json:"run_epoch,omitempty"`
 	Mode      string `json:"mode,omitempty" enum:"a1,a2"`
 	ModeEpoch int64  `json:"mode_epoch,omitempty"`
-	ModeState string `json:"mode_state,omitempty"`
 	Priority  *int   `json:"priority"`
 	// ResolvedPriority is the priority the issue works at, resolved on read: its own Priority,
 	// else the priority of the nearest issue above it on its parent chain that has one, in any

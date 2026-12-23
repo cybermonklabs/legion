@@ -287,6 +287,28 @@
         "state": "withdrawn",
         "reason": "fixed"
       }
+    },
+    {
+      "event_id": "dispatch-59",
+      "event_seq": 59,
+      "type": "defect.withdrawn",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 68,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "defect_id": "00000000-0000-4000-8000-000000000062",
+        "task_id": "build",
+        "check_id": "check-build",
+        "reporter": { "session": "00000000-0000-4000-8000-000000000005", "agent_key": "builder" },
+        "summary": "The test exits early.",
+        "evidence_link": "https://example.test/log",
+        "state": "withdrawn",
+        "reason": "fixed"
+      }
     }
   ],
   "defect.withdrawn.engine": [

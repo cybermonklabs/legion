@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/engineevent"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestEngineEventsRequiresTheProjectDaemon(t *testing.T) {
@@ -80,5 +82,92 @@ func TestEngineEventsFollowCommitOrderNotEventID(t *testing.T) {
 	if len(page.Events) != 2 || page.Events[0].IssueKey != newer.Key || page.Events[0].EventSeq != 1 ||
 		page.Events[1].IssueKey != older.Key || page.Events[1].EventSeq != 2 || page.NextAfter != 2 {
 		t.Fatalf("commit-ordered replay: %+v; want %s then %s, cursor 2", page, newer.Key, older.Key)
+	}
+}
+
+func TestEngineLabelsTreatLegionCaseInsensitively(t *testing.T) {
+	t.Parallel()
+	rig := newControllerAPIRig(t, testServerOptions{})
+	issue := rig.issue(t, brokerTestProject, "Mixed-case Legion label", nil)
+	requireTaken(t, "add mixed-case label", rig.asPerson(t, http.MethodPatch,
+		"/api/v1/issues/"+issue.Key, map[string]any{"labels": []string{"Legion"}}), http.StatusOK)
+	var legion bool
+	err := rig.database.Pool.QueryRow(t.Context(), `select (engine_payload->'payload'->>'legion')::boolean
+		from events where issue_key=$1 and type='issue.labels_changed'`, issue.Key).Scan(&legion)
+	if err != nil || !legion {
+		t.Fatalf("engine fact recognized Legion=%t, error %v", legion, err)
+	}
+}
+
+func TestAnUncommittedEngineFactDoesNotLetReplaySkipIt(t *testing.T) {
+	t.Parallel()
+	rig := newControllerAPIRig(t, testServerOptions{})
+	project := brokerTestProject
+	first := rig.issue(t, project, "Pending engine write", nil)
+	second := rig.issue(t, project, "Concurrent engine write", nil)
+	ctx := t.Context()
+	pool := rig.database.Pool
+	holder, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	const insert = `insert into events (issue_key,seq,type,actor,payload,engine_payload,notify)
+		values ($1,$2,'issue.labels_changed','{"kind":"user","id":"alice"}','{}',
+		'{"run_epoch":1,"mode":"a1","mode_epoch":1,"payload":{"legion":true}}',false)`
+	if _, err := holder.Exec(ctx, insert, first.Key, first.LastSeq+1); err != nil {
+		t.Fatal(err)
+	}
+	other, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Release()
+	pid := other.Conn().PgConn().PID()
+	write := make(chan error, 1)
+	go func() {
+		_, err := other.Exec(ctx, insert, second.Key, second.LastSeq+1)
+		write <- err
+	}()
+	joined := false
+	defer func() {
+		_ = holder.Rollback(ctx)
+		if !joined {
+			<-write
+		}
+	}()
+	testwait.Until(t, "the second append queues behind the first issue's uncommitted project cursor", func() (bool, bool) {
+		select {
+		case err := <-write:
+			joined = true
+			t.Fatalf("the second append finished before the first committed: %v", err)
+		default:
+		}
+		queued, err := storetest.QueuedBehind(ctx, holder, pid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return queued, queued
+	})
+	path := "/api/v2/engine/events?project=" + project + "&after=0"
+	response := rig.send(t, "daemon-"+project, http.MethodGet, path, nil)
+	requireTaken(t, "read while the first append is open", response, http.StatusOK)
+	page := decodeBody[engineevent.EngineEventsPage](t, response)
+	if len(page.Events) != 0 || page.NextAfter != 0 {
+		t.Fatalf("cursor moved past an uncommitted fact: %s", response.Body)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	err = <-write
+	joined = true
+	if err != nil {
+		t.Fatal(err)
+	}
+	response = rig.send(t, "daemon-"+project, http.MethodGet, path, nil)
+	requireTaken(t, "read both commits", response, http.StatusOK)
+	page = decodeBody[engineevent.EngineEventsPage](t, response)
+	if len(page.Events) != 2 || page.NextAfter != 2 {
+		t.Fatalf("replay did not reach both facts: %s", response.Body)
 	}
 }

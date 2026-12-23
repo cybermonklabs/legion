@@ -97,7 +97,6 @@ export const issueFields = {
   run_epoch: z.number().int().positive().optional(),
   mode: z.enum(["a1", "a2"]).optional(),
   mode_epoch: z.number().int().positive().optional(),
-  mode_state: z.string().optional(),
   priority: IssuePrioritySchema.nullable(),
   /** The priority the issue works at: its own `priority`, else that of the nearest issue above it
    *  on its parent chain that has one, in any project and within 32 links, else null. Dispatch
@@ -293,7 +292,6 @@ export const IssueEventPayloadSchema = z.object({
   previous_run_epoch: issueEventChangesFields.previous_run_epoch,
   mode: issueFields.mode,
   mode_epoch: issueFields.mode_epoch,
-  mode_state: issueFields.mode_state,
   priority: issueFields.priority.optional(),
   resolved_priority: issueFields.resolved_priority,
   priority_from: issueFields.priority_from,

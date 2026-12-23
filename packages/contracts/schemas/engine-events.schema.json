@@ -2618,6 +2618,28 @@
         }
       }
     },
+    "DefectReporter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["session", "agent_key"],
+      "properties": {
+        "session": { "anyOf": [{ "$ref": "#/$defs/SessionKey" }, { "type": "null" }] },
+        "agent_key": { "anyOf": [{ "$ref": "#/$defs/AgentKey" }, { "type": "null" }] }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "session": { "$ref": "#/$defs/SessionKey" },
+            "agent_key": { "$ref": "#/$defs/AgentKey" }
+          },
+          "required": ["session", "agent_key"]
+        },
+        {
+          "properties": { "session": { "type": "null" }, "agent_key": { "type": "null" } },
+          "required": ["session", "agent_key"]
+        }
+      ]
+    },
     "defect.recorded.engine": {
       "type": "object",
       "additionalProperties": false,
@@ -2697,15 +2719,7 @@
             "defect_id": { "$ref": "#/$defs/UUID" },
             "task_id": { "anyOf": [{ "$ref": "#/$defs/TaskKey" }, { "type": "null" }] },
             "check_id": { "anyOf": [{ "$ref": "#/$defs/RecordKey" }, { "type": "null" }] },
-            "reporter": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["session", "agent_key"],
-              "properties": {
-                "session": { "anyOf": [{ "$ref": "#/$defs/SessionKey" }, { "type": "null" }] },
-                "agent_key": { "anyOf": [{ "$ref": "#/$defs/AgentKey" }, { "type": "null" }] }
-              }
-            },
+            "reporter": { "$ref": "#/$defs/DefectReporter" },
             "summary": { "type": "string" },
             "evidence_link": { "type": "string", "format": "uri" },
             "state": { "const": "open" },
@@ -2793,15 +2807,7 @@
             "defect_id": { "$ref": "#/$defs/UUID" },
             "task_id": { "anyOf": [{ "$ref": "#/$defs/TaskKey" }, { "type": "null" }] },
             "check_id": { "anyOf": [{ "$ref": "#/$defs/RecordKey" }, { "type": "null" }] },
-            "reporter": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["session", "agent_key"],
-              "properties": {
-                "session": { "anyOf": [{ "$ref": "#/$defs/SessionKey" }, { "type": "null" }] },
-                "agent_key": { "anyOf": [{ "$ref": "#/$defs/AgentKey" }, { "type": "null" }] }
-              }
-            },
+            "reporter": { "$ref": "#/$defs/DefectReporter" },
             "summary": { "type": "string" },
             "evidence_link": { "type": "string", "format": "uri" },
             "state": { "const": "withdrawn" },

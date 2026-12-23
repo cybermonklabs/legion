@@ -22,11 +22,7 @@ func (s *server) writeProjectDefaultMode(ctx context.Context, tx pgx.Tx, actor m
 	// A person-scoped exchange proves the person, not that their agent operates this project.
 	if actor.Act != nil && actor.Act.SessionProven {
 		operator, err := queryProjectControllerMatch(ctx, tx, `
-			select 1 from project_controllers where project_key = $1 and status_session = $2
-			and not exists (
-				select 1 from issue_role_holders h join issues i on i.key = h.issue_key
-				where i.project_key = $1 and h.session = $2
-			)`, key, actor.Act.Session)
+			select 1 from project_controllers where project_key = $1 and status_session = $2`, key, actor.Act.Session)
 		if err != nil {
 			return nil, err
 		}

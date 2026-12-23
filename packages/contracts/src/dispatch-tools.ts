@@ -786,7 +786,8 @@ const readValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => readProblem(value) === undefined,
   message: `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE} ${READ_JSON_RULE}`,
   refusal: (value) =>
-    readProblem(value) ?? `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE} ${READ_JSON_RULE}`,
+    readProblem(value) ??
+    `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE} ${READ_JSON_RULE}`,
 };
 
 /** The rule of a `components` argument's parts, which the server holds every issue write to. */
@@ -4038,21 +4039,32 @@ export const dispatchToolSpecs = [
       default_mode: z.enum(["a1", "a2"]).describe("Workflow mode for new issues.").optional(),
     }),
     validation: {
-      check: (value) =>
-        projectKeyValidation.check(value) &&
-        oneOfTwoValidation("proven_sessions", "default_mode", "").check(value),
-      message: `Name a valid project (${PROJECT_KEY_RULE}) and one of proven_sessions or default_mode.`,
+      check: (value) => {
+        const input = value as Readonly<Record<string, unknown>>;
+        return (
+          projectKeyValidation.check(value) &&
+          (input.proven_sessions !== undefined || input.default_mode !== undefined)
+        );
+      },
+      message: `Name a valid project (${PROJECT_KEY_RULE}) and at least one of proven_sessions or default_mode.`,
     },
     strict: true,
   },
   {
     name: "dispatch_engine_events",
     example: { project: "CORE", after: 0 },
-    description: "Read committed engine events for a project as JSON. Pass next_after to resume. Use the project's daemon credential.",
+    description:
+      "Read committed engine events for a project as JSON. Pass next_after to resume. Use the project's daemon credential.",
     arguments: (z) => ({
       project: z.string().describe("Project key."),
-      after: z.number({ int: true, min: 0 }).describe("Return only later event sequences.").optional(),
-      limit: z.number({ int: true, min: 1, max: 500 }).describe("Maximum events in this page.").optional(),
+      after: z
+        .number({ int: true, min: 0 })
+        .describe("Return only later event sequences.")
+        .optional(),
+      limit: z
+        .number({ int: true, min: 1, max: 500 })
+        .describe("Maximum events in this page.")
+        .optional(),
     }),
     validation: projectKeyValidation,
     strict: true,
