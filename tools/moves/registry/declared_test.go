@@ -158,7 +158,6 @@ func setupMoveTools(t *testing.T, modules string) {
 // registryCPUs is the CPUs a nested build hands its actions.
 const registryCPUs = "2"
 
-// bazelTools are the programs a bazel_format map runs.
 var bazelTools = []string{"bazel", "buildozer", "buildifier"}
 
 // sealedBazel gives the rest of the test the sealed nested Bazel of the head's module graph

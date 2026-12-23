@@ -100,7 +100,6 @@ func TestDeclaredRegistryRegeneratesABazelFormatMapOnTheHeadsModuleGraph(t *test
 	t.Logf("with git alone on PATH, the declared comparison refuses the map: %v", report.Problems[0])
 }
 
-// headTree reads the files of the tree archive at archive, by their paths in the tree.
 func headTree(t *testing.T, archive string) map[string]string {
 	t.Helper()
 	dir := t.TempDir()

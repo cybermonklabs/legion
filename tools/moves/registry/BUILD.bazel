@@ -11,29 +11,21 @@ registry_test_files(
     ),
 )
 
-# The module versions the head's sums files and the go.sum of the Gazelle module its lock selects
-# name, as a GOPROXY=file:// tree: what the go_repository rules of a bazel_format map's nested Bazel
-# read.
+# What the go_repository rules of a bazel_format map's nested Bazel read: the module versions the
+# head's sums files and the go.sum of the Gazelle module its lock selects name.
 go_module_proxy(
     name = "head_modules",
     srcs = ["@registry_head_bazel//:sums"],
     mode = "sums",
 )
 
-# The repository rule reads CI's selection before the sandbox runs. Of the checkout, the test reads
-# only its directory/path facts, the complete Git trees, patches_base commits and ordering logs for
-# new move maps, and, for their module_merge maps, a module tree that a build action downloads from
-# the go.sum and go.work.sum files naming the versions those folds can read. A bazel_format map,
-# its own fixture's among them, runs Gazelle with the nested Bazel of the head's module graph:
-# @registry_head_bazel holds the Bazel, the repository cache and the fixture's tree of the head's
-# files, and :head_modules the module tree, which it reads with downloads off, so it reads no
-# network. Its other fixtures read their testdata and fixture_modules. It reserves four CPUs and
-# the peak memory, in MB, that its process tree held in sizing run 51265339421 on an arm64 CI
-# runner, and a tenth more: its nested build hands actions two CPUs (registryCPUs in
-# declared_test.go), and the tree's use, Bazel's server and Gazelle beside them, reached 3.7.
+# The test reserves four CPUs and the peak memory, in MB, that its process tree held in sizing run
+# 51265339421 on an arm64 CI runner, and a tenth more: its nested build hands actions two CPUs
+# (registryCPUs in declared_test.go), and the tree's use, Bazel's server and Gazelle beside them,
+# reached 3.7.
 go_test(
     name = "registry_test",
-    size = "large",
+    size = "large",  # keep
     srcs = [
         "bazelformat_test.go",
         "declared_maps_test.go",
