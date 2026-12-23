@@ -976,14 +976,14 @@ func TestARolesExitIsReportedWithTheShimsOwnStatus(t *testing.T) {
 // outlives the case.
 //
 // No span shorter than the case's give-up decides the verdict. The case reads its give-up once,
-// waitBound, before it starts the fleet, so that each role-init's alarm, which reentryEnd sets at
-// reentrySpan from its launch, or reentryMargin before the binary's deadline where that is sooner
-// (main_test.go), comes after it; the fleet's stop grace is that same span, so no role's grace ends
-// before the give-up. The wait for both handlers and the wait for the launcher to leave each end at
-// its fact or at the give-up. A serial stop thus fails at the give-up, its second role still
-// without its SIGTERM. The give-up comes within one grace of the moment the case lets the handlers
-// finish, so a launcher that waits a grace on anything past its roles fails here, and so does one
-// that never leaves.
+// waitBound, before it starts the fleet, so that each role-init's alarm comes after it: the alarm
+// roleInitHelperLaunch takes from reentryEnd falls reentrySpan after its launch, or reentryMargin
+// before the binary's deadline where that is sooner. The fleet's stop grace is that same span, so
+// no role's grace ends before the give-up. The wait for both handlers and the wait for the launcher
+// to leave each end at its fact or at the give-up. A serial stop thus fails at the give-up, its
+// second role still without its SIGTERM. The give-up comes within one grace of the moment the case
+// lets the handlers finish, so a launcher that waits a grace on anything past its roles fails here,
+// and so does one that never leaves.
 //
 // The gap this leaves: a launcher that waits past its roles and still leaves before the give-up
 // passes, as one that waits 30 s does. No order of events shows such a wait, only a bound does, and
@@ -1018,19 +1018,23 @@ while :; do /bin/sleep 600 & wait; done
 	}
 
 	f.cancel()
-	stopWait := time.Until(giveUp)
-	var waiting []string
-	if !testwait.Holds(stopWait, testwait.Poll, func() bool {
-		waiting = waiting[:0]
+	stopped := time.Now()
+	var missing []string
+	if !testwait.Holds(time.Until(giveUp), testwait.Poll, func() bool {
+		missing = missing[:0]
 		for _, role := range roles {
 			if _, err := os.Stat(f.roleTmp(role, "termed")); err != nil {
-				waiting = append(waiting, role)
+				missing = append(missing, role)
 			}
 		}
-		return len(waiting) == 0
+		return len(missing) == 0
 	}) {
-		t.Fatalf("no SIGTERM had reached %s %s after the container's stop, when the case gave up (one stop grace is %s): the launcher stops the roles one after another or sends no SIGTERM, unless the fleet's start took the give-up; the launcher's log: %s",
-			strings.Join(waiting, " or "), stopWait.Round(time.Millisecond), grace.Round(time.Millisecond), f.stderr.String())
+		cause := "the launcher stops the roles one after another or sends no SIGTERM"
+		if !stopped.Before(giveUp) {
+			cause = "the start of the fleet and its roles took the whole give-up, so the case looked once, at the container's stop"
+		}
+		t.Fatalf("no termed marker from %s %s after the container's stop, when the case gave up (one stop grace is %s): %s; the launcher's log: %s",
+			strings.Join(missing, " or "), time.Since(stopped).Round(time.Millisecond), grace.Round(time.Millisecond), cause, f.stderr.String())
 	}
 	for _, role := range roles {
 		if err := os.WriteFile(f.roleTmp(role, "go"), nil, 0o644); err != nil {
