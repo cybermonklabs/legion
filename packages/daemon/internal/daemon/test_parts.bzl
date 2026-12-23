@@ -51,7 +51,7 @@ def daemon_test_parts(daemon_test_env):
         ],
         shared = True,
         tags = [
-            "cpu:16",
+            "cpu:4",
             "x86_64",
         ],
         tools = ["jj"],
@@ -67,6 +67,10 @@ def daemon_test_parts(daemon_test_env):
         ],
         deadline = 120,
         shared = True,
+        tags = [
+            "cpu:8",
+            "x86_64",
+        ],
         tools = [
             "jj",
             "tmux",
