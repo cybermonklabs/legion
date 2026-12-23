@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"syscall"
 	"testing"
 	"time"
 
@@ -69,10 +68,10 @@ func checkChangeOutboxBootDrain(t *testing.T, mode string) {
 		response, err := dispatchTestClient.Do(req)
 		if err == nil {
 			response.Body.Close()
-			t.Fatalf("application replied %s while the drain is held; want no listener", response.Status)
+			t.Fatalf("application replied %s while the drain is held; want no HTTP response", response.Status)
 		}
-		if !errors.Is(err, syscall.ECONNREFUSED) {
-			t.Fatalf("request while the drain is held: %v; want connection refused", err)
+		if !errors.Is(err, context.DeadlineExceeded) || probe.Err() != context.DeadlineExceeded {
+			t.Fatalf("request while the drain is held: %v; want it to wait on the inherited socket until the probe ends", err)
 		}
 	}
 	if err := lock.Commit(ctx); err != nil {
