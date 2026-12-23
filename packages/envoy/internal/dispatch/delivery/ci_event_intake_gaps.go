@@ -17,7 +17,7 @@ import (
 // ciGapsLost is the ERROR line of a gap the CI intake's watch found (D6, "Gaps and lag"): messages
 // of the stream that left it before Dispatch fetched them, which W2-E1A's alert and
 // envoy-dispatch ci-backfill answer.
-const ciGapsLost = "dispatch ci intake: messages left the stream before Dispatch read them"
+const ciGapsLost = cievents.CIIntakeGapAlertMessage
 
 // The reasons a gap is recorded, as its ERROR line names them: the oldest uncommitted message
 // older than the stream's MaxAge (the time rule), a durable deleted and created again, and a
@@ -68,11 +68,12 @@ type ciGap struct {
 // ciGapFinding is what one watch makes of a reading against the stored position: the position to
 // store, whether it is the first, whether the stream was created again, and the gaps it finds.
 type ciGapFinding struct {
-	position        ciPosition
-	first           bool
-	recreated       bool
-	gaps            []ciGap
-	recoveryUnknown string
+	position         ciPosition
+	first            bool
+	recreated        bool
+	gaps             []ciGap
+	recoveryUnknown  string
+	recoveryFirstSeq uint64
 }
 
 // findCIGaps evaluates the stored oldest-uncommitted time before advancing it.
@@ -166,6 +167,9 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, durable string, read
 			})
 		if err != nil {
 			return ciGapFinding{}, nil, err
+		}
+		if finding.recoveryUnknown == cievents.CIReceiptWindowIncomplete {
+			finding.recoveryFirstSeq = stored.lastAppliedSeq + 1
 		}
 	}
 	inserted, counted, err := storeCIGaps(ctx, tx, finding)

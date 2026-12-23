@@ -3,6 +3,7 @@ package cievents
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"math"
 	"time"
 
@@ -17,6 +18,18 @@ const (
 	lossReceiptScanLimit = 128
 	lossRangesPerPass    = 8
 )
+
+// CIIntakeGapAlertMessage is the ERROR message matched by dispatch-ci-intake-gap.
+const CIIntakeGapAlertMessage = "dispatch ci intake: messages left the stream before Dispatch read them"
+
+const CIReceiptWindowIncomplete = "receipt_window_incomplete"
+
+// LogCIReceiptWindowIncomplete reports a proven prefix whose receipt coverage
+// is unknown. Call only after the durable cursor first records that outcome.
+func LogCIReceiptWindowIncomplete(log *slog.Logger, epoch int64, first, last uint64) {
+	log.Error(CIIntakeGapAlertMessage, "durable", bus.DispatchCIDurable, "reason", CIReceiptWindowIncomplete,
+		"stream_epoch", epoch, "first_seq", first, "last_seq", last)
+}
 
 // CaptureCILoss runs under the intake's position lock, before the intake can
 // advance that checkpoint. FirstSeq is a mixed-stream bound, not a count of
@@ -41,7 +54,7 @@ func CaptureCILoss(ctx context.Context, tx pgx.Tx, durable string, epoch int64, 
 	phase := "waiting"
 	if appliedAt.IsZero() || stream.Now.IsZero() || appliedAt.After(stream.Now) ||
 		!appliedAt.After(stream.Now.Add(-contracts.GitHubCIReceiptTTL)) {
-		phase, unknown = "unknown", "receipt_window_incomplete"
+		phase, unknown = "unknown", CIReceiptWindowIncomplete
 	}
 	tag, err := tx.Exec(ctx, `insert into ci_loss_recovery
 		(stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at, phase, unknown_reason)
@@ -192,7 +205,7 @@ func (s *RepairStep) recoverLoss(ctx context.Context) error {
 func (s *RepairStep) lossReceiptsReady(ctx context.Context, c lossCursor, stream bus.NotificationStreamState) (bool, error) {
 	if stream.Now.IsZero() || !c.earliest.After(stream.Now.Add(-contracts.GitHubCIReceiptTTL)) ||
 		stream.FirstSeq > uint64(c.last)+1 || stream.LastSeq < uint64(c.watermark) {
-		return false, s.unknownLoss(ctx, c, "receipt_window_incomplete")
+		return false, s.unknownLoss(ctx, c, CIReceiptWindowIncomplete)
 	}
 	consumer, err := s.Publisher.Bus.CIConsumerInfo(ctx, bus.DispatchCIDurable)
 	if err != nil {
@@ -210,7 +223,7 @@ func (s *RepairStep) lossReceiptsReady(ctx context.Context, c lossCursor, stream
 		return false, s.unknownLoss(ctx, c, "stream_identity_changed")
 	}
 	if after.Now.IsZero() || !c.earliest.After(after.Now.Add(-contracts.GitHubCIReceiptTTL)) || after.FirstSeq > uint64(c.last)+1 {
-		return false, s.unknownLoss(ctx, c, "receipt_window_incomplete")
+		return false, s.unknownLoss(ctx, c, CIReceiptWindowIncomplete)
 	}
 	tag, err := s.Pool.Exec(ctx, `update ci_loss_recovery set phase='ready' where id=$1 and phase='waiting'`, c.id)
 	return err == nil && tag.RowsAffected() != 0, err
@@ -220,8 +233,12 @@ func (s *RepairStep) unknownLoss(ctx context.Context, c lossCursor, reason strin
 	tag, err := s.Pool.Exec(ctx, `update ci_loss_recovery set phase='unknown', unknown_reason=$2
 		where id=$1 and phase in ('waiting','ready')`, c.id, reason)
 	if err == nil && tag.RowsAffected() != 0 {
-		s.log().Warn("dispatch ci loss recovery: unknown", "reason", reason,
-			"stream_epoch", c.epoch, "first_seq", c.first, "last_seq", c.last)
+		if reason == CIReceiptWindowIncomplete {
+			LogCIReceiptWindowIncomplete(s.log(), c.epoch, uint64(c.first), uint64(c.last))
+		} else {
+			s.log().Warn("dispatch ci loss recovery: unknown", "reason", reason,
+				"stream_epoch", c.epoch, "first_seq", c.first, "last_seq", c.last)
+		}
 	}
 	return err
 }

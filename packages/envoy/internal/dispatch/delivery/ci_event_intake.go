@@ -830,7 +830,9 @@ func (c *CIIntake) watch(ctx context.Context) error {
 		// The messages left open belong to the stream that is gone.
 		c.open.clear()
 	}
-	if finding.recoveryUnknown != "" {
+	if finding.recoveryUnknown == cievents.CIReceiptWindowIncomplete {
+		cievents.LogCIReceiptWindowIncomplete(c.tuning.log, checked.epoch, finding.recoveryFirstSeq, checked.firstSeq-1)
+	} else if finding.recoveryUnknown != "" {
 		c.tuning.log.Warn("dispatch ci loss recovery: unknown", "reason", finding.recoveryUnknown,
 			"durable", c.durable, "stream_epoch", checked.epoch, "first_retained_seq", checked.firstSeq)
 	}

@@ -19,6 +19,7 @@ The repository's App authorizes the read. Check runs, suites and workflow jobs a
 ## Logs and metrics
 
 - `dispatch ci loss recovery: unknown`: the reason Dispatch cannot prove recovery coverage.
+- A proven prefix with incomplete receipt coverage uses the existing `dispatch-ci-intake-gap` ERROR alarm, with reason `receipt_window_incomplete`. The durable cursor records that outcome before Dispatch emits the alarm.
 - `dispatch ci loss recovery: scan`: the proven range and the receipt rows scanned and processed in the pass. An empty scan is not proof that every sequence held a recoverable receipt.
 - `dispatch ci loss recovery: receipt remains unread`: a candidate could not produce a usable answer.
 - `envoy_dispatch_ci_repair_answers_total{need, result}`: the answers applied by the CI intake. Prefix recovery uses need `11` and the `envoy-dispatch-ci-repair` user agent.

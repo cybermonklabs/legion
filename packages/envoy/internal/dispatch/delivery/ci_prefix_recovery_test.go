@@ -123,12 +123,32 @@ func (r *stepFRig) debts() (held, answered int) {
 }
 
 func (r *stepFRig) unknown(reason string) bool {
+	if reason == "receipt_window_incomplete" {
+		return r.coverageAlarms() != 0
+	}
 	for _, line := range strings.Split(r.stepLogs.String()+r.logs.String(), "\n") {
 		if strings.Contains(line, "dispatch ci loss recovery: unknown") && strings.Contains(line, reason) {
 			return true
 		}
 	}
 	return false
+}
+
+func (r *stepFRig) coverageAlarms() int {
+	count := 0
+	for _, line := range strings.Split(r.stepLogs.String()+r.logs.String(), "\n") {
+		var entry struct {
+			Level   string `json:"level"`
+			Message string `json:"msg"`
+			Reason  string `json:"reason"`
+		}
+		if json.Unmarshal([]byte(line), &entry) == nil && entry.Level == "ERROR" &&
+			entry.Message == "dispatch ci intake: messages left the stream before Dispatch read them" &&
+			entry.Reason == "receipt_window_incomplete" {
+			count++
+		}
+	}
+	return count
 }
 
 func (r *stepFRig) missedRun(id int64, guid string) contracts.Envelope {
@@ -272,7 +292,9 @@ func TestStepFUnrelatedPrefixDoesNotInventCIWork(t *testing.T) {
 	defer stop()
 	r.awaitAckFloor(tail)
 	r.pass(r.stream().Now)
-	if got := r.paths(); len(got) != 0 || strings.Contains(r.logs.String()+r.stepLogs.String(), "dispatch ci loss recovery: unknown") {
+	logs := r.logs.String() + r.stepLogs.String()
+	if got := r.paths(); len(got) != 0 || strings.Contains(logs, ciGapsLost) ||
+		strings.Contains(logs, "dispatch ci loss recovery: unknown") {
 		t.Errorf("a covered mixed-stream prefix with no CI receipt invents neither requests nor unknown: got %v", got)
 	}
 }
@@ -313,7 +335,33 @@ func TestStepFUnprovablePrefixReportsUnknown(t *testing.T) {
 			if !r.unknown(mode) {
 				t.Errorf("unprovable prefix must report explicit unknown: %s", mode)
 			}
+			if mode == "receipt_window_incomplete" {
+				r.pass(r.stream().Now)
+				if count := r.coverageAlarms(); count != 1 {
+					t.Errorf("receipt-window-only unknown must page the existing gap alarm once: got %d", count)
+				}
+			}
 		})
+	}
+}
+
+func TestStepFReceiptCoverageLostWhileWaitingPagesOnce(t *testing.T) {
+	r := newStepFRig(t, stepFExpiredTTL)
+	tail := r.receipt(r.missedRun(73002, "step-f-coverage-lost-while-waiting"))
+	state := r.expire(true)
+	_, stop := r.start()
+	defer stop()
+	r.awaitAckFloor(tail)
+	tag, err := r.pool.Exec(t.Context(), `update ci_loss_recovery set earliest_at=$1
+		where stream_epoch=$2 and phase='waiting'`, state.Now.Add(-25*time.Hour), state.Epoch)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("expected one proved range still waiting for receipt coverage: %v (%v)", tag, err)
+	}
+	r.pass(r.stream().Now)
+	r.step = r.newStep()
+	r.pass(r.stream().Now)
+	if got, count := r.paths(), r.coverageAlarms(); len(got) != 0 || count != 1 {
+		t.Errorf("coverage lost after proof must page once across restart and never read: alarms=%d, reads=%v", count, got)
 	}
 }
 
