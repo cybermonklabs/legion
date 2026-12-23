@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -50,6 +51,26 @@ func TestIssueSubjectsPublishTheSameStoredEventToBothFilters(t *testing.T) {
 	project := appendEvent(t, database, broker, model.Event{
 		ProjectKey: new("TT"), Type: "project.updated", Actor: actor, Payload: map[string]any{},
 	})
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	_, visibility, err := access.SetVisibility(ctx, tx, broker, "TT", model.ProjectPrivate, actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	const accessSubject = "notifications.dispatch.project.TT.project.access_changed"
+	if visibility.ProjectKey == nil || *visibility.ProjectKey != "TT" {
+		t.Fatalf("SetVisibility did not append the event to TT: %+v", visibility)
+	}
+	visibility.Project = *visibility.ProjectKey // The outbox's read of the stored row supplies Project.
+	if _, subjects, err := Envelope(visibility, ""); err != nil || !slices.Equal(subjects, []string{accessSubject}) {
+		t.Fatalf("SetVisibility owner subjects = %q, %v; want only %s", subjects, err, accessSubject)
+	}
 	projectDoc := appendEvent(t, database, broker, model.Event{
 		ArtifactID: &unlinked, Type: "artifact.version", Actor: actor, Payload: map[string]any{"artifact_id": unlinked},
 	})
@@ -89,7 +110,10 @@ func TestIssueSubjectsPublishTheSameStoredEventToBothFilters(t *testing.T) {
 		}},
 		{"other-project", "notifications.dispatch.issue.QQ.>", []delivery{{"notifications.dispatch.issue.QQ.Q-1.issue.updated", other.ID}}},
 		{"other-legacy", "notifications.dispatch.issue.Q-1.>", []delivery{{"notifications.dispatch.issue.Q-1.issue.updated", other.ID}}},
-		{"project", "notifications.dispatch.project.TT.>", []delivery{{"notifications.dispatch.project.TT.project.updated", project.ID}}},
+		{"project", "notifications.dispatch.project.TT.>", []delivery{
+			{"notifications.dispatch.project.TT.project.updated", project.ID},
+			{accessSubject, visibility.ID},
+		}},
 		{"unlinked-document", "notifications.dispatch.document.TT.>", []delivery{{"notifications.dispatch.document.TT.notes.artifact.version", projectDoc.ID}}},
 		{"orphan-legacy", "notifications.dispatch.issue.ORPH-1.>", []delivery{{"notifications.dispatch.issue.ORPH-1.issue.updated", orphanID}}},
 	} {
