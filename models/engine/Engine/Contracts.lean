@@ -1726,7 +1726,7 @@ theorem Runner.retireOlderWhenRecurring {rules : Rules} (r : Runner rules) (n id
     ∃ m ≥ n, r.event m = .retireOlder id ∧ ∃ attempt,
       (world (r.state m)).daemon.attempts id = some attempt ∧
       (world (r.state (m+1))).daemon.attempts id = some { attempt with phase := .ended } := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, handler⟩ := service
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, handler, _⟩ := service
   obtain ⟨m, later, _, fired⟩ := handler id n (by
     intro k bound
     obtain ⟨m, after, attempt, row, found, current, older, live, urgent⟩ := recurs k bound

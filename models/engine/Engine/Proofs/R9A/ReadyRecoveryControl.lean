@@ -149,6 +149,7 @@ private theorem bootedEffect (merge : OpaqueMerge.State) :
       all_goals
         simp [NativeDrain.captureCommit, NativeDrain.world, f, NativeTiming.acceptReady, ticket,
           s, booted, later, ticked, retained, buffered, crashed, sent, key, put, si, sid] at commits
+      all_goals exact (si commits.1.symm).elim
   exact ⟨_, .recoverReady s 8 stored next rfl (validBuffered merge)
     ⟨Or.inl ⟨row, rfl, rfl, Or.inl rfl⟩, Or.inr (Rules.permitsEpochZero _ _ _ rfl)⟩
     receives (by simp [s, State.keepsMode, booted, later, ticked, retained, buffered, crashed, sent]) permit,
