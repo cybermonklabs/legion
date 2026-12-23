@@ -98,7 +98,10 @@ TOOLS = {
         files = {"LEGION_GO_PROXY": "@go_module_proxy_graph//:proxy"},
         data = ["//:go_work"],
     ),
-    "go_stdlib": struct(path = ["//bazel/tools:go"], env = {"LEGION_GO_STDLIB": "1"}),
+    "go_stdlib": struct(
+        path = ["//bazel/tools:go"],
+        files = {"LEGION_GO_STDLIB": "//bazel/tools:go_stdlib_cache"},
+    ),
     # External builds of historical checkouts resolve the modules those checkouts name.
     "go_sdk": struct(path = ["//bazel/tools:go"]),
     "gofmt": struct(path = ["//bazel/tools:gofmt"]),

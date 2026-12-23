@@ -44,6 +44,11 @@ if [ -n "${LEGION_GO_PROXY:-}${LEGION_GO_STDLIB:-}" ]; then
     GOINSECURE='' GOENV=off GOWORK='' GOTOOLCHAIN=local GOFLAGS=-modcacherw \
     GOMODCACHE="$tmp/modcache" GOCACHE="$tmp/cache" GOPATH="$tmp/path"
   mkdir -p "$GOMODCACHE" "$GOCACHE" "$GOPATH"
+  if [[ -n "${LEGION_GO_STDLIB:-}" && -z "${LEGION_GO_PROXY:-}" ]]; then
+    stdlib_cache=$(cd "$LEGION_GO_STDLIB" && pwd -P)
+    cp -Rs "$stdlib_cache/." "$GOCACHE/"
+    date +%s > "$GOCACHE/trim.txt"
+  fi
 fi
 
 if [ -n "${LEGION_BUN_CACHE:-}" ]; then

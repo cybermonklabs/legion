@@ -87,6 +87,8 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
 The carry command, carry, check, transform and TypeScript bridge Bazel tests use tools from their runfiles.
 Bazel prepares Bun's download cache from the bridge's lockfile before the tests run.
 In the sandbox the bridge runs `bun install` against a private copy of that cache, including when the reinstall test removes TypeScript and checks that the bridge installs it again.
+Bazel also builds the pinned Go standard library once with cgo disabled.
+Tests that use `go_stdlib` start a private, writable Go cache with links to those entries; they cannot download Go modules.
 
 ## The map
 
