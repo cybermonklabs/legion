@@ -450,9 +450,11 @@ func TestATestersCompletionAtAFormerHeadGoesBackOnItsQueuedRead(t *testing.T) {
 	}
 }
 
-// seedTwoTaskCapture is a readRig's seed: CAPTURE-1 on a plan of two tasks, a at its implementer's
-// step and b at its tester's step, so the issue stands in implementing from a while b stands in
-// testing, and b's pull request 86 open at head code on b's own branch.
+// seedTwoTaskCapture is a readRig's seed: CAPTURE-1 on a plan of two running tasks, a at its
+// implementer's step and b at its tester's step, so the issue stands in implementing from a while b
+// stands in testing, and b's pull request 86 open at head code on b's own branch. A third task, m,
+// needs both and waits: an issue merges from the one task of its plan that no task needs, so the
+// loader holds a plan of two such tasks.
 func seedTwoTaskCapture(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	records := record.NewStore()
@@ -465,11 +467,14 @@ func seedTwoTaskCapture(t *testing.T, pool *store.Pool) {
 			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
 		{Issue: issue.Key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Do b.", State: record.TaskRunning,
 			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
+		{Issue: issue.Key, Generation: 1, Task: "m", PlanVersion: 1, BlockText: "Merge a and b.", Needs: []string{"a", "b"}, Merges: true,
+			State: record.TaskWaiting},
 	}
 	steps := []record.PlanStep{
 		{Issue: issue.Key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
 		{Issue: issue.Key, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
 		{Issue: issue.Key, Generation: 1, Task: "b", Position: 2, Role: "tester", Type: "testing", Agent: "tester"},
+		{Issue: issue.Key, Generation: 1, Task: "m", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
 	}
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
