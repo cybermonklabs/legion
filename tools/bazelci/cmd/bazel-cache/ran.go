@@ -13,22 +13,6 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/bep"
 )
 
-// ran is the drills' reader of a run's invocation directories: for each target an invocation
-// requested it prints failed, ran, served or local. Each argument is one invocation's directory, or
-// a job's bazel-results-* artifact, whose each directory is one invocation's (invocationDirs). It
-// reads each invocation directory through the one reader of an invocation directory
-// (bep.ReadInvocation), which refuses a compact log cut short and a pair of two invocations, and
-// judges each executed test spawn by the invocation's failure rule (analyze).
-// A test target failed where a test spawn of it failed by that
-// rule, a Playwright row that failed and passed on its retry included; it was served when its
-// TestResult has cachedRemotely, as a drill reads a served target; it is local when Bazel's
-// persistent action cache served it (cachedLocally), which a CI job's caches, empty at its start,
-// never should, so the reader names it apart and the comparison counts it as no served target; and
-// it ran otherwise. A build-only target ran when a spawn of it in the compact log executed
-// (cache_hit false), and was served otherwise. In a run of several invocations each target takes
-// the status that ranks highest across them: failed, then ran, then local, then served.
-
-// The statuses ran prints, in the order one invocation's outranks another's.
 const (
 	statusServed = "served"
 	statusLocal  = "local"
@@ -86,7 +70,6 @@ func newRan(stdout io.Writer) *cobra.Command {
 	return cmd
 }
 
-// readRan answers the status of each target the expanded invocation directories requested.
 func readRan(dirs []string) (map[string]string, error) {
 	status := map[string]string{}
 	note := func(label, s string) {
@@ -137,9 +120,6 @@ func readRan(dirs []string) (map[string]string, error) {
 	return status, nil
 }
 
-// ranInvocations answers the invocation directories that dirs stand for, in order: a directory
-// that holds no bep.json, a job's results root, stands for each invocation directory in it
-// (invocationDirs), and the root's request record is no invocation.
 func ranInvocations(dirs []string) ([]string, error) {
 	var invocations []string
 	for _, dir := range dirs {
@@ -152,9 +132,6 @@ func ranInvocations(dirs []string) ([]string, error) {
 	return invocations, nil
 }
 
-// invocationDirs answers the directory itself where it holds bep.json, and otherwise each
-// directory in it, one for each invocation of the job: a job's results root holds them beside its
-// request record, a file, which no reader of invocations reads.
 func invocationDirs(events string) ([]string, error) {
 	if _, err := os.Stat(filepath.Join(events, "bep.json")); err == nil {
 		return []string{events}, nil
@@ -175,8 +152,6 @@ func invocationDirs(events string) ([]string, error) {
 	return dirs, nil
 }
 
-// compareRan prints the difference between the targets that were not served and the list, and
-// fails on one.
 func compareRan(out io.Writer, status map[string]string, list string) error {
 	labels, err := readNativeRequested(list)
 	if err != nil {

@@ -9,10 +9,6 @@ import (
 	"time"
 )
 
-// procNetTCPFixture is /proc/net/tcp as a Linux kernel writes it, with Dispatch listening on
-// 127.0.0.1:10101 (0x2775) and 131 (0x83) connections waiting for its accept, another listener on
-// 10102 with none, and the two ends of one accepted connection to 10101: the server's end has local
-// port 10101 too, and is no LISTEN socket.
 const procNetTCPFixture = `  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
    0: 0100007F:2775 00000000:0000 0A 00000000:00000083 00:00000000 00000000  1000        0 3218795 1 0000000000000000 100 0 0 10 0
    1: 0100007F:2776 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 3218799 1 0000000000000000 100 0 0 10 0
@@ -20,7 +16,6 @@ const procNetTCPFixture = `  sl  local_address rem_address   st tx_queue rx_queu
    3: 0100007F:A2C4 0100007F:2775 01 00000000:00000000 00:00000000 00000000  1000        0 3220002 1 0000000000000000 20 4 30 10 -1
 `
 
-// procNetTCP6Fixture is /proc/net/tcp6 with one LISTEN socket on [::]:8080 (0x1F90).
 const procNetTCP6Fixture = `  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
    0: 00000000000000000000000000000000:1F90 00000000000000000000000000000000:0000 0A 00000000:00000007 00:00000000 00000000     0        0 18764 1 0000000000000000 100 0 0 10 0
 `
@@ -123,10 +118,6 @@ func TestAcceptSamplerSummarizesTheWindow(t *testing.T) {
 	}
 }
 
-// TestAcceptSamplerSaysWhyItReadNoBacklog: on a gVisor kernel the queue is not read at all, since
-// its LISTEN lines read 0 whatever waits, and the summary says so rather than holding a measured
-// 0, while the opens are still read; on a box where the port has no LISTEN socket, each reading
-// says so and so does the summary; a table shows - for either.
 func TestAcceptSamplerSaysWhyItReadNoBacklog(t *testing.T) {
 	at := time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
 	winStart, winEnd := at, at.Add(time.Hour)
