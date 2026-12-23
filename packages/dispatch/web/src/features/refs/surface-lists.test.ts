@@ -57,10 +57,9 @@ import { pairField, pairSchema, TREE_HOLDERS, TREE_PAIRS } from "../../__tests__
  * control's `label`): such a field is one only on a value reached through a property of the
  * contract whose type names a schema of its pair, a person's node under `rows`. A stored text
  * with no such tree in the generated contract is named by hand (`HAND_NAMED_TEXTS`), with where
- * its tree is or that the server sends none: one whose tree rides elsewhere - an event's under
- * its payload path, a hand-written shape's, the dashboard's own `excerptTree` - is held to a
- * call or an element of the dashboard that hands it beside that tree, and every one to staying a
- * text the contract's trees do not name.
+ * its tree is or that the server sends none. One whose tree rides elsewhere, such as an event's
+ * under its payload path, must be handed beside that tree. None may name a text the contract
+ * already trees.
  *
  * What it cannot see, since it reads each file's syntax and not its types:
  *
@@ -2306,9 +2305,14 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "tone.text",
   },
   {
-    file: `${FEATURES}/issue/PriorityControl.tsx`,
+    file: "packages/dispatch/web/src/components/list/priority.tsx",
     holds: "the priority badge's text colour, a class of the theme's badge tone",
     written: "tone.text",
+  },
+  {
+    file: "packages/dispatch/web/src/components/list/urgency.tsx",
+    holds: "the urgency notch's text colour, a class of the theme's badge tone (`URGENCY_BADGES`)",
+    written: "URGENCY_BADGES[urgency].text",
   },
   {
     file: `${FEATURES}/issue/RelatedItems.tsx`,

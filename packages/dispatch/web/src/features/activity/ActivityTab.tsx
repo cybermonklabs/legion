@@ -5,6 +5,7 @@ import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import type { UserState } from "../../api/types";
 import { heldPress } from "../../components/held-press";
+import { Timestamp } from "../../components/list/age";
 import { PinButton } from "../../components/PinButton";
 import { newDividerLine, textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -18,7 +19,6 @@ import {
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { AgentName, useAgentText } from "../refs/AgentName";
-import { Timestamp } from "../refs/Timestamp";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { ActivityLine } from "./ActivityLine";
 import { buildActivityItems, dateKey } from "./activity-model";

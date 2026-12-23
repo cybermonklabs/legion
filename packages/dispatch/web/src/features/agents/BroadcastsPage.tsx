@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { Timestamp } from "../../components/list/age";
 import { LabelPill } from "../../components/Pill";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -18,7 +19,6 @@ import { capabilityLabel } from "../conversation/delivery";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { ReferenceHostIs } from "../refs/reference-host";
-import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 

@@ -1,4 +1,4 @@
-import { spyOn } from "bun:test";
+import { type Mock, spyOn } from "bun:test";
 
 import { api } from "../api/client";
 import type { AskRead } from "../api/types";
@@ -41,27 +41,38 @@ const namedAsk = {
   route_status_reason: null,
 } as unknown as AskRead;
 
+/** The document whose map declares the ask above as `q2`, which a read names for the record a
+ *  row answers (`question_document`), and the document every other record is bound to, whose
+ *  map declares nothing. */
+export const NAMED_DOCUMENT = "the-document";
+const OTHER_DOCUMENT = "another-document";
+
 /**
  * Answers the reads a `#q2` is named through, for the text of one record alone: that record's
- * text is bound to the document `the-document`, whose map declares the ask above as `q2`, and the
- * ask's own read says what it asks. A text reads the map of its source and then the map of the
+ * text is bound to the document `NAMED_DOCUMENT`, whose map declares the ask above as `q2`, and
+ * the ask's own read says what it asks. A text whose read named its document reads that
+ * document's map alone; a text no read named reads the map of its source and then the map of the
  * document that read names (`useQuestionMap`), so the two answer the same map. Every other
- * record's text is bound to `another-document`, whose map declares nothing, so a mount that hands
+ * record's text is bound to `OTHER_DOCUMENT`, whose map declares nothing, so a mount that hands
  * its construct the wrong record, or none, leaves `#q2` as the words written - which is what each
- * row that uses this tells apart.
+ * row that uses this tells apart. `questions` is the spied read, for a row that counts it.
  */
-export function answerQuestionOf(kind: string, id: string): { restore(): void } {
+export function answerQuestionOf(
+  kind: string,
+  id: string
+): { questions: Mock<typeof api.getReferenceQuestions>; restore(): void } {
   const questions = spyOn(api, "getReferenceQuestions").mockImplementation(
     async (asked, askedId) =>
-      (asked === kind && askedId === id) || (asked === "artifact" && askedId === "the-document")
+      (asked === kind && askedId === id) || (asked === "artifact" && askedId === NAMED_DOCUMENT)
         ? {
-            document: "the-document",
+            document: NAMED_DOCUMENT,
             questions: [{ ask: NAMED_ASK_ID, block_id: "q2", reference: NAMED_ASK }],
           }
-        : { document: "another-document", questions: [] }
+        : { document: OTHER_DOCUMENT, questions: [] }
   );
   const ask = spyOn(api, "getAsk").mockResolvedValue(namedAsk);
   return {
+    questions,
     restore: () => {
       questions.mockRestore();
       ask.mockRestore();

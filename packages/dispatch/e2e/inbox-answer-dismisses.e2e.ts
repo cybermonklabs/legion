@@ -587,8 +587,10 @@ test("the focus after an own Answer goes to the column's own stop, and after an 
     await page.keyboard.press("l");
     await expect(paneScroller(page)).toBeFocused();
     const box = pane.getByRole("textbox", { name: "Reply" });
-    // The Tab waits for the thread's Reply box, as for the ask's options above.
+    // The pane's stop can hold focus before the scoped read mounts its composer.
     await expect(box).toBeVisible();
+    await expect(box).toBeEditable();
+    await expect(paneScroller(page)).toBeFocused();
     await tabWalk(page, 40)(box, "Tab reaches the reply box");
     await page.keyboard.type("Then I take it from six.");
     // The reply box's own Send, which reads "Sending…" while its write is out.

@@ -189,7 +189,7 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 	// lets the partial index asks_open (0001) pick the candidates out of every ask of the
 	// instance, and the node, the state every row here shows (scanAskRead), decides (R3). An
 	// owner's lists by state read one owner's asks through that owner's own index and pick by the
-	// node alone (listIssueAsksQueryOpen); the Inbox reads every owner's, which without the row's
+	// node alone (readerIssueAsksQueryOpen); the Inbox reads every owner's, which without the row's
 	// test would probe the node of every ask stored. At a cut the asks shadow names no node, so
 	// the shadow's state decides.
 	//
@@ -204,7 +204,9 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 	// row leaves its snooze out (inboxAtTheCut). An ask whose person rests on a project default
 	// that the records at the cut do not give has no person at the cut, which is neither the
 	// filter's person nor nobody, so it is in no ?assignee= answer.
-	// Bind no snooze login for an as-of read, because it has no snooze join.
+	//
+	// Bind no snooze login for an as-of read, because it has no snooze join. Bind the caller's
+	// visibility argument last for the document each row's text resolves against.
 	_, atCut := asof.CutFrom(ctx)
 	args := []any{project, assigneeMode, assigneeLogin, credential}
 	snoozeColumn, snoozeJoin := `null::timestamptz`, ``
@@ -213,6 +215,8 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 		snoozeColumn, snoozeJoin = `sn.snoozed_until`, `
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $5`
 	}
+	args = append(args, refs.VisibilityArg(caller))
+	scopeColumn := askReaderScopeColumn(len(args))
 	listed := inboxsql.InboxListedAsks("$1", inboxViewer)
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -229,7 +233,7 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 		), `+refs.IssuePriorityTerms+`
 		select `+inboxsql.AskReadColumns+`,
 		       i.key, i.title, i.assignee, i.priority, `+refs.IssuePriorityColumns+`,
-		       ar.project_key, ar.slug, ar.name, `+snoozeColumn+`
+		       ar.project_key, ar.slug, ar.name, `+snoozeColumn+`, `+scopeColumn+`
 		`+inboxsql.AskReadFrom+`
 		`+refs.IssuePriorityJoin+snoozeJoin+`
 		where `+listed+`
@@ -245,13 +249,15 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 	defer rows.Close()
 	asks := []inboxAsk{}
 	for rows.Next() {
-		ask, err := scanInboxAsk(rows)
+		var scope *string
+		ask, err := scanInboxAsk(rows, &scope)
 		if err != nil {
 			return nil, err
 		}
 		if atCut && assigneeMode != "" && ask.WaitingOnPerson == "" {
 			continue
 		}
+		ask.Scope = model.ScopeNamed(scope)
 		asks = append(asks, ask)
 	}
 	if err := rows.Err(); err != nil {

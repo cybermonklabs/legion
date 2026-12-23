@@ -230,9 +230,10 @@ func newAskRewriteRead(rewrite *model.TextRewrite, reader *displayTreeReader) *a
 }
 
 // shapedAsk is an ask as the dashboard reads it: the ask, with the trees of its question,
-// options, answer, resolution and the original wording of a rewrite. It is not called askRead,
-// which is main's own name for the body GET /api/v1/asks/{id} answers (asks.go), exactly as
-// shapedMessage is not called messageRead.
+// options, answer, resolution and the original wording of a rewrite, and the document its texts'
+// `#id`s resolve against for the read's reader (model.NamedDocument), absent on a write's answer.
+// It is not called askRead, which is main's own name for the body GET /api/v1/asks/{id} answers
+// (asks.go), exactly as shapedMessage is not called messageRead.
 type shapedAsk struct {
 	model.Ask
 	Rewrite      *askRewriteRead                     `json:"rewrite,omitempty"`
@@ -240,6 +241,7 @@ type shapedAsk struct {
 	Options      []askOptionRead                     `json:"options"`
 	Answer       *displaymodel.AskAnswerWithTree     `json:"answer"`
 	Resolution   *displaymodel.AskResolutionWithTree `json:"resolution,omitempty"`
+	model.NamedDocument
 }
 
 // shape rebuilds the shadowing fields from the ask they stand in front of, and registers each of
@@ -254,6 +256,7 @@ func (a *shapedAsk) shape(reader *displayTreeReader) {
 	a.Answer = askAnswerWithTree(a.Ask.Answer)
 	a.Resolution = askResolutionWithTree(a.Ask.Resolution)
 	a.Rewrite = newAskRewriteRead(a.Ask.Rewrite, reader)
+	a.NamedDocument = model.NamedDocumentOf(a.Scope)
 	registerAskTexts(reader, texttrees.AskContentOf(a.Ask), a.treeField)
 	registerChosenLabels(reader, a.Answer)
 }
@@ -398,10 +401,13 @@ func askWordingTreeField(question *displaymodel.DisplayTree, options []askOption
 	return askOptionTreeField(options, text)
 }
 
-// replyBlockRead is the block a reply answers, with the tree of the excerpt it stored.
+// replyBlockRead is the block a reply answers, with the tree of the excerpt it stored and the
+// document a `#id` in that excerpt resolves against for the read's reader: the scope of the item
+// holding the block (model.ReplyBlock.Scope), which need not be the reply's own.
 type replyBlockRead struct {
 	model.ReplyBlock
 	TextTree displaymodel.DisplayTree `json:"text_tree,omitempty"`
+	model.NamedDocument
 }
 
 // newReplyBlockRead is the block a reply answers shaped for the dashboard, nil for a reply that
@@ -414,7 +420,7 @@ func newReplyBlockRead(block *model.ReplyBlock, reader *displayTreeReader) *repl
 	if block == nil {
 		return nil
 	}
-	read := &replyBlockRead{ReplyBlock: *block}
+	read := &replyBlockRead{ReplyBlock: *block, NamedDocument: model.NamedDocumentOf(block.Scope)}
 	owner, excerpt := replyBlockOwner(block.Node), block.Text
 	if itemBodyBlock(owner) {
 		excerpt = pmdoc.PieceMarkdown(excerpt)
@@ -423,13 +429,16 @@ func newReplyBlockRead(block *model.ReplyBlock, reader *displayTreeReader) *repl
 	return read
 }
 
-// shapedComment is a comment as the dashboard reads it: the comment, the tree of its body, and
-// the block it answers carrying the tree of that block's excerpt. It is named as shapedMessage
-// is, and for the same reason: commentRead is the body GET /api/v1/comments/{id} answers.
+// shapedComment is a comment as the dashboard reads it: the comment, the tree of its body, the
+// block it answers carrying the tree of that block's excerpt, and the document its body's `#id`s
+// resolve against for the read's reader (model.NamedDocument), absent on a write's answer. It is
+// named as shapedMessage is, and for the same reason: commentRead is the body GET
+// /api/v1/comments/{id} answers.
 type shapedComment struct {
 	model.Comment
 	BodyTree   displaymodel.DisplayTree `json:"body_tree,omitempty"`
 	ReplyBlock *replyBlockRead          `json:"reply_block"`
+	model.NamedDocument
 }
 
 // shape rebuilds the shadowing fields from the comment and registers its texts with the
@@ -438,6 +447,7 @@ type shapedComment struct {
 // block (newReplyBlockRead).
 func (c *shapedComment) shape(reader *displayTreeReader) {
 	c.ReplyBlock = newReplyBlockRead(c.Comment.ReplyBlock, reader)
+	c.NamedDocument = model.NamedDocumentOf(c.Scope)
 	reader.body(&c.BodyTree, c.Comment.Body)
 }
 
@@ -471,12 +481,14 @@ type shapedMessage struct {
 	model.Message
 	BodyTree   displaymodel.DisplayTree `json:"body_tree,omitempty"`
 	ReplyBlock *replyBlockRead          `json:"reply_block"`
+	model.NamedDocument
 }
 
 // shape rebuilds the shadowing fields from the message and registers its texts with the
 // request's reader, each in its mode as a comment's are (shapedComment.shape).
 func (m *shapedMessage) shape(reader *displayTreeReader) {
 	m.ReplyBlock = newReplyBlockRead(m.Message.ReplyBlock, reader)
+	m.NamedDocument = model.NamedDocumentOf(m.Scope)
 	reader.body(&m.BodyTree, m.Message.Body)
 }
 

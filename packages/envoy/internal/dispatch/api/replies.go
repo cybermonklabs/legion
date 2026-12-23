@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -138,16 +139,18 @@ const myRepliesDismissedCut = `
 		order by u.dismissed_at desc, u.thread_id desc
 		limit $5`
 
+// Each page statement binds the reader's credential last, after its cursor where it has one, for
+// the scopes inboxsql.MyRepliesPageRestFor reads (readMyReplies).
 var (
-	myRepliesPageQuery      = myRepliesPage + inboxsql.MyRepliesUnread + myRepliesVisible + myRepliesPageCut + myRepliesPageRows + inboxsql.MyRepliesPageRest
-	myRepliesInboxPageQuery = myRepliesPage + inboxsql.MyRepliesInbox + myRepliesVisible + myRepliesPageCut + myRepliesPageRows + inboxsql.MyRepliesPageRest
+	myRepliesPageQuery      = myRepliesPage + inboxsql.MyRepliesUnread + myRepliesVisible + myRepliesPageCut + myRepliesPageRows + inboxsql.MyRepliesPageRestFor("$6")
+	myRepliesInboxPageQuery = myRepliesPage + inboxsql.MyRepliesInbox + myRepliesVisible + myRepliesPageCut + myRepliesPageRows + inboxsql.MyRepliesPageRestFor("$6")
 	// The Dismissed view's first page and the page that follows a cursor, two statements for the
 	// reason the states are three: a cursor behind a parameter is a filter, not an index
 	// condition.
 	myRepliesDismissedPageQuery = myRepliesPage + inboxsql.MyRepliesDismissed + myRepliesVisible +
-		myRepliesDismissedCut + myRepliesPageRows + inboxsql.MyRepliesPageRest
+		myRepliesDismissedCut + myRepliesPageRows + inboxsql.MyRepliesPageRestFor("$6")
 	myRepliesDismissedFromQuery = myRepliesPage + inboxsql.MyRepliesDismissed + myRepliesVisible + myRepliesDismissedCursor +
-		myRepliesDismissedCut + myRepliesPageRows + inboxsql.MyRepliesPageRest
+		myRepliesDismissedCut + myRepliesPageRows + inboxsql.MyRepliesPageRestFor("$8")
 )
 
 // The Dismissed view read forward from an after, which /api/v2's GET /me/threads alone names (a
@@ -176,14 +179,33 @@ func dismissedAbove(markColumn, idColumn string, first int) string {
 }
 
 // myRepliesDismissedForwardQuery is the Reply half's page of the Dismissed view read forward from
-// an after, below before where it is given.
+// an after, below before where it is given. The after binds the two parameters after the cursor,
+// and the reader's credential the one after those. Both statements are built once
+// (myRepliesDismissedForwardFrom, myRepliesDismissedForwardBelow), since each row's scopes make
+// them long.
 func myRepliesDismissedForwardQuery(before *myRepliesCursor) string {
-	query, next := myRepliesPage+inboxsql.MyRepliesDismissed+myRepliesVisible, 6
 	if before != nil {
+		return myRepliesDismissedForwardBelow
+	}
+	return myRepliesDismissedForwardFrom
+}
+
+// myRepliesDismissedForwardFrom and myRepliesDismissedForwardBelow are
+// myRepliesDismissedForwardQuery's statements without and with a before.
+var (
+	myRepliesDismissedForwardFrom  = myRepliesDismissedForward(false)
+	myRepliesDismissedForwardBelow = myRepliesDismissedForward(true)
+)
+
+// myRepliesDismissedForward builds myRepliesDismissedForwardQuery's statement, below a before
+// where below is true.
+func myRepliesDismissedForward(below bool) string {
+	query, next := myRepliesPage+inboxsql.MyRepliesDismissed+myRepliesVisible, 6
+	if below {
 		query, next = query+myRepliesDismissedCursor, 8
 	}
 	return query + dismissedAbove("u.dismissed_at", "u.thread_id", next) + myRepliesDismissedForwardCut +
-		myRepliesPageRows + inboxsql.MyRepliesPageRest
+		myRepliesPageRows + inboxsql.MyRepliesPageRestFor("$"+strconv.Itoa(next+2))
 }
 
 // myAgentDismissedForwardQuery is the Agent half's page of the Dismissed view read forward from an
@@ -583,7 +605,9 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 			}
 			response.Total += total
 		}
-		replyRows, err := s.readMyReplyRows(ctx, tx, pageQuery, withAfter(myRepliesPageArgs(args, reach, from), after))
+		// The reader's credential binds last, for each row's scopes (inboxsql.MyRepliesPageRestFor).
+		replyArgs := append(withAfter(myRepliesPageArgs(args, reach, from), after), refs.VisibilityArg(caller))
+		replyRows, err := s.readMyReplyRows(ctx, tx, pageQuery, replyArgs)
 		if err != nil {
 			return displaymodel.MyRepliesResponse{}, err
 		}
@@ -792,9 +816,9 @@ func (s *server) readMyReplyRows(
 	return read, nil
 }
 
-// scanMyReplyRow reads one row of a Reply page (inboxsql.MyRepliesPageRest), its subject and its
-// reply's first line cut against origins, and says whether the row's newest write by somebody else
-// is its ask's answer, which answerReply then reads off the ask.
+// scanMyReplyRow reads one row of a Reply page, including its two text scopes. It cuts the subject
+// and reply's first line against origins and reports whether the newest write by somebody else
+// is the ask's answer, which answerReply reads off the ask.
 func scanMyReplyRow(scanned pgx.Row, origins text.Origins) (displaymodel.MyReplyRow, bool, error) {
 	var row displaymodel.MyReplyRow
 	var issueKey, issueTitle, project, slug, name, replyID, askType *string
@@ -807,13 +831,14 @@ func scanMyReplyRow(scanned pgx.Row, origins text.Origins) (displaymodel.MyReply
 	// The version is a Reply row's alone, so this scan is the one place that sets it: an
 	// Agent row carries none and sends none (displaymodel.MyReplyRow.Version).
 	var version int64
+	var rootScope, replyScope *string
 	if err := scanned.Scan(
 		&row.ThreadID, &row.Kind, &row.Ref,
 		&issueKey, &issueTitle, &project, &slug, &name,
 		&subject, &subjectEditedAt, &subjectDeletedAt, &subjectDeletedBy,
 		&replyID, &answerWrite, &author, &body, &replyDeletedAt, &replyDeletedBy, &row.Reply.CreatedAt,
 		&row.Priority, &row.ResolvedPriority, &row.PriorityFrom, &projectKey, &readThrough, &row.Unread, &row.UnreadCount, &anchor,
-		&row.DismissedAt, &version, &rootAuthor, &askType,
+		&row.DismissedAt, &version, &rootAuthor, &askType, &rootScope, &replyScope,
 	); err != nil {
 		return displaymodel.MyReplyRow{}, false, fmt.Errorf("scan my reply: %w", err)
 	}
@@ -863,6 +888,8 @@ func scanMyReplyRow(scanned pgx.Row, origins text.Origins) (displaymodel.MyReply
 		row.Anchor = &value
 	}
 	row.Reply.FirstLine, _ = refs.FirstLine(body, origins)
+	row.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(rootScope))
+	row.Reply.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(replyScope))
 	return row, answerWrite, nil
 }
 

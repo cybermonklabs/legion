@@ -10,14 +10,14 @@
  *
  * Two tables are other files', and this list reads them where they are (`ASK_SHARED_WORDS`): how
  * a closed question was closed, `refs/actor.ts`'s `ASK_RESOLUTION_WORDS`, which the issue page's
- * list reads too, and each urgency's word, `inbox/ask-urgency.ts`'s `URGENCY_LABELS`. So does one
+ * list reads too, and each urgency's word, `components/list/urgency-words.ts`'s `URGENCY_LABELS`. So does one
  * word: an empty box's refusal, which every box that sends a draft shares
  * (`inbox/draft-store.ts`).
  *
  * This file, as every file under `features/ask-body/`, imports no file under
  * `features/issue-page/` (R22).
  */
-import { URGENCY_LABELS } from "../inbox/ask-urgency";
+import { URGENCY_LABELS } from "../../components/list/urgency-words";
 import { EMPTY_DRAFT_REFUSAL } from "../inbox/draft-store";
 import { ASK_RESOLUTION_WORDS } from "../refs/actor";
 import { stillSendingText } from "../writes/write-words";
@@ -59,9 +59,8 @@ export const ASK_LINE_WORDS = Object.freeze({
     open: "Open",
     resolved: ASK_RESOLUTION_WORDS.resolved,
   } as const),
-  /** The urgency words the first line draws beside the kind (R17), only for an ask so urgent it
-   *  carries one: the card's notch's words for those urgencies (`URGENCY_LABELS`). An ask of
-   *  urgency `low` or `med` draws none. */
+  /** The inline urgency words the first line draws beside the kind (R17), from `URGENCY_LABELS`.
+   *  Only `blocking` and `high` draw one; an ask of urgency `low` or `med` draws none. */
   urgency: Object.freeze({
     blocking: URGENCY_LABELS.blocking,
     high: URGENCY_LABELS.high,

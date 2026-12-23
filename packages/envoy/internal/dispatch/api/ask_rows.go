@@ -55,6 +55,20 @@ func askWaitingOnPerson(ctx context.Context, q queryer, owner owner, askedOf *st
 	return person, nil
 }
 
+// askReaderScopeColumn is the document the texts of the ask aliased a resolve against for the
+// reader whose credential the placeholder $n binds (refs.ScopeColumn), which every read of asks
+// that answers its reader selects last, after inboxsql.AskReadColumns and the columns of its own, and scans
+// into the ask's Scope. Each placeholder is rendered once (askReaderScopeColumns), so a read
+// renders none of it. It is not askScopeColumn, the scope for no reader an ask.* event and a
+// /api/v2 ask row name as scope_artifact_id.
+func askReaderScopeColumn(n int) string {
+	return askReaderScopeColumns.at(n)
+}
+
+// askReaderScopeColumns is askReaderScopeColumn at each placeholder a read binds its reader at
+// (readerSQL).
+var askReaderScopeColumns = newReaderSQL(func(param string) string { return refs.ScopeColumn("ask", "a.id", param) })
+
 // askSearchTextOf is the text of the ask aliased ask that a search hit shows (search's txt
 // lateral) and an answer is given to read for the hit (goingItemTextQuery): its question, a space,
 // and ask_search_suffix of its options and of its answer as its node holds it

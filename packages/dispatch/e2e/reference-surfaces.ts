@@ -2,7 +2,7 @@ import { DISPATCH_TEXT_REFERENCES } from "@legion/contracts";
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import type { Issue } from "../web/src/api/types";
-import { statusGlyph } from "../web/src/components/status-glyph";
+import { statusGlyph } from "../web/src/components/list/status-glyph";
 import { statusText } from "../web/src/features/project/board-model";
 import { type FakeSession, openAgents, setLiveSessions } from "./agents";
 import {
