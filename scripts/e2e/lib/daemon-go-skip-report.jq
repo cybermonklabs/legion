@@ -21,11 +21,23 @@ then error("no database skip verdict for Envoy step")
 elif any($check.tests[]; valid_detail | not) then error("malformed Envoy skip detail")
 else
   ([$check.tests[] | select(.disposition != "opt-in") | [.package, .test]] | sort) as $reported |
-  ([inputs | select(type == "object" and .Action == "skip" and (.Test | type == "string")) | [.Package, .Test]] | sort) as $observed |
-  if $reported != $observed then error("no Envoy skip detail matching the Go log")
-  else $check | .tests |= map(. + {
-    message: describe,
-    blocking: (.disposition == "rejected" or .disposition == "unverified" or
-      (.disposition == "opt-in-skip" and ($whole | not) and (.test | contains("/") | not)))
-  }) end
+  (reduce inputs as $e ({skips: [], marked: {}, not_run: {}};
+    if ($e | type) != "object" or ($e.Test | type) != "string" or ($e.Package | type) != "string" then .
+    elif $e.Action == "run" then del(.marked[$e.Package][$e.Test])
+    elif $e.Action == "attr" and $e.Key == "legion.not_run" and $e.Value == "image-helper-absent" then
+      .marked[$e.Package][$e.Test] = true
+    elif $e.Action == "skip" then
+      .skips += [[$e.Package, $e.Test]] |
+      if .marked[$e.Package][$e.Test] then .not_run[$e.Package][$e.Test] = true else . end
+    else . end)) as $events |
+  if $reported != ($events.skips | sort) then error("no Envoy skip detail matching the Go log")
+  else $check | .tests |= map(
+    if .disposition != "opt-in" and $events.not_run[.package][.test] then
+      . + {message: "NOT RUN \(.test) packages=\(.package): needs an image helper.", blocking: false}
+    else . + {
+      message: describe,
+      blocking: (.disposition == "rejected" or .disposition == "unverified" or
+        (.disposition == "opt-in-skip" and ($whole | not) and (.test | contains("/") | not)))
+    } end)
+  end
 end

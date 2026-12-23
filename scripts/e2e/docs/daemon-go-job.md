@@ -15,7 +15,8 @@ Three differences remain:
 
 - The sidecars keep dynamic shared memory in `/dev/shm` (`posix`), where `pg_server.sh` sets `dynamic_shared_memory_type=mmap`.
 
-- Bazel's `postgres_bun` service runs on a separate server. The Job gives those tests a separate 4,096-iteration login on its primary server.
+- Bazel's `postgres_bun` service runs on a separate server.
+  The Job gives those tests a separate 4,096-iteration login on its primary server.
 
 Before the first step, the Job reads each setting back and checks that the role is a superuser.
 A mismatched setting or a role that is not a superuser stops the Job before it reports a test verdict.
@@ -165,7 +166,7 @@ A server that does not build stops the client with exit 2 before it uploads the 
 `--env LEGION_NAME=value` exports a value to each step and records it in `run.json`.
 Do not pass credentials through `--env`.
 The values are stored in the Job specification, the bucket's input `config.json` and `run.json`, and the output directory's `job.yaml`, `config.json` and `run.json`.
-The runner owns `LEGION_TEST_PG_DSN`, `LEGION_E2E_PG_DSN`, `LEGION_GO_JOB_ARTIFACTS`, `LEGION_TEST_NATS_URL`, `LEGION_TEST_NATS_MONITOR_URL`, `LEGION_TEST_NATS_IMAGE_HELPER` and `LEGION_PREPUSH_STRACE`; `--env` refuses those names.
+The runner owns `LEGION_TEST_PG_DSN`, `LEGION_E2E_PG_DSN`, `LEGION_GO_JOB_ARTIFACTS`, `LEGION_TEST_NATS_URL`, `LEGION_TEST_NATS_MONITOR_URL`, `LEGION_TEST_NATS_IMAGE_HELPER`, `LEGION_TEST_IMAGE_HELPER_ABSENT` and `LEGION_PREPUSH_STRACE`; `--env` refuses those names.
 Tests may write files to `LEGION_GO_JOB_ARTIFACTS` for collection.
 `--image` selects a worker image by digest.
 `--timeout` sets the Go test timeout for each package's test binary (default `60m`).
@@ -220,7 +221,7 @@ The Job records one disposition per skip in `run.json` under `database_skip_chec
 The Envoy subtest skip counts come from those same skip records.
 A failing or missing named test, a nonzero Go exit, or a checker error makes the verdict fail.
 Otherwise a skip verdict names the tests and subtests that skipped: `VERDICT skip tests=<comma-separated names>`.
-If CI-only tests did not run, that verdict also reports their count as `not_run=<count>`, and the client returns 4 even if the other tests passed.
+If tests could not run, that verdict also reports their count as `not_run=<count>`, and the client returns 4 even if the other tests passed.
 
 When the tested tree has no `packages/envoy/scripts/database-skips.sh`, the client names the missing file once and says the Envoy database skip rule is not applied.
 The Job still reports skipped tests and counts skipped subtests, but a skipped subtest does not change its passing parent's verdict.
@@ -229,6 +230,10 @@ The runner reads the top-level test events from `go test -json`.
 For a named step, the runner reports the worst result among packages that emitted an event: fail, then skip, then pass.
 A name with no terminal event is missing unless it was CI-only.
 `verdict.tsv` records CI-only names as `NOT_RUN`.
+With `--no-nats`, a daemon test or subtest that needs the missing NATS image helper marks itself as not run.
+A reported test with that mark is `NOT_RUN` only if its parent test finished without a failure.
+A failed test or subtest still makes the verdict fail.
+A mark does not count as a terminal event for an unfinished parent.
 A whole-package step requires one terminal result per inventoried test from Go's own package import path, except tests recorded as CI-only in `run.json`.
 An empty whole-package inventory or an extra, duplicate, or wrong-package result stops the Job without a verdict.
 The client checks the returned step and inventory before writing `verdict.tsv` to the output directory.

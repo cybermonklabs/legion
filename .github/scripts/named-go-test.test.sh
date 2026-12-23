@@ -210,6 +210,53 @@ check 'reports MISSING only after a successful package exit' "$(is "$(field '.ve
 
 cat > "$log" <<'JSON'
 {"Action":"start","Package":"example.com/module/pkg"}
+{"Action":"run","Package":"example.com/module/pkg","Test":"TestNeedsHelper"}
+{"Action":"run","Package":"example.com/module/pkg","Test":"TestNeedsHelper/child"}
+{"Action":"attr","Package":"example.com/module/pkg","Test":"TestNeedsHelper/child","Key":"legion.not_run","Value":"image-helper-absent"}
+{"Action":"skip","Package":"example.com/module/pkg","Test":"TestNeedsHelper/child"}
+{"Action":"pass","Package":"example.com/module/pkg","Test":"TestNeedsHelper"}
+{"Action":"pass","Package":"example.com/module/pkg"}
+JSON
+cp "$log" "$work/marked.jsonl"
+report TestNeedsHelper 0
+check 'a marked missing helper is NOT_RUN and exits 4' \
+  "$(is "$status:$(field '.verdict + ":" + .tests.TestNeedsHelper')" 4:SKIP:NOT_RUN)"
+check 'the summary names the test that could not run and its missing helper' \
+  "$(contains "$(< "$evidence/summary.md")" 'TestNeedsHelper.*image helper')"
+
+jq -c 'if .Action == "skip" then .Action = "pass" else . end' "$work/marked.jsonl" > "$log"
+report TestNeedsHelper 0
+check 'an attribute without a skip does not change a pass' \
+  "$(is "$status:$(field '.verdict + ":" + .tests.TestNeedsHelper')" 0:PASS:PASS)"
+
+jq -c 'select(.Action == "run" or .Action == "pass") |
+  select(.Test == "TestNeedsHelper") | .Package = "example.com/module/other"' "$work/marked.jsonl" >> "$log"
+cat "$work/marked.jsonl" >> "$log"
+bash -c 'source "$1"; daemon_go_results "$2" '"'"'["TestNeedsHelper"]'"'"' example.com/module' _ \
+  "$here/../../scripts/e2e/lib/daemon-go-job-run.sh" "$log" > "$work/two-packages.tsv"
+check 'the non-run reason applies only to the same-named test that did not run' \
+  "$(is "$(< "$work/two-packages.tsv")" $'TestNeedsHelper\tNOT_RUN\t./pkg\t0')"
+
+jq -c 'select(.Action != "pass")' "$work/marked.jsonl" > "$log"
+printf '%s\n' '{"Action":"fail","Package":"example.com/module/pkg"}' >> "$log"
+report TestNeedsHelper 1
+check 'a marked skip cannot complete a parent with no terminal event' \
+  "$(is "$status:$(field '.verdict + ":" + .tests.TestNeedsHelper')" 1:ERROR:ERROR)"
+
+jq -c '
+  if .Action == "pass" then
+    if .Test then
+      (. + {Action:"run",Test:"TestNeedsHelper/failing"}), (. + {Action:"fail",Test:"TestNeedsHelper/failing"})
+    else .Action = "fail" end
+  else . end
+' "$work/marked.jsonl" > "$log"
+bash -c 'source "$1"; daemon_go_results "$2" '"'"'["TestNeedsHelper"]'"'"' example.com/module' _ \
+  "$here/../../scripts/e2e/lib/daemon-go-job-run.sh" "$log" > "$work/failing-child.tsv"
+check 'a failing sibling wins over a marked skip even without a terminal parent' \
+  "$(contains "$(< "$work/failing-child.tsv")" $'^TestNeedsHelper\tFAIL\t')"
+
+cat > "$log" <<'JSON'
+{"Action":"start","Package":"example.com/module/pkg"}
 {"Action":"run","Package":"example.com/module/pkg","Test":"TestFailed"}
 {"Action":"fail","Package":"example.com/module/pkg","Test":"TestFailed","Elapsed":0}
 {"Action":"fail","Package":"example.com/module/pkg","Elapsed":0.001}
@@ -283,6 +330,19 @@ check 'an unallowed Envoy subtest skip cannot pass the hosted run' \
   "$(is "$status:$(field '.verdict + ":" + .tests.TestPassed')" 4:SKIP:SKIP)"
 check 'the hosted verdict names the skipped subtest and its reason' \
   "$(contains "$out" '^SKIP TestPassed/database .*test fixture is unavailable$')"
+
+cp "$log" "$work/envoy-ordinary-skip.jsonl"
+jq -c '
+  if .Action == "skip" then (. + {Action:"attr",Key:"legion.not_run",Value:"image-helper-absent"}), .
+  else . end
+' "$log" > "$work/envoy-missing-helper.jsonl"
+cp "$work/envoy-missing-helper.jsonl" "$log"
+report TestPassed 0 packages/envoy
+check 'Envoy skip validation does not turn a missing helper into an ordinary skip' \
+  "$(is "$status:$(field '.verdict + ":" + .tests.TestPassed')" 4:SKIP:NOT_RUN)"
+check 'Envoy reports the verified missing helper, not an ordinary skip' \
+  "$(contains "$out" '^NOT RUN TestPassed/database .*image helper')"
+cp "$work/envoy-ordinary-skip.jsonl" "$log"
 
 mkdir "$work/malformed-policy-bin"
 cat > "$work/malformed-policy-bin/python3" <<'SH'

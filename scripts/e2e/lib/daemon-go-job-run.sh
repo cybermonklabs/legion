@@ -14,32 +14,53 @@ daemon_go_results() {
       if . == $module then "."
       elif startswith($module + "/") then "./" + .[(($module | length) + 1):]
       else . end;
-    (reduce inputs as $event ({results:{}, skipped:{}};
+    (reduce inputs as $event ({results:{}, skipped:{}, marked:{}};
       if ($event | type) != "object" or ($event.Test | type) != "string" or
-         (["pass", "skip", "fail"] | index($event.Action)) == null
+         (["run", "attr", "pass", "skip", "fail"] | index($event.Action)) == null
       then .
-      elif $package != "" and $event.Package != $package
+      elif $package != "" and $event.Package != $package and
+           (["pass", "skip", "fail"] | index($event.Action)) != null
       then error("Go reported a terminal event from the wrong package: \($event.Test) from \($event.Package), expected \($package)")
       elif ($event.Package | type) != "string"
       then .
-      elif $event.Test | contains("/")
-      then ($event.Test | split("/")[0]) as $name |
-        if $count_skips and $event.Action == "skip" and $wanted[$name] != null then .skipped[$name] += 1 else . end
-      elif $wanted[$event.Test] == null
-      then if $package != "" then error("Go ran tests outside the whole-package inventory: \($event.Test)") else . end
-      elif $package != "" and .results[$event.Test] != null
-      then error("Go reported a duplicate terminal event: \($event.Test)")
       else
-        (if $event.Action == "fail" then 3 elif $event.Action == "skip" then 2 else 1 end) as $rank |
-        .results[$event.Test][$event.Package] = ([.results[$event.Test][$event.Package] // 0, $rank] | max)
+        $event.Package as $pkg |
+        $event.Test as $test |
+        ($test | split("/")[0]) as $name |
+        if $wanted[$name] == null then
+          if $package != "" and $test == $name and (["pass", "skip", "fail"] | index($event.Action)) != null
+          then error("Go ran tests outside the whole-package inventory: \($test)") else . end
+        elif $event.Action == "run" then del(.marked[$pkg][$test])
+        elif $event.Action == "attr" then
+          if $event.Key == "legion.not_run" and $event.Value == "image-helper-absent"
+          then .marked[$pkg][$test] = true else . end
+        else
+          ($event.Action == "skip" and .marked[$pkg][$test] == true) as $not_run |
+          if $test != $name then
+            if $event.Action == "fail" then .results[$name][$pkg].failed = true
+            elif $not_run then .results[$name][$pkg].not_run = true
+            elif $count_skips and $event.Action == "skip" then .skipped[$name] += 1
+            else . end
+          elif $package != "" and .results[$name][$pkg].terminal != null then
+            error("Go reported a duplicate terminal event: \($test)")
+          else
+            (if $event.Action == "fail" then 5 elif $event.Action == "skip" then 2 else 1 end) as $rank |
+            .results[$name][$pkg].terminal |= ([. // 0, $rank] | max) |
+            if $not_run then .results[$name][$pkg].not_run = true else . end
+          end
+        end
       end)) as $out |
     $names[] as $name |
     ($out.results[$name] // {}) as $packages |
     ($ci_only[0][$name] // [] | map(.package)) as $blocked |
-    ([$packages[]] | max // (if $blocked == [] then 0 else 4 end)) as $rank |
-    ($packages | keys | map(package_name)) as $ran |
-    (if $rank == 4 then $blocked elif $ran == [] then ["none"] else $ran end | sort | join(",")) as $where |
-    [$name, (["MISSING", "PASS", "SKIP", "FAIL", "NOT_RUN"][$rank]), $where, ($out.skipped[$name] // 0)] | @tsv
+    ([$packages[] |
+      if .failed or .terminal == 5 then 5
+      elif .terminal == null then 4
+      elif .not_run then 3
+      else .terminal end] | max // (if $blocked == [] then 0 else 3 end)) as $rank |
+    ($packages | to_entries | map(select($rank != 3 or .value.not_run) | .key | package_name)) as $ran |
+    (if $ran != [] then $ran elif $rank == 3 then $blocked else ["none"] end | sort | join(",")) as $where |
+    [$name, (["MISSING", "PASS", "SKIP", "NOT_RUN", "MISSING", "FAIL"][$rank]), $where, ($out.skipped[$name] // 0)] | @tsv
   ' "$log"
 }
 
@@ -301,9 +322,11 @@ daemon_go_main() {
     return 3
   fi
   export CGO_ENABLED=1
+  unset LEGION_TEST_IMAGE_HELPER_ABSENT
   local -a package_parallel=() runfiles=()
-  local daemon_helper='' go_helper=''
-  if [ "$(jq -r '.nats' "$config")" = true ]; then
+  local daemon_helper='' go_helper='' nats
+  nats=$(jq -er '.nats | tostring' "$config") || return 3
+  if [ "$nats" = true ]; then
     package_parallel=(-p 1)
     daemon_go_nats_server "$scratch/bin" "$config" || return 3
     if jq -e 'any(.steps[]; .dir == "packages/daemon")' "$config" >/dev/null; then
@@ -352,6 +375,8 @@ daemon_go_main() {
     runfiles=()
     if [ "$dir" = packages/daemon ] && [ -n "$daemon_helper" ]; then
       runfiles=("RUNFILES_DIR=${daemon_helper%/*}" "LEGION_TEST_NATS_IMAGE_HELPER=${daemon_helper##*/}")
+    elif [ "$dir" = packages/daemon ] && [ "$nats" = false ]; then
+      runfiles=(LEGION_TEST_IMAGE_HELPER_ABSENT=not-run)
     elif [ "$dir" != packages/daemon ] && [ -n "$go_helper" ]; then
       runfiles=("LEGION_TEST_NATS_IMAGE_HELPER=$go_helper")
     fi
