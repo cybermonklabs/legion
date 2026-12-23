@@ -4,6 +4,8 @@ import Engine.Proofs.R9.TerminalLifetime
 import Engine.Proofs.R9A.AuthoredStart
 import Engine.Proofs.R9A.FreshStart
 import Engine.Proofs.R9ADelivery.RunWindow
+import Engine.Proofs.R9ADelivery.InitialDrain
+import Engine.Proofs.R9ADelivery.DrainAlignment
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -164,5 +166,79 @@ theorem runningLegacyArchitectHasInstallingSwitch (r : Runner Original) (b : Bou
 
 #print axioms runningArchitectHasNativeLaunch
 #print axioms runningLegacyArchitectHasInstallingSwitch
+
+private theorem nativeOwnershipFromGeneration {s : RuleRunner.State} {key : EscalationKey} {epoch : Nat}
+    (generation : ActiveIssueGenerationAt s key.issue .a2 epoch) (current : (timed s).current key) :
+    RuleRunner.nativeDeciderOwns s.native.drain (timed s) key := by
+  obtain ⟨⟨row, found, stamp, mode⟩, active, aligned⟩ := generation
+  obtain ⟨known, visible, matches, _⟩ := current
+  have same := Option.some.inj (visible.symm.trans found)
+  subst known
+  have native : row.stepless = true := by
+    cases h : row.stepless
+    · simp [NativeDrain.issueMode, h] at mode
+    · rfl
+  exact ⟨row, found, matches, native, active, aligned.trans stamp.symm⟩
+
+/-- A current architect's delivery cut is already owned by A2, lies in
+an exact ongoing drain on the launch reservation, or follows the actual
+A1 installation on that same run and slot. -/
+theorem runningArchitectEntryHasExactMode (r : Runner Original) (b : Boundary) (boot : Boots r) {limits : Limits}
+    (configured : (r.state 0).native.limits = some limits) (n : Nat) (key : EscalationKey) (id : SessionId)
+    (running : (world (r.state n)).currentArchitect key id) (current : (timed (r.state n)).current key) :
+    RuleRunner.nativeDeciderOwns (r.state n).native.drain (timed (r.state n)) key ∨
+      (∃ fence < n, ∃ epoch owner target res,
+        IssueFenceAt r key.issue epoch fence owner target ∧ CutoverRunAt (r.state fence) key epoch res ∧
+        ∀ k, fence < k → k ≤ n →
+          CutoverRunAt (r.state k) key (epoch + 1) res ∧ IssueDrainPhase (r.state k) key.issue owner target ∧
+          ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).epoch = epoch + 1) ∨
+      ∃ m < n, ∃ installed res,
+        Ownership.Conclusion (r.state m) (r.state (m + 1)) (r.owner m) (r.event m) key.issue installed .a1 ∧
+        ∀ k, m < k → k ≤ n →
+          ActiveIssueGenerationAt (r.state k) key.issue .a1 installed ∧ CutoverRunAt (r.state k) key installed res := by
+  cases phase : ((r.state n).native.drain.ledger (timed (r.state n)) key.issue).phase with
+  | active owner =>
+    cases owner
+    | a1 => exact Or.inr (Or.inr (runningLegacyArchitectHasInstallingSwitch r b boot configured n key id running current phase))
+    | a2 =>
+      obtain ⟨launch, early, epoch, _, launched, _, _, _⟩ :=
+        runningArchitectHasNativeLaunch r b boot configured n key id running
+      rcases activeIssueHasInstalledGeneration r configured launch n key.issue launched ⟨.a2, phase⟩ with
+        unchanged | ⟨m, _, beforeNow, _, installed, _, era⟩
+      · exact Or.inl (nativeOwnershipFromGeneration (unchanged n (Nat.le_of_lt early) (Nat.le_refl _)) current)
+      · have actual := era n beforeNow (Nat.le_refl _)
+        have same := OpaqueModeDrain.Phase.active.inj (actual.2.1.symm.trans phase)
+        subst installed
+        exact Or.inl (nativeOwnershipFromGeneration actual current)
+  | draining owner target =>
+    obtain ⟨fence, epoch, earlier, fenced, history⟩ :=
+      initialDrainingCutHasExactFence r boot configured n key.issue owner target phase
+    obtain ⟨launch, early, _, res, launched, initialCurrent, initialRun, paid⟩ :=
+      runningArchitectHasNativeLaunch r b boot configured n key id running
+    have beforeFence : launch ≤ fence := by
+      apply Classical.byContradiction
+      intro later
+      have frozen := (history launch (by omega) (Nat.le_of_lt early)).1
+      cases launched.2.1.symm.trans frozen
+    have exactCurrent := currentBetweenExactCuts r launch n key initialCurrent current
+    have held := admittedReservationThroughCurrentInterval r boot launch n key res
+      ⟨res, initialRun.2.1, initialRun.2.2, paid⟩ initialRun.2.1 initialRun.2.2 initialCurrent current
+    have runAt (k epoch : Nat) (later : launch ≤ k) (earlier : k ≤ n) (row : Issue)
+        (found : (world (r.state k)).dispatch.issues key.issue = some row) (stamp : row.modeEpoch = epoch) :
+        CutoverRunAt (r.state k) key epoch res := by
+      obtain ⟨sameRow, visible, exactKey, _⟩ := exactCurrent k later earlier
+      have exact := Option.some.inj (visible.symm.trans found)
+      subst sameRow
+      exact ⟨⟨row, found, exactKey.symm, stamp⟩, held k later earlier, initialRun.2.2⟩
+    obtain ⟨row, found, stamp⟩ := fenceReadsAlignedRow r ((r.configurationIsImmutable fence).trans configured) fenced
+    refine Or.inr (Or.inl ⟨fence, earlier, epoch, owner, target, res, fenced,
+      runAt fence epoch beforeFence (Nat.le_of_lt earlier) row found stamp, ?_⟩)
+    intro k lower upper
+    obtain ⟨within, aligned⟩ := history k lower upper
+    obtain ⟨rowAt, seenAt, stampAt⟩ := drainingUsesIssueEpoch r boot limits configured k key.issue owner target within
+    exact ⟨runAt k (epoch + 1) (Nat.le_trans beforeFence (Nat.le_of_lt lower)) upper rowAt seenAt
+      (stampAt.trans aligned), within, aligned⟩
+
+#print axioms runningArchitectEntryHasExactMode
 
 end Engine.V7.Contracts.Proofs.R9ADelivery
