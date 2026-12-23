@@ -643,6 +643,14 @@ type PlanSlotsDrift interface {
 	PodSlotsDrift(ctx context.Context, issue, podUID string) (DriftReasons, error)
 }
 
+// WorkerImageReader answers the image reference the role container of the issue's live pod runs,
+// read from the informer's store, and false where the issue has no live pod. The worker lane's
+// launch event names it (supervise's register). A runtime with no pods (tmux) does not implement
+// it, and its launches name no image.
+type WorkerImageReader interface {
+	WorkerImageReference(issue string) (image string, found bool)
+}
+
 // IssuePodReviewCommits answers whether the issue's Sandbox holds a live pod in which role would
 // wait for a role-init that prepares its recorded review commits, were role a review role on issue:
 // that pod's uid, the one reason role waits by there (the Sandbox runtime's

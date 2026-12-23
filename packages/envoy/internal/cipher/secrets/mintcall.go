@@ -323,7 +323,6 @@ func classify(ctx context.Context, err error) (outcome string, retry bool) {
 		case status.rateLimited:
 			return attemptRateLimited, true
 		case oauthrefusal.Outage(status.code):
-			// Every 429 is rateLimited (rateLimited), so this is a 5xx or a 408.
 			return attemptUpstream, true
 		case status.refused():
 			return attemptRefused, false
