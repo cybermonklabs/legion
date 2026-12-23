@@ -89,6 +89,56 @@ theorem nextClock (s : RuleRunner.State) (rules : Rules) (n : Nat)
   have equal : next = atClock s (n + 1) := by unfold next; rw [frame] <;> rfl
   exact equal ▸ actual
 
+/-- Reboot at a settled cut replays no outside action and preserves durable state. -/
+theorem settledReboot (s : RuleRunner.State)
+    (unattached : s.modeIssue = none) (ungapped : s.gap = none)
+    (unbuffered : s.native.pendingInput = none) (noQueuedRelease : s.native.pendingRelease = none)
+    (configured : s.native.limits.isSome = true) :
+    RuleRunner.Step Original s .daemon (.fleet (.base (.engine (.engine .reboot)))) s := by
+  let e : TimedFleet.Event := .base (.engine (.engine .reboot))
+  have queues (i) (addr : NativeDrain.Addr) : NativeDrain.captureQueue s.native.drain s.fleet s.fleet e i addr = none := by
+    obtain ⟨kind, id⟩ := addr
+    cases kind <;> rfl
+  have commits (i) (addr : NativeDrain.Addr) : NativeDrain.captureCommit s.fleet s.fleet e i addr = false := by
+    obtain ⟨kind, id⟩ := addr
+    cases kind <;> rfl
+  have meter : NativeTiming.meters s.fleet s.native.spent s.fleet.now = s.native.spent := by
+    funext id
+    unfold NativeTiming.meters
+    split <;> simp
+  have drainFrame : s.native.drain.afterFleet s.fleet e s.fleet = s.native.drain :=
+    NativeDrain.afterFleetUnchanged (fun i addr => ⟨queues i addr, commits i addr⟩)
+  generalize cfg : s.native.limits = limits at configured
+  cases limits with
+  | none => cases configured
+  | some limits =>
+    have frame : s.native.captureFleet s.fleet e s.fleet = s.native := by
+      simp only [RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet, cfg, Option.isSome,
+        ite_true, meter, drainFrame, noQueuedRelease, e, NativeChoice.observesFleet, Bool.and_false,
+        Bool.false_eq_true, ite_false, NativeDuties.State.captureFleet]
+      change { s.native with pendingRelease := none } = s.native
+      generalize s.native = previous at noQueuedRelease ⊢
+      cases previous
+      cases noQueuedRelease
+      rfl
+    have fleetStep : TimedFleet.Step s.fleet .daemon e s.fleet :=
+      .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.reboot _) rfl) trivial trivial) trivial trivial
+    have native : Original.permitsNativeFleet s e s.fleet := by
+      simp only [RuleRunner.Rules.permitsNativeFleet, cfg, e, RuleRunner.Rules.allowsNormal, unbuffered]
+      exact ⟨trivial, trivial⟩
+    have drain : Original.permitsDrainFleet s e s.fleet := by
+      simp only [RuleRunner.Rules.permitsDrainFleet, cfg]
+      refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+      · intro i addr _ seen; rw [queues] at seen; cases seen
+      · intro i addr seen; rw [commits] at seen; cases seen
+    have step := RuleRunner.Step.fleet (rules := Original) s (.native fleetStep)
+      (by intro _ attached; rw [unattached] at attached; cases attached) ungapped
+      trivial (Or.inl rfl) native drain
+    rw [frame] at step
+    exact step
+
+#print axioms settledReboot
+
 #print axioms nextClock
 
 end Engine.V7.Proofs.R12b.Settled
