@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/dispatch/accesslog/accesslog.go
++++ b/packages/envoy/internal/dispatch/accesslog/accesslog.go
+@@ -1488,9 +1488,7 @@
+ 	}
+ 	if searchDegraded != "" {
+ 		attrs = append(attrs, fieldSearchDegraded, searchDegraded)
+-		if searchDegradedCause != "" {
+-			attrs = append(attrs, fieldSearchCausePrefix+searchDegraded, searchDegradedCause)
+-		}
++		_ = searchDegradedCause
+ 	}
+ 	attrs = nearCopy.attrs(attrs, "near_copy", "")
+ 	attrs = relatedCheck.attrs(attrs, "related_check", "related_embed_ms")

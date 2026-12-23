@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/meaning_graph_kinds.go
++++ b/packages/envoy/internal/dispatch/store/meaning_graph_kinds.go
+@@ -48,7 +48,7 @@
+ 	{
+ 		Key: "message", VectorKind: "message_block", NodeKinds: []string{"message", "message_block"},
+ 		Column: "embedding_prefix", OpClass: "halfvec_cosine_ops", Predicate: "kind = 'message_block'",
+-		ExactBound: 11669, BytesPerRow: 2769, L: 200, D: 400, OneProjectDepth: 1000,
++		ExactBound: 11669, BytesPerRow: 3787, L: 200, D: 400, OneProjectDepth: 1000,
+ 	},
+ 	{
+ 		Key: "document", VectorKind: "document_block", NodeKinds: []string{"artifact", "block"},

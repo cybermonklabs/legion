@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/api/suggestions.go
++++ b/packages/envoy/internal/dispatch/api/suggestions.go
+@@ -1328,7 +1328,8 @@
+ 	bound, _ := s.searchBounds(ctx)
+ 	clock := parameters.boundClock()
+ 	deadline := clock.Now().Add(bound)
+-	queue := s.newMeaningQueue(parameters, arms, projects, false, deadline, identity, nil)
++	parameters.project = ""
++	queue := s.newMeaningQueue(parameters, arms, projects, false, deadline, identity, nil)
+ 	if err := queue.join(ctx, tx, vector); err != nil {
+ 		return nil, err
+ 	}

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/access/items.go
++++ b/packages/envoy/internal/dispatch/access/items.go
+@@ -39,7 +39,7 @@
+ 	// The parties expression is cast to text[], so PartyClause's `= any(...)` reads it as an
+ 	// array, and is null, not an array of a null, for a row on no file.
+ 	file := `(case when (` + sessionExpr + `) is not null then array['session:' || (` + sessionExpr + `)] end)::text[]`
+-	return clause("OwnedRowClause", `(case when (`+projectExpr+`) is not null then `+ProjectClause(projectExpr, viewerParam)+`
++	return clause("OwnedRowClause", `(case when (`+projectExpr+`) is not null then (`+ProjectClause(projectExpr, viewerParam)+` and (`+sessionExpr+`) is null)
+ 		else `+PartyClause(file, viewerParam)+` end)`)
+ }
+ 

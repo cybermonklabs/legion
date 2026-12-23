@@ -1,0 +1,30 @@
+--- a/packages/envoy/internal/dispatch/api/search_meaning_vectors_parallel.go
++++ b/packages/envoy/internal/dispatch/api/search_meaning_vectors_parallel.go
+@@ -689,10 +689,8 @@
+ // queued in the batch would bound none of the batch's waits for its locks, which PostgreSQL takes
+ // as it parses each statement, before the batch runs its first.
+ func (q *meaningQueue) readReach(ctx context.Context, conn meaningConn, role meaningRole) ([]meaningSlice, error) {
+-	if role == meaningConn0 {
+-		if _, err := conn.Exec(ctx, "savepoint meaning_reach"); err != nil {
+-			return nil, err
+-		}
++	if _, err := conn.Exec(ctx, "savepoint meaning_reach"); err != nil {
++		return nil, err
+ 	}
+ 	_, err := conn.Exec(ctx, store.StatementTimeoutSetting(q.timeLeft()))
+ 	if err == nil {
+@@ -705,12 +703,8 @@
+ 	if err == nil {
+ 		read, err = q.s.readMeaningSlices(ctx, conn, q.arms, q.readProjects)
+ 	}
+-	if role == meaningConn0 {
+-		if err == nil {
+-			_, err = conn.Exec(ctx, "release savepoint meaning_reach")
+-		} else if undo := meaningUndo(ctx, conn, "meaning_reach"); undo != nil {
+-			return nil, undo
+-		}
++	if undo := meaningUndo(ctx, conn, "meaning_reach"); undo != nil {
++		return nil, undo
+ 	}
+ 	return read, err
+ }

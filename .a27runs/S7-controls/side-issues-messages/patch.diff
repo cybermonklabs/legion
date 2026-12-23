@@ -1,0 +1,9 @@
+--- a/packages/envoy/internal/dispatch/api/search_meaning_walk_twin_test.go
++++ b/packages/envoy/internal/dispatch/api/search_meaning_walk_twin_test.go
+@@ -142,6 +142,4 @@
+ 	for n := range walkTwinItems {
+ 		ask := createSearchAsk(t, handler, side, fmt.Sprintf("Where is meridian valve %d kept?", n+1), "North", "South")
+ 		answerSearchAsk(t, handler, ask, map[string]any{"text": fmt.Sprintf("Valve %d is in the north shed.", n+1)})
+-		createSearchIssue(t, handler, "SIDE", fmt.Sprintf("Meridian beacon %d", n+1), "")
+-		createIssueMessage(t, handler, side, map[string]any{"body": fmt.Sprintf("Meridian side note %d.", n+1)}, "alice")
+ 	}

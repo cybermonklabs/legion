@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/retired_indexes.go
++++ b/packages/envoy/internal/dispatch/store/retired_indexes.go
+@@ -157,7 +157,7 @@
+ 	return slices.ContainsFunc(retiredPartitionIndexes, func(index retiredPartitionIndex) bool {
+ 		partition, inSchema := strings.CutPrefix(qualifiedName, index.schema+".")
+ 		partition, suffixed := strings.CutSuffix(partition, index.suffix)
+-		return inSchema && suffixed && index.partitions.MatchString(partition)
++		return inSchema && suffixed
+ 	})
+ }
+ 

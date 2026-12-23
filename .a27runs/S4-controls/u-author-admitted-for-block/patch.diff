@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/refs/visibility.go
++++ b/packages/envoy/internal/dispatch/refs/visibility.go
+@@ -187,7 +187,7 @@
+ 		"comment":       resolvedKind(loadCommentNodes),
+ 		"message":       resolvedKind(loadMessageNodes),
+ 		"component":     resolvedKind(loadComponentNodes),
+-		"block":         resolvedKind(loadBlockNodes),
++		"block":         authoredKind(loadBlockNodes),
+ 		"ask_block":     resolvedKind(loadAskBlockNodes),
+ 		"comment_block": resolvedKind(loadCommentBlockNodes),
+ 		"message_block": resolvedKind(loadMessageBlockNodes),

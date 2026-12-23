@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/access/items.go
++++ b/packages/envoy/internal/dispatch/access/items.go
+@@ -74,7 +74,7 @@
+ // alone while no project is private, as every conversation did before a project could be, and no
+ // viewer but the server's once one is.
+ func MessageClause(alias, viewerParam string) string {
+-	return clause("MessageClause", `(case when `+alias+`.issue_key is not null then `+IssueProjectClause(alias+`.issue_key`, viewerParam)+`
++	return clause("MessageClause", `(case when `+alias+`.issue_key is not null then (`+IssueProjectClause(alias+`.issue_key`, viewerParam)+` and `+PartyClause(MessagePartiesSQL(alias+`.id::text`), viewerParam)+`)
+ 		else `+PartyClause(MessagePartiesSQL(alias+`.id::text`), viewerParam)+` end)`)
+ }
+ 

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/meaning_vectors_graph_build_test.go
++++ b/packages/envoy/internal/dispatch/store/meaning_vectors_graph_build_test.go
+@@ -235,7 +235,7 @@
+ 			}
+ 		}
+ 		graphs = append(graphs, fakeGraph{partition: "p1", name: "p1_huge", needMB: 5000, build: time.Minute, wait: time.Second})
+-		f := runScheduler(t, budget, budget, graphs)
++		f := runScheduler(t, GraphBuildBudget{MemoryBytes: 2 * budget.MemoryBytes, CPUs: 2 * budget.CPUs}, budget, graphs)
+ 		if f.launched[len(f.launched)-1] != "p1_huge" {
+ 			t.Errorf("the graph over the memory budget started at %d of %d (%v), want last", slices.Index(f.launched, "p1_huge"), len(f.launched), f.launched)
+ 		}

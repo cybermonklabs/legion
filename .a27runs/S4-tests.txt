@@ -1,0 +1,3 @@
+./internal/dispatch/access ^(TestEachItemClausePassesAProjectRowByItsProjectAlone)$
+./internal/dispatch/api ^(TestNoMeaningGraphKindAdmitsAVisibilityItsGraphDoesNotLeaveOut|TestNoMigrationOrScriptMovesASearchItemToAnotherProject)$
+./internal/lint/searchlabel ^(TestAMoveOfAnItemOrItsOwnerIsReported|TestAnAllowedWriterThatMovesNothingIsReported|TestEveryEntryNamesAFileOfTheModule)$

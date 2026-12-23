@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/search_indexes.go
++++ b/packages/envoy/internal/dispatch/store/search_indexes.go
+@@ -408,7 +408,7 @@
+ 		if err != nil {
+ 			return built, err
+ 		}
+-		if !catalog.settled() {
++		if false && !catalog.settled() {
+ 			running, err := advisoryKeyHeld(ctx, conn, MeaningGraphBuildsKey)
+ 			if err != nil {
+ 				return built, fmt.Errorf("read whether meaning graph builds run: %w", err)

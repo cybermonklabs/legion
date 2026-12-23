@@ -1,0 +1,1 @@
+go test ./internal/dispatch/access -run '^TestEachItemClausePassesAProjectRowByItsProjectAlone$' -count=1

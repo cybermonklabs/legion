@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/search_meaning_vectors_parallel.go
++++ b/packages/envoy/internal/dispatch/api/search_meaning_vectors_parallel.go
+@@ -674,8 +674,5 @@
+ 	for _, arm := range q.arms {
+ 		relations = append(relations, arm.relations...)
+ 	}
+-	if q.cutItems != nil {
+-		relations = append(relations, searchAsOfItemRelations...)
+-	}
+ 	slices.Sort(relations)
+ 	relations = slices.Compact(relations)

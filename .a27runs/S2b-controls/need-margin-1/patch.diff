@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/meaning_vectors_graph_build.go
++++ b/packages/envoy/internal/dispatch/store/meaning_vectors_graph_build.go
+@@ -82,7 +82,7 @@
+ // meaningGraphMargin is the share of its measured memory a graph build is given: the measured builds
+ // were given 1.25 to 1.33 times what they then used, and none outgrew it.
+ const (
+-	meaningGraphMarginNumerator   = 5
++	meaningGraphMarginNumerator   = 4
+ 	meaningGraphMarginDenominator = 4
+ )
+ 

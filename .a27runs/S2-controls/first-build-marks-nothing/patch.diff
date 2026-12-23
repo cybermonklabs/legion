@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/meaning_vectors_indexes.go
++++ b/packages/envoy/internal/dispatch/store/meaning_vectors_indexes.go
+@@ -145,7 +145,7 @@
+ 	if err != nil || len(builds) == 0 {
+ 		return nil, err
+ 	}
+-	for _, partition := range first {
++	for _, partition := range first[:0] {
+ 		if err := s.markPartitionRepeats(ctx, partition); err != nil {
+ 			return nil, err
+ 		}

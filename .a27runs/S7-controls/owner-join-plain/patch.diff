@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/api/search_meaning_vector_arms.go
++++ b/packages/envoy/internal/dispatch/api/search_meaning_vector_arms.go
+@@ -82,5 +82,5 @@
+ 	return `
+     join lateral (select * from asks k where k.id = ` + id + ` limit 1) k on true
+-    left join lateral (select * from issues i where i.key = k.issue_key limit 1) i on true
+-    left join lateral (select * from artifacts a where a.id = coalesce(k.artifact_id, k.block_artifact_id) limit 1) a on true
++    left join issues i on i.key = k.issue_key
++    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
+     left join lateral (select * from projects p where p.key = a.project_key limit 1) p on true`

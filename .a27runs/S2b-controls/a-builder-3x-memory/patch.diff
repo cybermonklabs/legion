@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/store/meaning_vectors_graph_budget_test.go
++++ b/packages/envoy/internal/dispatch/store/meaning_vectors_graph_budget_test.go
+@@ -160,6 +160,7 @@
+ 			sampling, stopSampling := context.WithCancel(ctx)
+ 			sampled := sampleBuilds(t, sampling, s)
+ 			builder := row.budget
++			builder.MemoryBytes *= 3
+ 			built, err := s.runMeaningGraphBuilds(ctx, builder, builds)
+ 			stopSampling()
+ 			samples := testwait.Receive(t, "the sampler's readings", sampled)

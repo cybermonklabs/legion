@@ -1,0 +1,16 @@
+--- a/packages/envoy/internal/dispatch/store/meaning_vectors_graph_build.go
++++ b/packages/envoy/internal/dispatch/store/meaning_vectors_graph_build.go
+@@ -467,8 +467,11 @@
+ 	if err != nil {
+ 		return "", fmt.Errorf("read whether a search index build runs: %w", err)
+ 	}
+-	if held {
+-		return graphStopSearchBuild, nil
++	for held {
++		time.Sleep(100 * time.Millisecond)
++		if held, err = advisoryKeyHeld(ctx, p.coordinator, SearchIndexLockKey); err != nil {
++			return "", err
++		}
+ 	}
+ 	if g := p.s.locking.GiveWay; g != nil {
+ 		if err := p.coordinator.QueryRow(ctx, advisoryPairHeldSQL, g.Namespace, g.Key).Scan(&held); err != nil {

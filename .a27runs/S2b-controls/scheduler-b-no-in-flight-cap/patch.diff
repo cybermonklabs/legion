@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/meaning_vectors_graph_build.go
++++ b/packages/envoy/internal/dispatch/store/meaning_vectors_graph_build.go
+@@ -285,7 +285,7 @@
+ // next is the index in pending of the graph run starts next, or -1 where none fits now: partitions
+ // are the partitions of the builds in flight, and memory and cpus their claims.
+ func (sc graphScheduler) next(pending []plannedGraph, inFlight map[uint32]*runningGraph, partitions map[string]bool, memory int64, cpus int) int {
+-	if len(inFlight) >= 2*sc.budget.CPUs || cpus+1+sc.budget.Workers > sc.budget.CPUs {
++	if cpus+1+sc.budget.Workers > sc.budget.CPUs {
+ 		return -1
+ 	}
+ 	for _, r := range inFlight {

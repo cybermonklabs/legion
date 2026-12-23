@@ -1,0 +1,15 @@
+--- a/packages/envoy/cmd/dispatch/startup_search_indexes.go
++++ b/packages/envoy/cmd/dispatch/startup_search_indexes.go
+@@ -78,11 +78,7 @@
+ 			slog.Info(lines.built, "built", len(built), "search_items_bytes", size, "took", time.Since(started).String())
+ 			return false
+ 		}
+-		if errors.Is(err, store.ErrMeaningGraphBuildsRunning) {
+-			slog.Info(lines.graphsRunning, "built", built)
+-			return true
+-		}
+-		if !errors.Is(err, store.ErrSearchIndexBuildHeld) {
++		if !errors.Is(err, store.ErrSearchIndexBuildHeld) && !errors.Is(err, store.ErrMeaningGraphBuildsRunning) {
+ 			slog.Error(lines.buildFailed, "error", err, "built", built)
+ 			return true
+ 		}

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/meaning_vectors_graph_build.go
++++ b/packages/envoy/internal/dispatch/store/meaning_vectors_graph_build.go
+@@ -352,7 +352,7 @@
+ 	if err != nil {
+ 		return nil, fmt.Errorf("read whether meaning graph builds run: %w", err)
+ 	}
+-	if held {
++	if false && held {
+ 		return nil, fmt.Errorf("another process's meaning graph builds still run (store.MeaningGraphBuildsKey): %w", ErrMeaningVectorIndexBuildHeld)
+ 	}
+ 	locking := s.IndexBuildLocking()

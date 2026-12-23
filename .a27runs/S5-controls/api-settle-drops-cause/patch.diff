@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/search_record.go
++++ b/packages/envoy/internal/dispatch/api/search_record.go
+@@ -648,7 +648,7 @@
+ 			t.resultKinds[index], t.resultIDs[index] = result.Kind, result.ID
+ 		}
+ 		if response.Degraded != "" {
+-			t.degraded, t.degradedCause = response.Degraded, t.degradedCauseOf(response.Degraded)
++			t.degraded, t.degradedCause = response.Degraded, ""
+ 			if t.ownLine {
+ 				accesslog.NoteSearchDegraded(ctx, t.degraded, t.degradedCause)
+ 			}

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/meaning_vectors_residency.go
++++ b/packages/envoy/internal/dispatch/api/meaning_vectors_residency.go
+@@ -188,7 +188,7 @@
+ 		}
+ 		return nil
+ 	}
+-	if epoch != r.place.epoch {
++	if true {
+ 		r.place = meaningPrewarmPlace{epoch: epoch, relations: map[uint32]meaningRelationPlace{}, rows: map[meaningRowsKey]meaningRowsPlace{}}
+ 	}
+ 	indexes, err := store.ReadMeaningVectorIndexes(bounded, database.Pool, nil)

@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/api/search_meaning_vectors_parallel.go
++++ b/packages/envoy/internal/dispatch/api/search_meaning_vectors_parallel.go
+@@ -660,7 +660,6 @@
+ // own. A test leaves a relation out (server.meaningQueueLockLeaves).
+ func meaningQueueLocks(projects, relations []string, left time.Duration) *pgx.Batch {
+ 	batch := &pgx.Batch{}
+-	queueLocalSetting(batch, "statement_timeout", strconv.FormatInt(store.StatementTimeout(left).Milliseconds(), 10))
+ 	batch.Queue(meaningVectorLocksSQL, projects)
+ 	for _, relation := range relations {
+ 		batch.Queue("select 1 from public." + relation + " limit 0")

@@ -1,0 +1,17 @@
+--- a/packages/envoy/internal/dispatch/store/meaning_vectors_residency.go
++++ b/packages/envoy/internal/dispatch/store/meaning_vectors_residency.go
+@@ -409,13 +409,7 @@
+ // that is gone.
+ func (s *Store) RecordMeaningVectorResidency(ctx context.Context, index MeaningVectorIndex, epoch string) (bool, error) {
+ 	graph := index.Graph
+-	tag, err := s.Pool.Exec(ctx, `with gone as (
+-		  delete from public.meaning_vectors_residency r
+-		   where r.partition_oid = $1::oid and r.graph_oid <> $3::oid
+-		     and not exists (select from pg_index i
+-		                      where i.indexrelid = r.graph_oid and i.indrelid = r.partition_oid
+-		                        and i.indisvalid and i.indisready and i.indislive))
+-		insert into public.meaning_vectors_residency
++	tag, err := s.Pool.Exec(ctx, `insert into public.meaning_vectors_residency
+ 		  (graph_oid, graph_filenode, partition_oid, partition_filenode, epoch, read_at)
+ 		select $3::oid, $4::oid, $1::oid, $2::oid, $5::uuid, now()
+ 		 where exists (select from public.meaning_vectors_residency_epochs e

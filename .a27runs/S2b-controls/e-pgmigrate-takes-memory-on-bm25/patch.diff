@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/pgmigrate/nontransactional.go
++++ b/packages/envoy/internal/pgmigrate/nontransactional.go
+@@ -243,8 +243,6 @@
+ 	switch {
+ 	case b.Settings == nil:
+ 		return nil
+-	case !usesHNSW(b.Definition):
+-		return fmt.Errorf("%w: index %s is not built using hnsw, and every other build keeps the serial %s rule", ErrBuildSettingsRefused, b.Index, IndexBuildMaintenanceWorkMem)
+ 	case b.Settings.ParallelWorkers < 0 || b.Settings.ParallelWorkers > maxBuildWorkers:
+ 		return fmt.Errorf("%w: index %s asks for %d parallel workers, and a build takes 0 to %d", ErrBuildSettingsRefused, b.Index, b.Settings.ParallelWorkers, maxBuildWorkers)
+ 	}

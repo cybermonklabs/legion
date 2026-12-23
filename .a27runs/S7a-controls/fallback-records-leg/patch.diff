@@ -1,0 +1,9 @@
+--- a/packages/envoy/internal/dispatch/api/suggestions.go
++++ b/packages/envoy/internal/dispatch/api/suggestions.go
+@@ -797,4 +797,6 @@
+ 	} else if answered && crossRefused {
+ 		record.crossProject = crossProjectOutcome{reason: crossProjectNoConnection}
++	} else if input.question {
++		record.crossProject = crossProjectOutcome{took: milliseconds(0), reason: crossProjectGraceEnded}
+ 	}
+ 	// The check needs nothing more of the meaning context: what still runs on it is a

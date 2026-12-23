@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/store/meaning_vectors_graph_build.go
++++ b/packages/envoy/internal/dispatch/store/meaning_vectors_graph_build.go
+@@ -406,7 +406,8 @@
+ 	}
+ 	worker := poolguard.ForConcurrentWorker(ctx)
+ 	waiting, cancel := p.s.clk().WithTimeout(worker, p.s.lockTimeout())
+-	pooled, err := p.s.Pool.Acquire(waiting)
++	_ = waiting
++	pooled, err := p.s.Pool.Acquire(worker)
+ 	cancel()
+ 	if err != nil {
+ 		if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {

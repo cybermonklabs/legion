@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/pool.go
++++ b/packages/envoy/internal/dispatch/store/pool.go
+@@ -1698,7 +1698,7 @@
+ 	if !snapshotID.MatchString(snapshot) {
+ 		return nil, fmt.Errorf("BeginImportAtCut: %q is not a snapshot pg_export_snapshot names", snapshot)
+ 	}
+-	begin := "begin isolation level repeatable read read only; set transaction snapshot '" + snapshot + "'"
++	begin := "begin isolation level repeatable read read only"
+ 	for _, setting := range settings {
+ 		if words := strings.Fields(setting); len(words) == 0 || !strings.EqualFold(words[0], "set") {
+ 			return nil, fmt.Errorf("BeginImportAtCut: %q is not a set statement", setting)

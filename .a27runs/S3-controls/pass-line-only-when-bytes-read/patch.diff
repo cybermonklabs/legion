@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/api/meaning_vectors_residency.go
++++ b/packages/envoy/internal/dispatch/api/meaning_vectors_residency.go
+@@ -244,6 +244,9 @@
+ 		slog.Warn(meaningVectorPrewarmReadFailedLine, "error", err)
+ 	}
+ 	for _, read := range reads {
++		if read.blocks == 0 && read.probeBytes == 0 {
++			continue
++		}
+ 		attrs := []any{"pass", r.passes, "session", read.session, "scope", r.prewarm.Scope.String(),
+ 			"sequential_bytes", read.blocks * 8192, "sequential_seconds", read.sequential.Seconds(),
+ 			"probe_bytes", read.probeBytes, "probe_seconds", read.probe.Seconds(),

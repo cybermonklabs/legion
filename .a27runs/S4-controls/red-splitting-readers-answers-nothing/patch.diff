@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/api/meaning_graph_readers.go
++++ b/packages/envoy/internal/dispatch/api/meaning_graph_readers.go
+@@ -15,6 +15,7 @@
+ // otherwise than a walk without it. Every reader of a project walks its graphs only while this
+ // answers nothing.
+ func meaningGraphsSplittingReaders(graphs []store.MeaningGraphKind, visibilities []string, admitted func(nodeKind, visibility string) bool) []string {
++	return nil
+ 	var splitting []string
+ 	for _, graph := range graphs {
+ 		for _, nodeKind := range graph.NodeKinds {

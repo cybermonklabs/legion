@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/meaning_graph_readers.go
++++ b/packages/envoy/internal/dispatch/api/meaning_graph_readers.go
+@@ -19,7 +19,7 @@
+ 	for _, graph := range graphs {
+ 		for _, nodeKind := range graph.NodeKinds {
+ 			for _, visibility := range visibilities {
+-				if visibility == graphstore.VisibilityProject || slices.Contains(graph.LeavesOut, visibility) || !admitted(nodeKind, visibility) {
++				if visibility == graphstore.VisibilityProject || (len(graph.LeavesOut) < 0 && slices.Contains(graph.LeavesOut, visibility)) || !admitted(nodeKind, visibility) {
+ 					continue
+ 				}
+ 				splitting = append(splitting, graph.Key+" graph: "+nodeKind+" at "+visibility)

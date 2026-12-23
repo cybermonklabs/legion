@@ -1,0 +1,27 @@
+--- a/packages/envoy/internal/dispatch/api/meaning_vectors_residency.go
++++ b/packages/envoy/internal/dispatch/api/meaning_vectors_residency.go
+@@ -543,6 +543,7 @@
+ // the queue or the bound ends, records each graph whose set is then read, and answers what it read.
+ func (p *meaningPrewarmPass) session(ctx context.Context, database *store.Store, number int) meaningSessionRead {
+ 	read := meaningSessionRead{session: number}
++	var pending int64
+ 	var conn *pgxpool.Conn
+ 	var startBytes int64
+ 	var startTime time.Duration
+@@ -586,7 +587,7 @@
+ 			began := time.Now()
+ 			blocks, err := store.PrewarmMeaningVectorBlocks(ctx, conn, work.relation.OID, first, last)
+ 			read.sequential += time.Since(began)
+-			read.blocks += blocks
++			pending += blocks
+ 			p.read(work.relation, first, last, blocks, err != nil)
+ 			if err != nil {
+ 				if ctx.Err() == nil {
+@@ -610,6 +611,7 @@
+ 		for _, graph := range p.ready() {
+ 			if p.record(ctx, graph) {
+ 				read.recorded++
++				read.blocks, pending = read.blocks+pending, 0
+ 			}
+ 		}
+ 	}

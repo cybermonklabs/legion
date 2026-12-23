@@ -1,0 +1,3 @@
+infra/gcp ^(TestTheMeaningGraphBuildInputsRenderTheirSettings|TestDispatchEveryInputIsLiveOrRefusedUnderClusterOnly)$
+./cmd/dispatch ^(TestTheIndexUpkeepServesAHidesRebuildWantAndTheCountClears)$
+./internal/dispatch/api ^(TestARelatedChecksMeaningStageHoldsWhatItOffersToItsOwnGrants|TestAHedgedSearchGivesItsKeywordStatementTheSecondsTheFallbackAfterTheBoundCutsOff)$

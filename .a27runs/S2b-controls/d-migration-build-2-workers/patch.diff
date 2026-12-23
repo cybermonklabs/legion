@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/pgmigrate/nontransactional.go
++++ b/packages/envoy/internal/pgmigrate/nontransactional.go
+@@ -433,6 +433,9 @@
+ 		if sized != nil {
+ 			own = *sized
+ 		}
++		if sized == nil {
++			own.ParallelWorkers = 2
++		}
+ 		if _, err := conn.Exec(ctx, indexBuildSettings, IndexBuildMaintenanceWorkMem, own.MaintenanceWorkMem, own.ParallelWorkers); err != nil {
+ 			return fmt.Errorf("migration %s: set the index build's settings: %w", migration.Name, err)
+ 		}

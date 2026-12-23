@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/meaning_graph_kinds.go
++++ b/packages/envoy/internal/dispatch/store/meaning_graph_kinds.go
+@@ -52,7 +52,7 @@
+ 	},
+ 	{
+ 		Key: "document", VectorKind: "document_block", NodeKinds: []string{"artifact", "block"},
+-		Column: "document_bits", OpClass: "bit_hamming_ops",
++		Column: "document_bits", OpClass: "bit_hamming_ops", Predicate: "not text_repeat",
+ 		ExactBound: 10000, BytesPerRow: 845, L: 1000, D: 3000, OneProjectDepth: 1700,
+ 	},
+ 	{

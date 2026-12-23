@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/store/meaning_vectors_graph_build.go
++++ b/packages/envoy/internal/dispatch/store/meaning_vectors_graph_build.go
+@@ -269,6 +269,7 @@
+ 			for _, backend := range past {
+ 				if r, ok := inFlight[backend]; ok && r.cpu {
+ 					r.cpu = false
++					delete(partitions, r.graph.Partition)
+ 					cpus -= 1 + sc.budget.Workers
+ 				}
+ 			}

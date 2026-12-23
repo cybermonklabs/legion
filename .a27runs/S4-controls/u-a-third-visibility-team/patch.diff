@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/graphstore/graphstore.go
++++ b/packages/envoy/internal/dispatch/graphstore/graphstore.go
+@@ -39,7 +39,7 @@
+ // NodeStates and Visibilities answer them, and CheckAttributeValue holds a write to both.
+ var (
+ 	nodeStates   = [...]string{StateLive, StateGone, StateProposed, StateSettled, StateOvertaken}
+-	visibilities = [...]string{VisibilityProject, VisibilityAuthor}
++	visibilities = [...]string{VisibilityProject, VisibilityAuthor, "team"}
+ )
+ 
+ // NodeStates is every value the node state takes, a fresh slice for each caller.

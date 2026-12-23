@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/access/items.go
++++ b/packages/envoy/internal/dispatch/access/items.go
+@@ -11,7 +11,8 @@
+ // IssueProjectClause passes the issue keyExpr names when the viewer sees the issue's project. An
+ // issue no row holds passes nobody.
+ func IssueProjectClause(keyExpr, viewerParam string) string {
+-	return clause("IssueProjectClause", ProjectClause(issueProjectSQL(keyExpr), viewerParam))
++	return clause("IssueProjectClause", `(`+ProjectClause(issueProjectSQL(keyExpr), viewerParam)+` and not exists (select 1 from graph_nodes per_row
++		where per_row.kind = 'issue' and per_row.id = `+keyExpr+` and per_row.visibility = 'author'))`)
+ }
+ 
+ // ItemOwnerClause passes an ask or a comment, a row that an issue (issueExpr) or a document

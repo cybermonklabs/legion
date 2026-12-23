@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/refs/visibility.go
++++ b/packages/envoy/internal/dispatch/refs/visibility.go
+@@ -189,7 +189,7 @@
+ 		"component":     resolvedKind(loadComponentNodes),
+ 		"block":         resolvedKind(loadBlockNodes),
+ 		"ask_block":     resolvedKind(loadAskBlockNodes),
+-		"comment_block": resolvedKind(loadCommentBlockNodes),
++		"comment_block": authoredKind(loadCommentBlockNodes),
+ 		"message_block": resolvedKind(loadMessageBlockNodes),
+ 		ResultNodeKind:  resolvedKind(loadResultNodes),
+ 		// The kinds the node and tuple store holds itself (graphstore.KindPerson and its three

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/meaning_vectors_graph_build.go
++++ b/packages/envoy/internal/dispatch/store/meaning_vectors_graph_build.go
+@@ -470,7 +470,7 @@
+ 	if held {
+ 		return graphStopSearchBuild, nil
+ 	}
+-	if g := p.s.locking.GiveWay; g != nil {
++	if g := p.s.locking.GiveWay; false && g != nil {
+ 		if err := p.coordinator.QueryRow(ctx, advisoryPairHeldSQL, g.Namespace, g.Key).Scan(&held); err != nil {
+ 			return "", fmt.Errorf("read whether the index upkeep holds its key: %w", err)
+ 		}

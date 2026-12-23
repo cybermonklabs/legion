@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/access/items.go
++++ b/packages/envoy/internal/dispatch/access/items.go
+@@ -54,7 +54,8 @@
+ // by its id. A document its reader may not read is a row the statement does not find, and answers
+ // exactly as an id nobody holds.
+ func DocumentClause(alias, viewerParam string) string {
+-	return clause("DocumentClause", `(case when `+alias+`.project_key is not null then `+ProjectClause(alias+`.project_key`, viewerParam)+
++	return clause("DocumentClause", `(case when `+alias+`.project_key is not null then (`+ProjectClause(alias+`.project_key`, viewerParam)+
++		` and `+alias+`.created_by->>'id' = `+viewerParam+`::jsonb->>'person')`+
+ 		` else `+PartyClause(`array['session:' || `+alias+`.session_id]`, viewerParam)+` end)`)
+ }
+ 

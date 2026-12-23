@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/access/items.go
++++ b/packages/envoy/internal/dispatch/access/items.go
+@@ -24,7 +24,8 @@
+ 	project := `coalesce(` + issueProjectSQL(issueExpr) + `,
+ 		(select item_document.project_key from artifacts item_document where item_document.id = ` + artifactExpr + `))`
+ 	session := `(select item_file.session_id from artifacts item_file where item_file.id = ` + artifactExpr + `)`
+-	return clause("ItemOwnerClause", OwnedRowClause(project, session, viewerParam))
++	return clause("ItemOwnerClause", `(`+OwnedRowClause(project, session, viewerParam)+` and not exists (select 1 from graph_nodes per_row
++		where per_row.kind = 'issue' and per_row.id = `+issueExpr+` and per_row.visibility = 'author'))`)
+ }
+ 
+ // OwnedRowClause is ItemOwnerClause's rule over an owner a statement has joined already: the

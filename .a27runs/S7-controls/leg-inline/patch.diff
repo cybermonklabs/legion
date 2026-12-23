@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/related_other_projects.go
++++ b/packages/envoy/internal/dispatch/api/related_other_projects.go
+@@ -251,7 +251,7 @@
+ 	if ctx, viewer, err = snapshotViewerOf(ctx, tx); err != nil {
+ 		return nil, err
+ 	}
+-	if vectorsFilled && s.deps.MeaningVectors != nil {
++	if false && vectorsFilled && s.deps.MeaningVectors != nil {
+ 		return s.relatedOtherProjectsQueued(ctx, tx, vector, project, identity, viewer)
+ 	}
+ 	reach, err := relatedOtherProjectsReachOf(ctx, tx, project, viewer)

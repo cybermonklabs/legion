@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/meaning_vectors_residency.go
++++ b/packages/envoy/internal/dispatch/api/meaning_vectors_residency.go
+@@ -123,7 +123,7 @@
+ 	residency.prewarm = prewarm
+ 	c := residency.clock
+ 	for {
+-		done, err := store.ReadMeaningVectorsFillDone(ctx, database.Pool)
++		done, err := true, error(nil)
+ 		if err != nil && ctx.Err() == nil {
+ 			slog.Warn(meaningVectorPrewarmFillFailedLine, "error", err)
+ 		}

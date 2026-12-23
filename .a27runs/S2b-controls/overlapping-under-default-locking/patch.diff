@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/store/meaning_vectors_graph_build.go
++++ b/packages/envoy/internal/dispatch/store/meaning_vectors_graph_build.go
+@@ -356,7 +356,6 @@
+ 		return nil, fmt.Errorf("another process's meaning graph builds still run (store.MeaningGraphBuildsKey): %w", ErrMeaningVectorIndexBuildHeld)
+ 	}
+ 	locking := s.IndexBuildLocking()
+-	locking.IndexBuildTimeout = budget.lockTimeout
+ 	pass := &graphPass{s: s, coordinator: conn, locking: locking, workers: budget.Workers}
+ 	return graphScheduler{budget: budget, launcher: pass, clock: s.clk()}.run(ctx, planMeaningGraphs(builds, budget))
+ }

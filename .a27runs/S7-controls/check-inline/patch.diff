@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/suggestions.go
++++ b/packages/envoy/internal/dispatch/api/suggestions.go
+@@ -1294,7 +1294,7 @@
+ 	// arms do (runMeaningSearch); its statement holds no arm of the vector forms, so their kinds are
+ 	// left out of its reach.
+ 	scope := searchParameters{project: project, viewer: viewer, clock: s.clock()}.withStatementArms()
+-	if vectorsFilled && s.deps.MeaningVectors != nil {
++	if false && vectorsFilled && s.deps.MeaningVectors != nil {
+ 		queue, err := s.runRelatedMeaningQueue(ctx, tx, scope, searchMeaningVectorArms, meaningVectorReadProjects(scope), vector, identity)
+ 		if err != nil {
+ 			return displaymodel.SearchResponse{}, model.Viewer{}, err

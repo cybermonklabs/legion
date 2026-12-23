@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261223070200_search_records_degraded.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261223070200_search_records_degraded.up.sql
+@@ -24,6 +24,4 @@
+ alter table search_records add column degraded text, add column degraded_cause text;
+ alter table search_records
+     add constraint search_records_degraded_check
+-        check (degraded in ('embedder_unavailable', 'meaning_timeout', 'indexes_building', 'meaning_partial')) not valid,
+-    add constraint search_records_degraded_cause_check
+-        check (degraded_cause in ('graph_missing', 'graph_cold', 'reach_failed', 'graph_held', 'filter_budget', 'slots_busy', 'embed_failed')) not valid;
++        check (degraded in ('embedder_unavailable', 'meaning_timeout', 'indexes_building', 'meaning_partial')) not valid;

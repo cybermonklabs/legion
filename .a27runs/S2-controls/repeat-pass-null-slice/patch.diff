@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/meaning_vectors_repeat_pass.go
++++ b/packages/envoy/internal/dispatch/store/meaning_vectors_repeat_pass.go
+@@ -26,7 +26,7 @@
+ // project, leaving out the queue rows of $2, each with the ids of its queue rows, oldest first.
+ const meaningVectorRepeatBatchSQL = `select q.project_key, q.kind, q.owner_id, array_agg(q.id order by q.id)
+ 	from public.meaning_vectors_repeat_queue q
+-	where (q.project_key = any(coalesce($1::text[], '{}')) or q.project_key is null) and q.id <> all(coalesce($2::bigint[], '{}'))
++	where (q.project_key = any(coalesce($1::text[], '{}')) or q.project_key is null) and q.id <> all($2::bigint[])
+ 	group by q.project_key, q.kind, q.owner_id
+ 	order by min(q.id) limit $3`
+ 

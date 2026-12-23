@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/search_indexes.go
++++ b/packages/envoy/internal/dispatch/api/search_indexes.go
+@@ -50,8 +50,6 @@
+ 			return
+ 		case errors.Is(err, store.ErrSearchIndexBuildHeld):
+ 			log.Info(searchIndexBuildHeldLine, "retry", retry.String())
+-		case errors.Is(err, store.ErrMeaningGraphBuildsRunning):
+-			log.Info(searchIndexBuildWaitsForGraphsLine, "built", built, "retry", retry.String())
+ 		default:
+ 			log.Error(searchIndexBuildFailedLine, "error", err, "built", built, "retry", retry.String())
+ 		}

@@ -1,0 +1,1 @@
+scans Index Scan on search_text_versions using search_text_versions_pkey, outside the first helper's lock list

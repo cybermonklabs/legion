@@ -1,0 +1,39 @@
+--- a/packages/envoy/internal/dispatch/store/meaning_vectors_residency.go
++++ b/packages/envoy/internal/dispatch/store/meaning_vectors_residency.go
+@@ -421,7 +421,7 @@
+ 		 where exists (select from public.meaning_vectors_residency_epochs e
+ 		                where e.epoch = $5::uuid and e.server_started = pg_postmaster_start_time())
+ 		   and pg_relation_filenode($1::oid::regclass) = $2::oid and pg_relation_filenode($3::oid::regclass) = $4::oid
+-		on conflict (graph_oid) do update set graph_filenode = excluded.graph_filenode, partition_oid = excluded.partition_oid,
++		on conflict (partition_oid) do update set graph_filenode = excluded.graph_filenode, graph_oid = excluded.graph_oid,
+ 		   partition_filenode = excluded.partition_filenode, epoch = excluded.epoch, read_at = excluded.read_at`,
+ 		int64(graph.PartitionOID), int64(graph.PartitionFilenode), int64(graph.OID), int64(graph.Filenode), epoch)
+ 	if err != nil {
+--- a/packages/envoy/internal/dispatch/store/migrations/20261223070100_meaning_vectors_residency_per_graph.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261223070100_meaning_vectors_residency_per_graph.up.sql
+@@ -1,23 +1,2 @@
+--- meaning_vectors_residency keyed by graph: each partition holds one graph for each graph kind
+--- (store.MeaningGraphKinds), and the prewarm records each graph by its own row
+--- (store.RecordMeaningVectorResidency), which removes a rebuilt graph's old row when it records the
+--- new one. partition_oid stays a column, indexed for that removal and for a partition's rows.
+---
+--- The table is unlogged and the next prewarm pass writes it again, so its rows are truncated rather
+--- than carried: a row keyed by partition named a graph that this release no longer builds. No
+--- release before this one writes the table, so none writes a row by the old key during a roll or
+--- after a rollback; one of this release reads nothing it lacks until its pass records it.
+--- Rolling back past this migration is its down file.
+-set local lock_timeout = '500ms';
+-
+-truncate public.meaning_vectors_residency;
+-
+-alter table public.meaning_vectors_residency
+-  -- squawk-ignore ban-drop-constraint
+-  drop constraint meaning_vectors_residency_pkey,
+-  -- squawk-ignore adding-serial-primary-key-field
+-  add primary key (graph_oid),
+-  alter column partition_oid set not null;
+-
+--- squawk-ignore require-concurrent-index-creation
+-create index meaning_vectors_residency_partition_idx on public.meaning_vectors_residency (partition_oid);
++-- Control: the table keeps its key by partition.
++select 1;

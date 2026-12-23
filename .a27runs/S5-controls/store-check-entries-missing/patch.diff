@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/check_constraints_test.go
++++ b/packages/envoy/internal/dispatch/store/check_constraints_test.go
+@@ -134,8 +134,6 @@
+ 	"related_checks.related_checks_reason_check":                               words("api.RelatedCheckReasons", goWords(&api.RelatedCheckReasons), true),
+ 	"related_checks.related_checks_search_check":                               words("api.RelatedCheckSearchModes", goWords(&api.RelatedCheckSearchModes), true),
+ 	"search_items.search_items_kind_check":                                     words("store's search item sources (searchItemSources)", store.SearchItemKindsForTest, false),
+-	"search_records.search_records_degraded_cause_check":                       words("api.SearchRecordDegradedCauses", goWords(&api.SearchRecordDegradedCauses), true),
+-	"search_records.search_records_degraded_check":                             words("api.SearchRecordDegradedReasons", goWords(&api.SearchRecordDegradedReasons), true),
+ 	"search_records.search_records_fallback_reason_check":                      words("api.SearchRecordFallbackReasons", goWords(&api.SearchRecordFallbackReasons), true),
+ 	"search_records.search_records_source_check":                               words("searchorigin.Sources", searchorigin.Sources, false),
+ 	"search_records.search_records_status_check":                               words("api.SearchRecordStatuses", goWords(&api.SearchRecordStatuses), false),

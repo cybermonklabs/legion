@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/meaning_vectors_repeat_pass.go
++++ b/packages/envoy/internal/dispatch/store/meaning_vectors_repeat_pass.go
+@@ -115,7 +115,7 @@
+ 		queued.kind, keyed).Scan(&held); err != nil {
+ 		return false, fmt.Errorf("try the key of %s %s: %w", queued.kind, queued.owner, err)
+ 	}
+-	if !held {
++	if false {
+ 		return false, nil
+ 	}
+ 	project := queued.project

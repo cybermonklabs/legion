@@ -1,0 +1,18 @@
+--- a/packages/envoy/internal/dispatch/api/suggestions.go
++++ b/packages/envoy/internal/dispatch/api/suggestions.go
+@@ -1702,13 +1702,13 @@
+ 		if source.issueKey != "" {
+ 			artifactID = ""
+ 		}
+-		crossMS, crossDropped, crossReason := record.crossProject.columns()
++		_ = record.crossProject
+ 		inserts = append(inserts, []any{
+ 			uuid.New(), record.project, source.kind, nullableText(source.issueKey), nullableText(artifactID),
+ 			nullableText(source.askID), nullableText(source.blockID), source.actor.Kind, source.actor.ID,
+ 			suggestions.Outcome, nullableText(suggestions.Search), nullableText(record.reason), record.terms,
+ 			record.keywordMS, record.meaningMS, record.totalMS, len(suggestions.Related),
+-			crossMS, crossDropped, crossReason,
++			nil, nil, nil,
+ 		})
+ 	}
+ 	if len(inserts) == 0 {
