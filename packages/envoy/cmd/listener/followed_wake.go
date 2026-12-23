@@ -148,9 +148,8 @@ func followedWakeOwed(cfg listenerDeliveryHandlerConfig, interval time.Time, key
 // settles the message. A failed store needs redelivery unless this is the last delivery or the
 // message has no delivery count. At that point each failed store is logged and fan-out settles
 // the message normally. Private subjects and a session's own publishes do not wake it this way.
-// The wake store applies the listener's policy to the project's registry entry. The memo
-// reads that entry once per session per interval. A store fails until all required copies are
-// retained. A report withheld by policy does not request redelivery.
+// A store fails until all required copies are retained. A report dropped under the host policy
+// does not request redelivery.
 func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, owned []store.Interest) (sendBack bool) {
 	if cfg.edge != nil {
 		return false
