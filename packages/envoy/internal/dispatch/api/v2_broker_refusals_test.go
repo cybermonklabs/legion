@@ -33,20 +33,6 @@ var v2BrokerCalls = map[string][]brokerCall{
 	"DELETE /api/v2/me/signins/{id}":             {brokerRevokeSignInCall},
 }
 
-// TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers holds the calls the /api/v2 credential
-// handlers make of the secrets broker to the refusals the broker answers on its routes, as its
-// reference generator prints them from its source into brokerRefusalsFile (readBrokerReference):
-// each refusal the broker answers there is one the call declares, by the broker's code at the
-// broker's status - its 404 NOT_FOUND as the object the path names, and its refusals of
-// Dispatch's own call at the 502 (its token's) or 503 (its RATE_LIMITED, and its
-// ISSUER_UNAVAILABLE, the broker's own 503) of apicode's constants - and the call declares no
-// other. A code the broker adds, renames or moves to another status fails the generator's test
-// until brokerRefusalsFile is written again, and then fails this one until the call declares it
-// as the broker answers it. Each member a refusal's body carries there beside code and error is
-// one brokerRefusalV2 carries, so /api/v2 keeps it; answer_id, which the broker's answer
-// middleware adds to every 4xx refusal (internal/cipher/answer) rather than its route's writer,
-// is outside the reference and brokerRefusalV2 carries it too. Every /api/v2 route that relays to
-// the broker is listed in v2BrokerCalls.
 func TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers(t *testing.T) {
 	t.Parallel()
 	reference := readBrokerReference(t)

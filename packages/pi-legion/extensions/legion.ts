@@ -98,7 +98,7 @@ import {
   rereadRecords,
 } from "../src/controller-open-records";
 import { createControllerSession } from "../src/controller-session";
-import { ompHostStop } from "../src/host-stop";
+import { ompHostStop, quitOmpHost } from "../src/host-stop";
 import { createModelFallback } from "../src/model-fallback";
 import { RepositorySkills } from "../src/repository-skills";
 import { SkillCollections, sessionSkills } from "../src/role-skills";
@@ -129,9 +129,12 @@ process.once("exit", () => skillCollections.dispose());
 const repositorySkills = new RepositorySkills();
 process.once("exit", () => repositorySkills.dispose());
 
-let exitProcess: (code: number) => never = (code) => process.exit(code) as never;
-export function setLegionBootstrapExitForTests(hook: (code: number) => never): void {
-  exitProcess = hook;
+const nativeExit = (code: number): never => process.exit(code) as never;
+let exitProcess = nativeExit;
+let quitHost: (code: number) => Promise<void> | undefined = quitOmpHost;
+export function setLegionBootstrapExitForTests(hook?: (code: number) => never): void {
+  exitProcess = hook ?? nativeExit;
+  quitHost = hook === undefined ? quitOmpHost : () => undefined;
 }
 
 let stallProcessHost: (deps: StallProcessesDeps) => StallWatchdogProcesses = createStallProcesses;
@@ -357,6 +360,7 @@ export default function legionExtension(pi: PiApi): void {
     persistedTranscript,
     exitProcess: (code) => exitProcess(code),
     hostStop: ompHostStop,
+    startShutdown: () => quitHost(1),
   });
   const controllerSession = createControllerSession({
     daemon: roleDaemon,
@@ -544,6 +548,10 @@ export default function legionExtension(pi: PiApi): void {
     }
     armStallWatch(session);
     context.setInterval(stallSweep, stallSweepMs(limits));
+    // Oh My Pi can start a turn when this handler times out while the daemon is still answering.
+    // Tool calls still require the session's registered claim.
+    registerLegionTool();
+    await activateLegionTool();
     if (session.kind === "controller") {
       await controllerSession.handleSessionStart(context);
     } else {
@@ -612,8 +620,6 @@ export default function legionExtension(pi: PiApi): void {
         }, CAPABILITY_TICK_MS);
       }
     }
-    registerLegionTool();
-    await activateLegionTool();
   });
 
   pi.on("before_agent_start", async (event, context) => {
