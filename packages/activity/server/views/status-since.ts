@@ -17,6 +17,14 @@ export interface StatusRecord {
   previous: string;
 }
 
+export interface StatusChange {
+  issue: string;
+  from: string;
+  to: string;
+  time: number;
+  link: string;
+}
+
 export interface PullRecord {
   repo: string;
   number: number;
@@ -34,7 +42,7 @@ export interface StatusSinceResponse {
   readAt: number;
   since: number | null;
   checkpoint: StatusRecord | null;
-  changes: StatusRecord[];
+  changes: StatusChange[];
   asks: StatusRecord[];
   comments: StatusRecord[];
   merged: PullRecord[];
@@ -97,11 +105,22 @@ export const statusSinceRoute: Route = {
     const keySet = new Set(keys);
     const checkpoint = records.find(({ kind }) => kind === "checkpoint") ?? null;
     const since = chosen ?? checkpoint?.at ?? null;
+    const dispatch = process.env.ACTIVITY_DISPATCH_URL;
     return wireJson("/api/status-since", {
       readAt: Date.now(),
       since,
       checkpoint,
-      changes: records.filter(({ kind }) => kind === "state"),
+      changes: records
+        .filter(({ kind }) => kind === "state")
+        .map((row) => ({
+          issue: row.issue_key,
+          from: row.previous,
+          to: row.label,
+          time: row.at,
+          link: dispatch
+            ? new URL(`issues/${row.issue_key}`, dispatch).href
+            : `dispatch://${row.issue_key}`,
+        })),
       asks: records.filter(({ kind }) => kind === "ask"),
       comments: records.filter(({ kind }) => kind === "comment"),
       merged: pulls.filter(

@@ -2,6 +2,14 @@
 
 Use `POST /api/ask` to ask a question, or use `tq sql` to run a known read without a model.
 
+## Direct API reads
+
+Use `GET` for recorded activity that does not need a model. Pass `root` and an optional comma-separated `related` list to select one or more issue trees.
+
+- **Status since:** `GET /api/status-since?root=VLX-5003&related=VLX-5011&since=2026-12-23T03:44:00Z`. `changes` is a list of `{issue, from, to, time, link}` objects, newest first. `from` and `to` in each object are Dispatch states, and `time` is in UTC. The link opens the source issue. If `since` is absent, the service uses the configured reader’s last recorded comment in the selected trees when one exists.
+- **Rounds:** `GET /api/rounds?root=VLX-5003&related=VLX-5011&pull=owner/repo/2`. Replace `owner/repo/2` with the `repo` and `number` from an entry in `pulls`, joined by `/`. `selected` holds that pull request’s rounds and gaps. Omit `pull` to use the default selection. An invalid selector returns `400`; a pull request without recorded credit in the selected trees returns `404`. Use ISO `from` and `to` to select a window or `allTime=1` to read all recorded rounds for the selected pull up to `to`.
+- **When done:** `GET /api/when-done?root=VLX-5003&related=VLX-5011`. Read `dependencies.waiting` for each open issue’s recorded blockers and `dependencies.parentEdges` for the issue hierarchy. A blocker with `status: null` has no known state and does not add to `blockedCount`. `longestChain` lists issues from a waiting issue to its final known open prerequisite; `cycle` lists a recorded loop if there is no longest chain. Throughput estimates do not model dependency order.
+
 ## Ask endpoint
 
 ```sh

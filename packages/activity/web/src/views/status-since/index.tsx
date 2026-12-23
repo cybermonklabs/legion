@@ -18,6 +18,7 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { type FormEvent, useState } from "react";
 import type {
   PullRecord,
+  StatusChange,
   StatusRecord,
   StatusSinceResponse,
 } from "../../../../server/views/status-since";
@@ -36,38 +37,41 @@ import {
   ViewState,
 } from "./presentation";
 
-interface ChangeRow extends StatusRecord {
+interface ChangeRow extends StatusChange {
   title: string;
   sameDay: boolean;
 }
 const changes: ColumnDef<ChangeRow>[] = [
   {
     id: "issue",
-    accessorFn: (r) => `${r.issue_key} ${r.title}`,
+    accessorFn: (r) => `${r.issue} ${r.title}`,
     header: "Issue",
     cell: ({ row: { original: r } }) => (
-      <a href={dispatchHref(r.issue_key)} className={`${sourceLink} block max-w-md`}>
-        <span className="block line-clamp-2 font-medium">{r.title || r.issue_key}</span>
-        {r.title && <small className="text-xs text-text-muted">{r.issue_key}</small>}
+      <a
+        href={r.link.startsWith("dispatch://") ? dispatchHref(r.issue) : r.link}
+        className={`${sourceLink} block max-w-md`}
+      >
+        <span className="block line-clamp-2 font-medium">{r.title || r.issue}</span>
+        {r.title && <small className="text-xs text-text-muted">{r.issue}</small>}
       </a>
     ),
   },
   {
     id: "state",
-    accessorFn: (r) => `${titleCase(r.previous)} → ${titleCase(r.label)}`,
+    accessorFn: (r) => `${titleCase(r.from)} → ${titleCase(r.to)}`,
     header: "Change",
     cell: ({ row: { original: r } }) => (
       <span className="flex flex-col gap-x-1 sm:flex-row">
-        <span>{titleCase(r.previous)}</span>
-        <span className="whitespace-nowrap">→ {titleCase(r.label)}</span>
+        <span>{titleCase(r.from)}</span>
+        <span className="whitespace-nowrap">→ {titleCase(r.to)}</span>
       </span>
     ),
   },
   {
-    accessorKey: "at",
+    accessorKey: "time",
     header: "UTC",
     enableGlobalFilter: false,
-    cell: ({ row }) => <RecordTime at={row.original.at} compact={row.original.sameDay} />,
+    cell: ({ row }) => <RecordTime at={row.original.time} compact={row.original.sameDay} />,
   },
 ];
 
@@ -254,7 +258,7 @@ export function StatusSinceView(props: ViewProps) {
   const query = useActivityView<StatusSinceResponse>("status-since", props, since ? { since } : {});
   const data = query.data;
   const titles = new Map(props.tree.nodes.map(({ key, title }) => [key, title]));
-  const changedIssues = new Set(data?.changes.map((r) => r.issue_key));
+  const changedIssues = new Set(data?.changes.map((r) => r.issue));
   return (
     <section
       className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto sm:gap-4"
@@ -308,14 +312,14 @@ export function StatusSinceView(props: ViewProps) {
               <ActivityTable
                 rows={data.changes.map((r) => ({
                   ...r,
-                  title: titles.get(r.issue_key) ?? "",
-                  sameDay: Math.floor(r.at / 86_400_000) === Math.floor(data.readAt / 86_400_000),
+                  title: titles.get(r.issue) ?? "",
+                  sameDay: Math.floor(r.time / 86_400_000) === Math.floor(data.readAt / 86_400_000),
                 }))}
                 columns={changes}
                 description="Issue state changes"
                 matches="issue or state"
                 empty="No state changes in this window."
-                initialSorting={[{ id: "at", desc: true }]}
+                initialSorting={[{ id: "time", desc: true }]}
                 pageSize={4}
               />
             </TabPanel>
