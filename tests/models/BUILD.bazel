@@ -1,43 +1,57 @@
-load("//bazel:ci_tools_excerpt.bzl", "ci_tools_excerpt")
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/tools:defs.bzl", "tool_harness_test")
+load("//bazel/tools:defs.bzl", "with_tools_test")
 
-ci_tools_excerpt(
-    name = "quint_pin_row",
-    ci_tools = "//:.github/ci-tools.yaml",
-    rows = ["quint"],
+_MANIFEST_READS = [
+    ":manifest_paths",
+    "//:bazel_pins",
+    "//:go_work",
+    "//packages/envoy/cmd/dispatch:all_files",
+    "//packages/envoy/cmd/listener:all_files",
+    "//packages/envoy/internal/cipher/proxyrules:all_files",
+    "//packages/envoy/internal/dispatch/githubapp:all_files",
+    "//packages/envoy/internal/fold:go_files",
+    "//packages/envoy/internal/mergestate:all_files",
+    "//packages/envoy/internal/store:all_files",
+    "//packages/envoy/internal/webhook:all_files",
+    "//packages/envoy/listenerwire/native:all_files",
+    "//packages/envoy/modelreplay/deliverypromise:all_files",
+    "//packages/envoy/modelreplay/fixturelock:go_files",
+    "//packages/envoy/modelreplay/roleepoch:tree",
+    "//packages/envoy/scripts:airlock-lean-axioms.sh",
+    "//tools/models/cmd/models",
+]
+
+# keep
+filegroup(
+    name = "model_reads",
+    testonly = True,
+    srcs = _MANIFEST_READS + [
+        "matrix-leg.sh",
+        "//packages/envoy/internal/mergestate:formal_model_go_srcs",
+        "//packages/envoy/modelreplay/fixturelock:fixture_go_srcs",
+    ],
+    visibility = [
+        "//packages/envoy/internal/mergestate:__pkg__",
+        "//packages/envoy/modelreplay/fixturelock:__pkg__",
+    ],
 )
 
-tool_harness_test(
+with_tools_test(
     name = "formal_models_validate",
     size = "small",
-    src = "matrix-leg.sh",
     args = [
+        "--",
+        "env",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "validate",
-        "$(rlocationpath //tools/models/cmd/models)",
-        "$(rlocationpath //bazel/tools:go)",
     ],
-    data = [
-        ":nested_manifest_paths",
-        ":quint_pin_row",
-        "//:go_work",
-        "//bazel/tools:go",
-        "//packages/envoy/cmd/dispatch:go_files",
-        "//packages/envoy/cmd/listener:go_files",
-        "//packages/envoy/internal/cipher/proxyrules:all_files",
-        "//packages/envoy/internal/dispatch/githubapp:go_files",
-        "//packages/envoy/internal/fold:go_files",
-        "//packages/envoy/internal/mergestate:go_files",
-        "//packages/envoy/internal/store:go_files",
-        "//packages/envoy/internal/webhook:go_files",
-        "//packages/envoy/listenerwire/native:go_files",
-        "//packages/envoy/modelreplay/deliverypromise:all_files",
-        "//packages/envoy/modelreplay/fixturelock:all_files",
-        "//packages/envoy/modelreplay/roleepoch:all_files",
-        "//packages/envoy/scripts:airlock-lean-axioms.sh",
-        "//tools/models/cmd/models",
+    data = _MANIFEST_READS,
+    tags = ["block-network"],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "quint",
+        "source_tree",
     ],
-    tools = ["git"],
 )
 
 # keep
@@ -109,4 +123,18 @@ filegroup(
         "stall-notice-envoy/**",
     ]),
     visibility = ["//tools/models/internal/runner:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "manifest_paths",
+    srcs = ["manifest.json"] + glob([
+        "**/*.patch",
+        "**/*.qnt",
+        "*/README.md",
+    ]),
+    visibility = [
+        "//tools/models/internal/manifest:__pkg__",
+        "//tools/models/internal/runner:__pkg__",
+    ],
 )
