@@ -165,7 +165,6 @@ func (s *server) worksStep(issue string, role claim.Role, task string, token cla
 	}
 }
 
-// claimStepStanding looks for the named worker, not a unique run of the role.
 func (s *server) claimStepStanding(issue string, role claim.Role, token claim.Token) func(context.Context) (bool, error) {
 	return func(ctx context.Context) (bool, error) {
 		if s.pool == nil || s.records == nil {
