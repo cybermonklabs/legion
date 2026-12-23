@@ -149,7 +149,7 @@ func (s *server) createIssueInTry(w http.ResponseWriter, r *http.Request, input 
 	var assignee *string
 	if input.Unassigned {
 		// Validate before an existing external reference can return its issue.
-		assignee, _, err = s.parseIssueAssignee(r.Context(), input.Assignee)
+		assignee, _, err = s.parseIssueAssignee(r.Context(), input.Assignee, "")
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -321,7 +321,7 @@ func (s *server) createIssueInTry(w http.ResponseWriter, r *http.Request, input 
 	// A create that did not request unassignment retains the existing assignee parsing order,
 	// including an already-imported external issue's early return.
 	if !input.Unassigned {
-		assignee, _, err = s.parseIssueAssignee(r.Context(), input.Assignee)
+		assignee, _, err = s.parseIssueAssignee(r.Context(), input.Assignee, "")
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return

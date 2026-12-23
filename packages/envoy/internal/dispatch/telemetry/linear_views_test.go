@@ -228,8 +228,13 @@ func quadraticInPlace(t *testing.T, store *telemetrytest.Store, view string) (re
 // segments and life from the live views.
 func refreshSelect(t *testing.T) string {
 	t.Helper()
-	statement := timelineStatement(t, "CREATE MATERIALIZED VIEW IF NOT EXISTS events."+timelineRefresh+"\n")
-	const as = "SQL SECURITY DEFINER AS\n"
+	create := "CREATE MATERIALIZED VIEW IF NOT EXISTS events." + timelineRefresh + "\n"
+	modify := "ALTER TABLE events." + timelineRefresh + " MODIFY QUERY\n"
+	start, as := create, "SQL SECURITY DEFINER AS\n"
+	if newestMigrationHolding(t, modify) > newestMigrationHolding(t, create) {
+		start, as = modify, modify
+	}
+	statement := timelineStatement(t, start)
 	at := strings.Index(statement, as)
 	if at < 0 {
 		t.Fatalf("events.%s's statement holds no %q", timelineRefresh, as)

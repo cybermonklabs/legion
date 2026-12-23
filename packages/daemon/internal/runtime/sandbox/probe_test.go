@@ -1326,6 +1326,8 @@ func TestProbeImageFindsAFailedMountOnTheRecheck(t *testing.T) {
 		o.Pod.Volumes = []corev1.Volume{volume}
 		o.Pod.VolumeMounts = []corev1.VolumeMount{{Name: volume.Name, MountPath: "/etc/legion-operator/" + volume.Name, ReadOnly: true}}
 	}))
+	fc := clocktest.New(rigNow)
+	g.r.clock = fc
 	var eventReads atomic.Int32
 	firstRead := make(chan struct{})
 	g.kube.PrependReactor("list", "events", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
@@ -1335,13 +1337,13 @@ func TestProbeImageFindsAFailedMountOnTheRecheck(t *testing.T) {
 		return false, nil, nil
 	})
 	g.waits("ContainerCreating")
-	fc := clocktest.New(rigNow)
-	g.r.clock = fc
 	result := make(chan error, 1)
 	go func() { result <- g.probe(probeOptions(t)) }()
 	ended := func() bool { return len(result) > 0 }
 	testwait.Receive(t, "the probe's first read of its pod's events", firstRead)
-	g.step(fc, ended)
+	for range 3 {
+		g.step(fc, ended)
+	}
 	if n := eventReads.Load(); n != 1 {
 		t.Fatalf("read the pod's events %d times by a check of the wait with the clock still short of mountRecheck, want the first pass's read alone", n)
 	}
@@ -1354,11 +1356,14 @@ func TestProbeImageFindsAFailedMountOnTheRecheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.advance(mountRecheck)
+	if pod := g.pod(probeSandboxName); pod != nil {
+		g.update(pod, func(*corev1.Pod) {})
+	}
 	g.step(fc, ended)
 	if !ended() {
 		t.Fatal("the probe still waits after a check of its wait once the clock moved past mountRecheck, want the FailedMount found on that read")
 	}
-	err := <-result
+	err := testwait.Receive(t, "the probe", result)
 
 	wantContains(t, err, `cannot mount volume "operator-route"`, `ConfigMap "legion-operator-route"`, message)
 	if err != nil && strings.Contains(err.Error(), "never completed within its retry budget") {

@@ -27,7 +27,7 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 		if !s.Lingers {
 			entry, _ := entryRun(s.Runs, t.ID, t.At, step.Role)
 			ended, worked := endingOf(s, t, Implementing, row, entry)
-			if onMain(t) || mergedToMain(pr) {
+			if onMain(t) || pr.State == PullRequestMerged {
 				word, _ := handoffOf(Implementing)
 				st.applyOnMain(at, ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
 					Verdict: row.Verdict, Summary: row.Summary, Body: row.Report, Record: row.Record}, ended, worked, mainHead(t, pr))
@@ -60,13 +60,9 @@ func (st *stepping) endHold(ti int, reason string, worked StepRecord) {
 	st.emit(Effect{Kind: EffectEndStep, Step: worked})
 }
 
-func mergedToMain(pr PullRequest) bool {
-	return pr.State == PullRequestMerged && !pr.MergedIntoIssueBase
-}
-
 func mainHead(t Task, pr PullRequest) string {
 	switch {
-	case mergedToMain(pr):
+	case pr.State == PullRequestMerged:
 		return pr.Head
 	case onMainByOwnPullRequest(t):
 		return t.PullHead
@@ -92,10 +88,6 @@ func (s State) OwnsPullRequest(pr PullRequest) bool {
 	return s.PullRequest.State != "" && pr.Repo == s.PullRequest.Repo && pr.Number == s.PullRequest.Number
 }
 
-func letsImplementationMove(pr PullRequest) bool {
-	return (pr.State == PullRequestOpen || pr.State == PullRequestMerged) && !pr.MergedIntoIssueBase
-}
-
 func appliesImplementation(pr PullRequest) bool {
-	return letsImplementationMove(pr) || pr.State == PullRequestMerged
+	return pr.State == PullRequestOpen || pr.State == PullRequestMerged
 }

@@ -257,7 +257,7 @@ func (s *server) writeIssueInTry(ctx context.Context, call issueWriteCall) (issu
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	assignee, assigneeProvided, err := s.parseIssueAssignee(ctx, input.Assignee)
+	assignee, assigneeProvided, err := s.parseIssueAssignee(ctx, input.Assignee, call.key)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
