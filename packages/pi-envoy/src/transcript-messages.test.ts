@@ -4,9 +4,9 @@ import { join } from "node:path";
 import type { AgentStreamFrame } from "@legion/contracts";
 import { AgentStreamPublisher, failedReplyEvent } from "@legion/pi-shared/agent-stream";
 import { ReplyIndex } from "./omp-call-records";
+import { retriedReplyEvents } from "./retry-stamps";
 import {
   nativeUserTurn,
-  retriedReplyEvents,
   transcriptMessage,
   transcriptMessageStream,
   transcriptMessages,

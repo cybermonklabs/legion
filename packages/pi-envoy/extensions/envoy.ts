@@ -343,6 +343,7 @@ import {
   type RegistrationInput,
   type TaskHandle,
 } from "../src/registration-state";
+import { retriedReplyEvents, stampsReplies } from "../src/retry-stamps";
 import { createRoleTopicFollows, ROLE_TOPICS_VAR, readRoleTopics } from "../src/role-topics";
 import { scrubbedHost, scrubbedLogger } from "../src/scrubbed-host";
 import { ServerClock } from "../src/server-clock";
@@ -391,8 +392,6 @@ import {
   ordinaryStreamMessage,
   placedByWholeBranch,
   RUNTIME_CONTEXT_ENTRY,
-  retriedReplyEvents,
-  stampsReplies,
   type TranscriptGain,
   transcriptEntryId,
   transcriptGain,
