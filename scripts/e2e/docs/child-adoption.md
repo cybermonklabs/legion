@@ -35,14 +35,13 @@ and Y, a third root, until step 2 moves it to backlog.
 The cap counts every issue the daemon has started, a child's first phase among them, so each queued root waits in `admission.waiting` while every slot is held, and a child that joins T while every slot is held waits there for a slot of its own.
 T holds no slot while a Dispatch child of it is open (dispatch://INFRA-3320 R9, R11): it stands in `awaiting_children` from the moment C joins it until step 2 moves C, its last open child, to backlog, and then comes back to `planning` on a slot (R12).
 In step 1 C takes the slot T gives back as C joins it, and in step 2 D takes Y's, which a person frees; step 2 then moves D and C to backlog and T takes a slot, and step 3 frees X's slot; each of steps 7 and 8 first frees again the slot the root the step before slotted holds, by moving it to backlog.
-Every issue the change acts on is recorded by the daemon from its own Dispatch envelopes on the `ENVOY_NOTIFICATIONS` stream;
-each move of a running child to backlog is T's architect's own status write, which the driver delivers as the write's Dispatch event with that session as its actor.
+Every issue the change acts on is recorded by the daemon from its own Dispatch envelopes on the `ENVOY_NOTIFICATIONS` stream.
+For each move of a running child to `backlog`, the driver supplies the event with T's architect's session as its actor, without going through Dispatch's write authorization.
 A step reads `GET /legion/v1/state` for `admission.waiting` and each issue's phase, generation, slot, architect and planner claim,
 and, for tree membership, which no route shows, the daemon's own record of the issue in its PostgreSQL.
 Each child a step reads back as running in T is in `planning` with its planner's claim, on a slot of its own and out of `admission.waiting`, and holds its own architect's claim, which the fake runtime was asked to launch: a child's first phase start starts its own architect beside the worker of its first step.
 A child read back as waiting for a slot is `admitted` in `admission.waiting`, with no slot, no architect and no launch of one.
-Each move of a child to backlog drives the event of that architect's own write of `backlog` (actor its registered session, the next sequence), and reads the child back at `done` with its slot freed.
-The driver supplies these architect-attributed `backlog` events without going through Dispatch's write authorization.
+Each such event uses the next sequence, and the step reads the child back at `done` with its slot freed.
 
 | step | driven by | read back as |
 | :--- | :--- | :--- |
