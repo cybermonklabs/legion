@@ -202,16 +202,17 @@ private theorem noNativeTimed {s mail p e t rules} (q : CutQuiet s mail)
   case dispatch => exact noDispatchTimed q native selected
   all_goals exact selected
 
-/-- The same tail proof serves the ordinary, stale-blocker, and unsolicited
-worker arms. Only the isolated authorized fault gate differs. -/
+/-- The settled arms share service coverage. The selected fault changes
+only the admissibility of its own service, not the clock schedule. -/
 inductive Profile where
-  | original | staleBlocker | unsolicited | lostSlot
+  | original | staleBlocker | unsolicited | lostSlot | stopRace
 
 def Profile.rules : Profile → Rules
   | .original => Original
   | .staleBlocker => { admission := .usesStaleBlockerVerdict }
   | .unsolicited => { fleet := .startsUnrequestedWorker }
   | .lostSlot => { admission := .dropsStoppedSlotRelease }
+  | .stopRace => { admission := .commitsStoppedGrant }
 
 private theorem noTimedOffer {s mail p e event t} {profile : Profile} (q : CutQuiet s mail)
     (move : RuleRunner.Step profile.rules s p event t) (label : timedEvent event = some e)
@@ -228,6 +229,7 @@ private theorem noTimedOffer {s mail p e event t} {profile : Profile} (q : CutQu
     cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first
       | exact noNativeTimed q (by assumption) selected release (by assumption)
       | (cases ‹AdmissionControls.DispatchObservation _ _ _› <;> simp [wanted] at selected)
+      | exact q.grantAnswered _ _ (by assumption) (by assumption)
       | cases profile <;> contradiction
   case parent =>
     subst e
