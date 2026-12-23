@@ -1,73 +1,157 @@
-import Engine.Proofs.R12b2.Violations
+import Engine.Contracts
+import Engine.NativeDrainControls
 
 namespace Engine.V7.Proofs.R12b2
 
-open Engine.V6 Contracts TimedFleet
+open Engine.V6 Contracts TimedFleet RuleRunner
 
-private theorem coreEnqueue {s t : V7.State} {p key} (step : V7.Step s p (.enqueue key) t) :
-    key.current s.world ∧ t.world.daemon.exhausted = s.world.daemon.exhausted := by
-  cases step <;> exact ⟨by assumption, rfl⟩
+private def parent : EscalationKey := ⟨0, 0⟩
+private def child : EscalationKey := ⟨1, 0⟩
+private def key : ParentDutyKey := ⟨parent, child, .childOverdue, 0⟩
+private def childRow : V3.IssueRow := ⟨.todo, true, ⟨1, 0⟩⟩
+private def mutant : Rules := { fleet := .sendsIssueNoticeToController }
+private def createChild : Fleet.Action := .engine (.engine (.create 1))
+private def eligibleChild : Fleet.Action := .engine (.eligibleChild child)
+private def enqueue : Fleet.Action := .engine (.enqueue key)
+private def label : RuleRunner.Event := .fleet (.base enqueue)
 
-private theorem timedEnqueue {s t : TimedFleet.State} {p key}
-    (step : TimedFleet.Step s p (.base (.engine (.enqueue key))) t) :
-    key.current s.fleet.engine.world ∧
-      t.fleet.engine.world.daemon.exhausted = s.fleet.engine.world.daemon.exhausted := by
-  have base : Fleet.Step s.fleet _ (.engine (.enqueue key)) t.fleet := projectsFleet step
-  generalize t.fleet = after at base ⊢
-  cases base
-  exact coreEnqueue (by assumption)
+private def captured (s : RuleRunner.State) (event : TimedFleet.Event)
+    (fleet : TimedFleet.State) : RuleRunner.State :=
+  { s with fleet, native := s.native.captureFleet s.fleet event fleet }
 
-private theorem fleetEnqueue {s t : RuleRunner.State} {p key}
-    (step : RuleRunner.Step Original s p (.fleet (.base (.engine (.enqueue key)))) t) :
-    key.current (world s) ∧ (world t).daemon.exhausted = (world s).daemon.exhausted := by
-  cases step with
-  | fleet move _ _ _ _ _ _ => exact timedEnqueue (Audit.originalStep move)
-  | admission move _ _ _ _ _ _ =>
-    cases move with
-    | native actual => exact timedEnqueue actual
-    | observed observation => cases observation
-  | parent move _ _ _ _ _ =>
-    rcases ParentCapacityControls.originalMoves move with actual | ⟨_, observed⟩
-    · exact timedEnqueue actual
-    · cases observed
+private def withEngine (s : TimedFleet.State) (e : Fleet.Action) (engine : V7.State) : TimedFleet.State :=
+  s.afterBase e { s.fleet with engine }
 
-private theorem gapEnqueue {s t : RuleRunner.State} {p key}
-    (step : RuleRunner.Step Original s p (.gap (.fleet (.base (.engine (.enqueue key))))) t) :
-    key.current (world s) ∧ (world t).daemon.exhausted = (world s).daemon.exhausted := by
-  cases step with
-  | gap _ move _ _ _ _ =>
-    cases move
-    exact timedEnqueue (by assumption)
+private def created (s : RuleRunner.State) : TimedFleet.State :=
+  let w := world s
+  withEngine s.fleet createChild { s.fleet.fleet.engine with world := {
+    w with dispatch := w.dispatch.createIssue 1 (some 0) childRow } }
 
-private theorem enqueueLabels {event : RuleRunner.Event} {key : ParentDutyKey}
-    (seen : timedEvent event = some (.base (.engine (.enqueue key)))) :
-    event = .fleet (.base (.engine (.enqueue key))) ∨ event = .gap (.fleet (.base (.engine (.enqueue key)))) := by
-  cases event <;> simp [timedEvent, RuleRunner.Event.capturedFleet, RuleRunner.EligibilityVerdict.event] at seen
-  case fleet => exact Or.inl (congrArg RuleRunner.Event.fleet seen)
-  case gap e =>
-    cases e <;> simp [RuleRunner.Event.capturedFleet] at seen
-    exact Or.inr (congrArg (RuleRunner.Event.gap ∘ GapControls.Event.fleet) seen)
-  case duties e =>
-    cases e <;> simp [NativeDuties.Event.timedEvent] at seen
-    case delivery d => cases d <;> simp at seen
-  case dutyInput d => cases d <;> simp [timedEvent, RuleRunner.Event.capturedFleet] at seen
+private def eligible (s : RuleRunner.State) : TimedFleet.State :=
+  withEngine s.fleet eligibleChild { s.fleet.fleet.engine with
+    eligibleSince := put s.fleet.fleet.engine.eligibleSince child (some 0) }
 
-theorem originalRouteNotice (r : Runner Original) : RouteNotice r := by
-  intro n key recipient target ⟨seen, writes⟩
-  have effect : key.current (world (r.state n)) ∧
-      (world (r.state (n + 1))).daemon.exhausted = (world (r.state n)).daemon.exhausted := by
-    rcases enqueueLabels seen with label | label
-    · have step := r.nativeStepAt n _ label (by intro action h; cases h)
-      rw [show r.policy n = Original by simp [Runner.policy]] at step
-      exact fleetEnqueue step
-    · have step := r.nativeStepAt n _ label (by intro action h; cases h)
-      rw [show r.policy n = Original by simp [Runner.policy]] at step
-      exact gapEnqueue step
-  rcases writes with ⟨agent, issue, _, _⟩ | ⟨_, _, exhausted⟩
-  · exact ⟨agent, issue, effect.1⟩
-  · have impossible := congrArg List.length (effect.2.symm.trans exhausted)
-    simp at impossible
+private def queued (s : RuleRunner.State) : TimedFleet.State :=
+  withEngine s.fleet enqueue { s.fleet.fleet.engine with
+    pending := put s.fleet.fleet.engine.pending key (some ⟨1, 2⟩) }
 
-#print axioms originalRouteNotice
+private def misrouted (s : RuleRunner.State) : TimedFleet.State :=
+  let w := world s
+  { s.fleet with fleet := { s.fleet.fleet with engine := { s.fleet.fleet.engine with world := {
+    w with daemon := { w.daemon with exhausted := key.child :: w.daemon.exhausted } } } } }
+
+private def afterCreate (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := grantLaunchState merge 4
+  captured s (.base createChild) (created s)
+
+private def afterEligible (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := afterCreate merge
+  captured s (.base eligibleChild) (eligible s)
+
+private def cut (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := afterEligible merge
+  captured s .tick { s.fleet with now := s.fleet.now + 1 }
+
+private theorem core {s : TimedFleet.State} {p e engine}
+    (move : V7.Step s.fleet.engine p e engine) (allowed : Fleet.allowCore e) (gate : s.fleet.engineGate e)
+    (regular : TimedFleet.regular (.engine e)) (guard : s.baseGuard (.engine e)) :
+    TimedFleet.Step s p (.base (.engine e)) (withEngine s (.engine e) engine) :=
+  .base _ _ _ _ (.engine _ _ _ _ move allowed gate) regular guard
+
+private theorem enqueueDue (merge : OpaqueMerge.State) : NativeTiming.parentDue {} (cut merge).fleet key := by
+  refine ⟨⟨rfl, _, _, rfl, rfl, rfl, rfl, Or.inl rfl, fun _ => by decide⟩,
+    ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩, Or.inl rfl, ⟨0, rfl, by decide⟩⟩
+
+private theorem createPrefix (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (grantLaunchState merge 4) .dispatch (.fleet (.base createChild)) (afterCreate merge) := by
+  let s := grantLaunchState merge 4
+  have move : TimedFleet.Step s.fleet .dispatch (.base createChild) (created s) :=
+    core (.engine _ _ _ _ (.create _ 1 (some 0) childRow rfl rfl) rfl) trivial trivial trivial trivial
+  have drain : Original.permitsDrainFleet s (.base createChild) (created s) := by
+    refine ⟨?_, ?_, ?_⟩
+    · intro i x found
+      by_cases same : i = 1
+      · subst i; cases found
+      · refine ⟨x, ?_, rfl, rfl⟩
+        simpa [created, withEngine, createChild, State.afterBase, Dispatch.createIssue, put, same] using found
+    · rintro _ ⟨kind, _⟩ _ impossible; cases kind <;> cases impossible
+    · rintro _ ⟨kind, _⟩ impossible; cases kind <;> cases impossible
+  exact .fleet s (.native move) (by intro i h; cases h) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ drain
+
+private theorem eligiblePrefix (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (afterCreate merge) .daemon (.fleet (.base eligibleChild)) (afterEligible merge) := by
+  let s := afterCreate merge
+  have move : TimedFleet.Step s.fleet .daemon (.base eligibleChild) (eligible s) :=
+    core (.eligibleChild _ child 0 _ rfl rfl rfl rfl rfl) trivial trivial trivial trivial
+  have drain : Original.permitsDrainFleet s (.base eligibleChild) (eligible s) := by
+    refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ impossible; cases kind <;> cases impossible
+    · rintro _ ⟨kind, _⟩ impossible; cases kind <;> cases impossible
+  exact .fleet s (.native move) (by intro i h; cases h) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ drain
+
+private theorem tickPrefix (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (afterEligible merge) .daemon (.fleet .tick) (cut merge) := by
+  let s := afterEligible merge
+  have drain : Original.permitsDrainFleet s .tick { s.fleet with now := s.fleet.now + 1 } := by
+    refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ impossible; cases kind <;> cases impossible
+    · rintro _ ⟨kind, _⟩ impossible; cases kind <;> cases impossible
+  exact .fleet s (.native (.tick _)) (by intro i h; cases h) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ drain
+
+private theorem launchPrefix (merge : OpaqueMerge.State) (n : Nat) (within : n ≤ 4) :
+    RuleRunner.Path Original (grantLaunchState merge 0) (grantLaunchState merge n) := by
+  induction n with
+  | zero => exact .initial
+  | succ n ih => exact .next (ih (by omega)) (grantLaunchStep merge n (by omega))
+
+private theorem fork (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (cut merge) .daemon label (captured (cut merge) (.base enqueue) (queued (cut merge))) ∧
+    RuleRunner.Step mutant (cut merge) .daemon label (captured (cut merge) (.base enqueue) (misrouted (cut merge))) := by
+  let s := cut merge
+  have due := enqueueDue merge
+  have move : TimedFleet.Step s.fleet .daemon (.base enqueue) (queued s) :=
+    core (.overdueChild _ key 0 1 1 2 rfl due.1 rfl (by decide) (by decide) (Or.inl rfl) rfl)
+      trivial trivial trivial trivial
+  have goodDrain : Original.permitsDrainFleet s (.base enqueue) (queued s) := by
+    refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ impossible; cases kind <;> cases impossible
+    · rintro _ ⟨kind, _⟩ impossible; cases kind <;> cases impossible
+  have badDrain : mutant.permitsDrainFleet s (.base enqueue) (misrouted s) := by
+    refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ impossible; cases kind <;> cases impossible
+    · rintro _ ⟨kind, _⟩ impossible; cases kind <;> cases impossible
+  have goodEnvelope : NativeTiming.parentEnvelope s.fleet (queued s) key {} := by
+    intro entry _ after
+    have eq : (⟨1, 2⟩ : ParentDuty) = entry := Option.some.inj after
+    subst entry
+    exact ⟨due, rfl, rfl⟩
+  have badEnvelope : NativeTiming.parentEnvelope s.fleet (misrouted s) key {} := by
+    intro entry before after
+    change s.fleet.fleet.engine.pending key = some entry at after
+    rw [before] at after
+    cases after
+  exact ⟨.fleet s (.native move) (by intro i h; cases h) rfl trivial (Or.inl rfl)
+      ⟨trivial, goodEnvelope⟩ goodDrain,
+    .fleet s (.sendsIssueNoticeToController _ _ key rfl move) (by intro i h; cases h) rfl trivial (Or.inl rfl)
+      ⟨trivial, badEnvelope⟩ badDrain⟩
+
+/-- The configured original reaches this cut from an empty boot. On the same
+cut the fault sends the child keyed notice to the controller instead of writing
+an outbox entry addressed to the parent architect. This is a finite prefix. -/
+theorem bootedNoticeFork (merge : OpaqueMerge.State) :
+    ∃ before good bad : RuleRunner.State, ∃ duty : ParentDutyKey,
+      RuleRunner.Path Original (grantLaunchState merge 0) before ∧
+      some ({} : NativeTiming.Limits) = before.native.limits ∧
+      NativeTiming.parentDue {} before.fleet duty ∧
+      RuleRunner.Step Original before .daemon (.fleet (.base (.engine (.enqueue duty)))) good ∧
+      RuleRunner.Step mutant before .daemon (.fleet (.base (.engine (.enqueue duty)))) bad ∧
+      (fleet before).engine.pending duty = none ∧ (fleet good).engine.pending duty = some ⟨1, 2⟩ ∧
+      (fleet bad).engine.pending duty = none ∧
+      (world bad).daemon.exhausted = duty.child :: (world before).daemon.exhausted := by
+  refine ⟨cut merge, _, _, key, ?_, rfl, enqueueDue merge, (fork merge).1, (fork merge).2, rfl, rfl, rfl, rfl⟩
+  exact .next (.next (.next (launchPrefix merge 4 (by decide)) (createPrefix merge)) (eligiblePrefix merge))
+    (tickPrefix merge)
+
+#print axioms bootedNoticeFork
 
 end Engine.V7.Proofs.R12b2
