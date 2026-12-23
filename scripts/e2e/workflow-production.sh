@@ -567,7 +567,7 @@ await_takeover() {
   until_true 3600 "the takeover receipt on $issue_adopted" receipt_in takeover
   capture transition
 }
-# The access log shows Dispatch refused the managing architect's direct PATCH of the child's status.
+# The access log records the managing architect's refused shared-token PATCH on the child, not the request body.
 take_in_release_refusal() {
   local sessions session response
   sessions=$(architect_sessions "$issue_enclosing") || { rest; return 1; }

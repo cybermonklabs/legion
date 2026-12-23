@@ -199,6 +199,8 @@ type statusRecorder struct {
 	// another body is Dispatch's 422 KEY_REUSED. handoffErr, when set, is every handoff write's
 	// answer instead, Dispatch's trouble, and writes nothing. beforeHandoff, when set, runs at the
 	// start of each handoff write: what lands while Dispatch takes the record.
+	// readFails names the issues whose detail read fails with the given error; the listing still
+	// carries them.
 	written       []writtenHandoff
 	handoffErr    error
 	beforeHandoff func(write dispatch.HandoffWrite)

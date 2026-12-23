@@ -41,7 +41,7 @@ A step reads `GET /legion/v1/state` for `admission.waiting` and each issue's pha
 and, for tree membership, which no route shows, the daemon's own record of the issue in its PostgreSQL.
 Each child a step reads back as running in T is in `planning` with its planner's claim, on a slot of its own and out of `admission.waiting`, and holds its own architect's claim, which the fake runtime was asked to launch: a child's first phase start starts its own architect beside the worker of its first step.
 A child read back as waiting for a slot is `admitted` in `admission.waiting`, with no slot, no architect and no launch of one.
-Each such event uses the next sequence, and the step reads the child back at `done` with its slot freed.
+Each `backlog` event for a running child uses the next sequence, and the step reads the child back at `done` with its slot freed.
 
 | step | driven by | read back as |
 | :--- | :--- | :--- |
