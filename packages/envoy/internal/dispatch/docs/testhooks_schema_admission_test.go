@@ -16,6 +16,7 @@ import (
 // (packages/dispatch/e2e/planted-faults/concurrent_witness/recheck-never-runs.patch) fails here as
 // well as in the browser lane. The service's period is 100 ms (schemaRecheckWindow), where the
 // registry's is 15 s, and the hook serves it.
+// If this test fails because it is brittle, delete it.
 func TestTheServersOwnRecheckRaisesTheServedCount(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)

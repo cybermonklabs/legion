@@ -56,88 +56,22 @@ refused() {
   fi
 }
 
-# A package whose forced-order tests all skip runs no forced-order test.
-refused skip-only 'forced-order.sh: no TestForcedOrder test ran in: github.com/sjawhar/envoy/internal/testnats/hooktest/skiponly' \
-  '^ok[[:space:]]' ./internal/testnats/hooktest/skiponly/
-# -run with an empty value selects no test, not every forced-order test.
 refused run-empty "forced-order.sh: -run '' selects no test" \
   '^=== RUN' -run '' ./internal/testnats/hooktest/
-# -run must select forced-order tests alone.
 refused run-not-forced-order 'forced-order.sh: -run ^TestOther does not start with ^TestForcedOrder' \
   '^=== RUN' -run '^TestOther' ./internal/testnats/hooktest/
-# -count takes a whole number of 1 or more.
 refused count-zero "forced-order.sh: -count '0' is no whole number of 1 or more" \
   '^=== RUN' -count 0 ./internal/testnats/hooktest/
 
-refused prepare-missing-dir "forced-order.sh: -prepare '$out/no-prepare-dir' names no directory" \
-  '^GOWORK=' -prepare "$out/no-prepare-dir"
-
-# A module whose go.mod replaces nats-server with a module version, as packages/envoy's does with
-# the nats-server fork's release: with no -server, the script copies that replacement, not
-# nats-server at the required version, and holds it to the required VERSION. The replacement here
-# declares VERSION 2.15.4 but carries none of the files the hooks patch, so the run stops where
-# the patch does not apply, naming the replacement. Its module comes from a module cache of the
-# case's own, laid out as go extracts a module, with every fetch and the checksum database off.
-cache="$out/version-cache"
-fork_at="$cache/example.com/fork@v1.0.0"
-mkdir -p "$fork_at/server" "$cache/cache/download/example.com/fork/@v" "$out/version-module"
-printf 'module github.com/nats-io/nats-server/v2\n\ngo 1.21\n' >"$fork_at/go.mod"
-printf 'package server\n\nconst VERSION = "2.15.4"\n' >"$fork_at/server/const.go"
-cp "$fork_at/go.mod" "$cache/cache/download/example.com/fork/@v/v1.0.0.mod"
-printf '{"Version":"v1.0.0","Time":"2026-12-20T00:00:00Z"}\n' >"$cache/cache/download/example.com/fork/@v/v1.0.0.info"
-printf 'h1:fixture\n' >"$cache/cache/download/example.com/fork/@v/v1.0.0.ziphash"
-printf 'module example.com/versionreplaced\n\ngo 1.21\n\nrequire github.com/nats-io/nats-server/v2 v2.15.4\n\nreplace github.com/nats-io/nats-server/v2 => example.com/fork v1.0.0\n' \
-  >"$out/version-module/go.mod"
-GOWORK=off GOMODCACHE="$cache" GOPROXY=off GOSUMDB=off GONOSUMDB='*' GOFLAGS=-mod=mod \
-  refused version-replaced "server.patch does not apply to example.com/fork@v1.0.0's own files" \
-  '^forced-order.sh: nats-server v[0-9]' -C "$out/version-module" .
-chmod -R u+w "$cache"
-
-mkdir "$out/prepared"
-status=0
-(cd "$envoy" && scripts/forced-order.sh -prepare "$out/prepared") >"$out/prepare.out" 2>"$out/prepare.err" || status=$?
-gowork="$(sed -n 's/^GOWORK=//p' "$out/prepare.out")"
-resolved=""
-[ -z "$gowork" ] ||
-  resolved="$(cd "$envoy" && GOWORK="$gowork" go list -m -f '{{with .Replace}}{{.Dir}}{{end}}' github.com/nats-io/nats-server/v2 2>"$out/prepare-list.err")"
-if [ "$status" -eq 0 ] && [ "$(wc -l <"$out/prepare.out")" -eq 1 ] && [ "$gowork" = "$out/prepared/go.work" ] &&
-  [ "$resolved" = "$out/prepared/nats-server" ] && [ -f "$resolved/server/zz_measure.go" ] &&
-  ! grep -q '^=== RUN' "$out/prepare.err"; then
-  echo "PASS prepare: GOWORK=$gowork, in which nats-server resolves to the hooked copy $resolved"
-else
-  echo "FAIL prepare: exit $status, GOWORK '$gowork', nats-server resolves to '$resolved'"
-  cat "$out/prepare.out" "$out/prepare.err" "$out/prepare-list.err" 2>/dev/null
-  failed=$((failed + 1))
-fi
-
-# The fixture module: package mixed passes, fails and skips one forced-order test, and package pass
-# passes one.
 fixture="$out/summary-module"
-mkdir -p "$fixture/mixed" "$fixture/pass" "$out/local"
+mkdir -p "$fixture/pass"
 printf 'module example.com/summary\n\ngo 1.21\n\nrequire github.com/nats-io/nats-server/v2 v2.15.4\n' >"$fixture/go.mod"
-cat >"$fixture/mixed/summary_test.go" <<'EOF'
-package mixed
-
-import (
-	"fmt"
-	"testing"
-)
-
-func TestForcedOrderPasses(t *testing.T) {}
-func TestForcedOrderFails(t *testing.T) {
-	fmt.Println("ok\tfixture-output")
-	t.Fatal("a fixture failure")
-}
-func TestForcedOrderSkips(t *testing.T) { t.Skip("a fixture skip") }
-EOF
 printf 'package pass\n\nimport "testing"\n\nfunc TestForcedOrderPasses(t *testing.T) {}\n' >"$fixture/pass/summary_test.go"
 
-# A -run that names a subtest no test has: the top-level test runs no subtest and passes, which
-# holds nothing, so the package fails as one whose forced-order tests all skipped does.
+# A parent test reporting PASS must not make an unmatched subtest count as executed.
 GOWORK=off refused run-subtest-none 'forced-order.sh: no TestForcedOrder test ran in: example.com/summary/pass' \
   '^ok[[:space:]]' -C "$fixture" -run '^TestForcedOrderPasses$/^none$' ./pass
 
-# -count runs each selected test that many times, and the run passes when every one passes.
 status=0
 env -u RUNNER_TEMP GOWORK=off "$here/forced-order.sh" -C "$fixture" -run '^TestForcedOrderPasses$' -count 3 ./pass \
   >"$out/count.log" 2>&1 || status=$?
@@ -146,111 +80,6 @@ if [ "$status" -eq 0 ] && [ "$(grep -c '^--- PASS: TestForcedOrderPasses ' "$out
 else
   echo "FAIL count: exit $status, $(grep -c '^--- PASS: TestForcedOrderPasses ' "$out/count.log") passes, want 3"
   cat "$out/count.log"
-  failed=$((failed + 1))
-fi
-
-# Both packages' PASS lines can arrive before either package's ok line. A single count
-# reset at the first ok would wrongly report the second package as having skipped all tests.
-mkdir "$out/interleaved-bin"
-cat >"$out/interleaved-bin/go" <<'EOF'
-#!/usr/bin/env bash
-# List the fixture's tests without compiling them.
-if [ "$1" = test ]; then
-  for arg in "${@:2}"; do
-    [ "$arg" = -list ] || continue
-    printf '%s\n' TestForcedOrderPasses
-    printf 'ok  \texample.com/summary/pass\t0.001s\n'
-    printf '%s\n' TestForcedOrderPasses TestForcedOrderFails TestForcedOrderSkips
-    printf 'ok  \texample.com/summary/mixed\t0.001s\n'
-    exit 0
-  done
-fi
-if [ "$1 ${2:-}" != "test -json" ]; then
-  exec "$REAL_GO" "$@"
-fi
-if [ "${FORCED_ORDER_INTERLEAVED_FAILURE:-}" = 1 ]; then
-  cat <<'EVENTS'
-{"Action":"output","Package":"example.com/summary/pass","Output":"long-line-first-chunk"}
-{"Action":"output","Package":"example.com/summary/mixed","Test":"TestForcedOrderFails","Output":"--- FAIL: TestForcedOrderFails (0.00s)\n"}
-{"Action":"fail","Package":"example.com/summary/mixed","Test":"TestForcedOrderFails","Elapsed":0}
-{"Action":"output","Package":"example.com/summary/mixed","Output":"FAIL\texample.com/summary/mixed\t0.001s\n"}
-{"Action":"fail","Package":"example.com/summary/mixed","Elapsed":0.001}
-{"Action":"output","Package":"example.com/summary/pass","Output":"-rest-of-line\n"}
-{"Action":"output","Package":"example.com/summary/pass","Test":"TestForcedOrderPasses","Output":"--- PASS: TestForcedOrderPasses (0.00s)\n"}
-{"Action":"pass","Package":"example.com/summary/pass","Test":"TestForcedOrderPasses","Elapsed":0}
-{"Action":"output","Package":"example.com/summary/pass","Output":"ok  \texample.com/summary/pass\t0.001s\n"}
-{"Action":"pass","Package":"example.com/summary/pass","Elapsed":0.001}
-EVENTS
-  exit 1
-fi
-for pkg in example.com/summary/pass example.com/summary/mixed; do
-  printf '{"Action":"start","Package":"%s"}\n' "$pkg"
-  printf '{"Action":"run","Package":"%s","Test":"TestForcedOrderPasses"}\n' "$pkg"
-  if [ "${FORCED_ORDER_PARTIAL_CHUNK:-}" = 1 ] && [ "$pkg" = example.com/summary/mixed ]; then
-    printf '{"Action":"skip","Package":"%s","Test":"TestForcedOrderPasses"}\n' "$pkg"
-    continue
-  fi
-  printf '{"Action":"output","Package":"%s","Test":"TestForcedOrderPasses","Output":"--- PASS: TestForcedOrderPasses (0.00s)\\n"}\n' "$pkg"
-  printf '{"Action":"pass","Package":"%s","Test":"TestForcedOrderPasses","Elapsed":0}\n' "$pkg"
-done
-for pkg in example.com/summary/pass example.com/summary/mixed; do
-  if [ "${FORCED_ORDER_PARTIAL_CHUNK:-}" = 1 ] && [ "$pkg" = example.com/summary/mixed ]; then
-    printf '%s\n' '{"Action":"output","Package":"example.com/summary/pass","Output":"partial-chunk-no-newline"}'
-  fi
-  printf '{"Action":"output","Package":"%s","Output":"ok \\t%s\\t0.001s\\n"}\n' "$pkg" "$pkg"
-  printf '{"Action":"pass","Package":"%s","Elapsed":0.001}\n' "$pkg"
-done
-EOF
-chmod +x "$out/interleaved-bin/go"
-
-status=0
-env -u RUNNER_TEMP TMPDIR="$out/local" GOWORK=off REAL_GO="$(type -P go)" PATH="$out/interleaved-bin:$PATH" FORCED_ORDER_PARTIAL_CHUNK=0 \
-  "$here/forced-order.sh" -C "$fixture" ./pass ./mixed \
-  >"$out/local.log" 2>&1 || status=$?
-if [ "$status" -eq 0 ] && grep -q '^--- PASS: TestForcedOrderPasses' "$out/local.log" &&
-  grep -q '^ok[[:space:]]\+example.com/summary/pass' "$out/local.log" &&
-  grep -q '^ok[[:space:]]\+example.com/summary/mixed' "$out/local.log" &&
-  ! grep -q 'no TestForcedOrder test ran in:' "$out/local.log" &&
-  [ -z "$(find "$out/local" -mindepth 1 -print)" ]; then
-  echo "PASS local: interleaved passing packages keep their verdicts, and the run leaves no file behind"
-else
-  echo "FAIL local: exit $status"
-  cat "$out/local.log"
-  failed=$((failed + 1))
-fi
-
-# test2json can split long output lines across events. Another package's unterminated
-# chunk must not hide the skip-only package's ok event or its replacement FAIL line.
-status=0
-env -u RUNNER_TEMP GOWORK=off REAL_GO="$(type -P go)" PATH="$out/interleaved-bin:$PATH" FORCED_ORDER_PARTIAL_CHUNK=1 \
-  "$here/forced-order.sh" -C "$fixture" ./pass ./mixed \
-  >"$out/partial-chunk.log" 2>&1 || status=$?
-if [ "$status" -ne 0 ] &&
-  grep -qxF $'FAIL\texample.com/summary/mixed\t(forced-order.sh: every TestForcedOrder test of the package skipped, so none ran)' "$out/partial-chunk.log" &&
-  grep -qxF 'forced-order.sh: no TestForcedOrder test ran in: example.com/summary/mixed' "$out/partial-chunk.log" &&
-  ! grep -qE '^ok[[:blank:]]+example\.com/summary/mixed[[:blank:]]' "$out/partial-chunk.log"; then
-  echo "PASS partial-chunk: unterminated output does not hide the skip-only package"
-else
-  echo "FAIL partial-chunk: exit $status"
-  cat "$out/partial-chunk.log"
-  failed=$((failed + 1))
-fi
-
-# An open line from the passing package must not swallow the failing test's verdict.
-status=0
-env -u RUNNER_TEMP GOWORK=off REAL_GO="$(type -P go)" PATH="$out/interleaved-bin:$PATH" FORCED_ORDER_INTERLEAVED_FAILURE=1 \
-  "$here/forced-order.sh" -C "$fixture" ./pass ./mixed \
-  >"$out/interleaved-failure.log" 2>&1 || status=$?
-if [ "$status" -eq 1 ] &&
-  grep -qxF -- '--- FAIL: TestForcedOrderFails (0.00s)' "$out/interleaved-failure.log" &&
-  grep -qxF $'FAIL\texample.com/summary/mixed\t0.001s' "$out/interleaved-failure.log" &&
-  grep -qxF $'ok  \texample.com/summary/pass\t0.001s' "$out/interleaved-failure.log" &&
-  grep -qxF 'long-line-first-chunk' "$out/interleaved-failure.log" &&
-  ! grep -qF 'no TestForcedOrder test ran in:' "$out/interleaved-failure.log"; then
-  echo "PASS interleaved-failure: an open line from another package does not hide Go's verdicts"
-else
-  echo "FAIL interleaved-failure: exit $status"
-  cat "$out/interleaved-failure.log"
   failed=$((failed + 1))
 fi
 

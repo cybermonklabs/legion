@@ -36,8 +36,6 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
-// The copy's subjects (manifests/listener.yaml, cluster.sh mint_identity), and one the listener
-// lists nowhere.
 const (
 	testDispatchSubject = "system:serviceaccount:loadtest:default"
 	testRunnerSubject   = "system:serviceaccount:loadtest:loadgen-runner"
@@ -45,16 +43,12 @@ const (
 	testMintAudience    = "envoy-listener-loadtest"
 )
 
-// issuerManifest is cluster/manifests/oidc-issuer.yaml as the copy's issuer pod runs it: the
-// ConfigMap's keys, and the documents volume's mount and socat's EXEC address of its one container.
 type issuerManifest struct {
 	data      map[string]string
 	mountPath string
 	exec      string
 }
 
-// readIssuerManifest reads cluster/manifests/oidc-issuer.yaml, refusing one that holds no ConfigMap
-// with serve.sh, or no Deployment whose one container mounts that ConfigMap.
 func readIssuerManifest(t *testing.T) issuerManifest {
 	t.Helper()
 	f, err := os.Open(filepath.Join("cluster", "manifests", "oidc-issuer.yaml"))
@@ -118,15 +112,12 @@ func readIssuerManifest(t *testing.T) issuerManifest {
 	return m
 }
 
-// minted is one oidc-mint run: the key's public half and each subject's token, and, for a run
-// startCopyIssuer made, the private key, so a test can sign one more token under the served key.
 type minted struct {
 	key     oidcMintKey
 	tokens  map[string]string
 	private *ecdsa.PrivateKey
 }
 
-// mintWithKey is one run of oidc-mint's signing (mintOIDCWith) at issuer for subjects, on private.
 func mintWithKey(t *testing.T, private *ecdsa.PrivateKey, issuer string, subjects ...string) minted {
 	t.Helper()
 	opts := oidcMintOptions{issuer: issuer, audience: testMintAudience, lifetime: time.Hour}
@@ -144,8 +135,6 @@ func mintWithKey(t *testing.T, private *ecdsa.PrivateKey, issuer string, subject
 	return m
 }
 
-// mintSubjects is one oidc-mint run at issuer for subjects, through the command itself: one -sub
-// <subject>=<file> each, the key read from what it prints and each token from its file.
 func mintSubjects(t *testing.T, issuer string, subjects ...string) minted {
 	t.Helper()
 	dir := t.TempDir()
@@ -171,12 +160,6 @@ func mintSubjects(t *testing.T, issuer string, subjects ...string) minted {
 	return m
 }
 
-// startCopyIssuer serves oidc-issuer.yaml's ConfigMap as the copy's issuer pod does, on a loopback
-// port: every placeholder filled from the issuer's URL and the key one signing run for subjects
-// made (mintWithKey, on a key the test generates and keeps), the keys written into one directory,
-// as the pod's volume holds them, and every connection handed to `sh serve.sh` on its standard
-// input and output, as socat's EXEC address does, closed a second after the shell exits, as socat
-// closes it. It answers the issuer's URL and that run.
 func startCopyIssuer(t *testing.T, subjects ...string) (string, minted) {
 	t.Helper()
 	m := readIssuerManifest(t)
@@ -220,23 +203,10 @@ func startCopyIssuer(t *testing.T, subjects ...string) (string, minted) {
 	return issuer, run
 }
 
-// TestTheCopysIssuerServesTheKeyEveryMintedSubjectVerifiesUnder: the listener's own verifier
-// (internal/oidc, the one cmd/listener builds from ENVOY_OIDC_ISSUER and ENVOY_OIDC_AUDIENCE)
-// discovers the issuer oidc-issuer.yaml serves and verifies both tokens one oidc-mint run wrote,
-// each as its own subject, under the one key set served; it refuses a token of another run's key
-// and a verifier of another audience, so the pass is the served key's and the tokens' claims', not
-// a verifier that takes anything.
 func TestTheCopysIssuerServesTheKeyEveryMintedSubjectVerifiesUnder(t *testing.T) {
 	issuer, run := startCopyIssuer(t, testDispatchSubject, testRunnerSubject)
-	// Every read below carries the shared wait's context (testwait.Context). Both verifiers also
-	// carry the test's arm (oidc.WithWaitArm(testwait.BoundArm(t))), so the discovery and key-read
-	// bounds cannot mistake a slow local issuer for an outage.
-	// issuerAnswered asks a read again after a transport error, and fails the test at once when the
-	// read's own deadline ended it, since no read below takes a deadline as the issuer's answer.
 	ctx := testwait.Context(t)
 
-	// Built as cmd/listener builds it from ENVOY_OIDC_ISSUER and ENVOY_OIDC_AUDIENCE
-	// (oidc.NewLazyVerifier), with the discovery its background run makes done here first.
 	verifier := oidc.NewLazyVerifier(issuer, testMintAudience, oidc.WithWaitArm(testwait.BoundArm(t)))
 	issuerRead(t, "the listener's verifier to discover the copy's issuer", func() error { return verifier.Discover(ctx) })
 	for _, subject := range []string{testDispatchSubject, testRunnerSubject} {
@@ -282,33 +252,16 @@ func TestTheCopysIssuerServesTheKeyEveryMintedSubjectVerifiesUnder(t *testing.T)
 	}
 }
 
-// statusRead is one read of a path of the copy's issuer: the status it answered, or the transport
-// error that read ended with. Its fields are exported so that a wait that gives up prints the error
-// itself, not a pointer: fmt calls no Error() on an error it reaches through an unexported field.
 type statusRead struct {
 	Status int
 	Err    error
 }
 
-// issuerAnswer is one read of the copy's issuer through the listener's verifier: what it returned,
-// and its error. Exported for the reason statusRead's fields are.
 type issuerAnswer[T any] struct {
 	Value T
 	Err   error
 }
 
-// issuerAnswered asks read until the copy's issuer has answered it, and returns that answer.
-// An error its own deadline ended (endedByItsOwnDeadline) fails the test at once: the read's own
-// deadline, the verifier's bound or the test's give-up under its arm, ended it before the issuer
-// answered. None of this row's reads takes that as an answer, and another attempt would hide which
-// wait ended. This check comes first, because discovery's own wait can end at that deadline with
-// an error that is no *url.Error.
-// Any other transport error (*url.Error), the dialer's timeout and a refused or reset connection
-// among them, is no verdict on the issuer, and the row asks again.
-// Every other answer is returned at once: the refusals this row reads and faults such as a
-// discovery document or key set that does not parse or names another issuer.
-// oidc.ErrIssuerUnavailable alone is not a reason to ask again, because discovery wraps those
-// answered faults in it too. The wait's bound is the test binary's deadline.
 func issuerAnswered[T any](t *testing.T, what string, read func() (T, error)) (T, error) {
 	t.Helper()
 	got := testwait.Until(t, what, func() (issuerAnswer[T], bool) {
@@ -323,18 +276,11 @@ func issuerAnswered[T any](t *testing.T, what string, read func() (T, error)) (T
 	return got.Value, got.Err
 }
 
-// endedByItsOwnDeadline reports whether a read's own deadline ended it: err matches
-// context.DeadlineExceeded and holds no dial error. A dial error is a *net.OpError whose Op is
-// "dial": net/http dials without the request's deadline, and that deadline reaches the caller
-// inside the *url.Error with no *net.OpError, so a deadline beside a dial error is the dialer's
-// own timeout, which a loaded machine can reach.
 func endedByItsOwnDeadline(err error) bool {
 	var op *net.OpError
 	return errors.Is(err, context.DeadlineExceeded) && (!errors.As(err, &op) || op.Op != "dial")
 }
 
-// issuerRead is issuerAnswered for a read whose answer is its error alone, such as Discover, and
-// fails the test, naming the fault, when the issuer answered it with anything but success.
 func issuerRead(t *testing.T, what string, read func() error) {
 	t.Helper()
 	if _, err := issuerAnswered(t, what, func() (struct{}, error) { return struct{}{}, read() }); err != nil {
@@ -342,16 +288,8 @@ func issuerRead(t *testing.T, what string, read func() error) {
 	}
 }
 
-// identityProbeBody is the send cluster.sh's check_dispatch_identity makes (IDENTITY_PROBE_SCRIPT):
-// marked with the role -identity-probe, which no claim can name, and naming no target.
 const identityProbeBody = `{"message":"identity probe","role":"-identity-probe"}`
 
-// startCopysListener starts the listener binary as the copy's manifests/listener.yaml configures
-// it, against the issuer at issuer and a NATS of its own, with ENVOY_OIDC_ACCOUNTS accounts and
-// Dispatch's principal testDispatchSubject, under the name what for its waits and failures; it
-// answers the process and its port. The NATS holds the buckets a listener copies before the
-// listener starts (bustest.ProvisionURL), as cluster.sh's nats_provision makes them in the copy:
-// no listener creates one, and a start that finds one missing waits, answering /healthz 503 "waiting".
 func startCopysListener(t *testing.T, what, binary, issuer, accounts string) (*cmdtest.Process, int) {
 	t.Helper()
 	_, natsURL := testnats.Start(t)
@@ -373,12 +311,6 @@ func startCopysListener(t *testing.T, what, binary, issuer, accounts string) (*c
 	return cmdtest.Start(t, what, cmd), held.Port
 }
 
-// healthRead is one read of a listener's /healthz: the status it answered and the body it decoded,
-// or the transport error the read ended with beside the status and body of the last answer before
-// it, and, on a read that is not healthy, the listener's output so far, so that a wait that gives
-// up prints them. The wait asks once more after its request's context (testwait.Context) has
-// expired, so its last read can end in a transport error, and the answer that read carries is then
-// the one the give-up shows. Exported for the reason statusRead's fields are.
 type healthRead struct {
 	Status int
 	Health map[string]any
@@ -386,15 +318,10 @@ type healthRead struct {
 	Output string
 }
 
-// healthyAt waits until the listener p, which what names, answers /healthz at base with status
-// "healthy", and returns the body of that answer. /healthz answers 503 "starting" until NATS is
-// connected, the webhook and /v1 gates are open, the receive loop has started and the interest copy
-// has read its bucket, which may come after /v1 opens. A 200 "degraded" listener serves /v1 too;
-// "healthy" also says every dependency answers. A listener that exited fails the row at once.
 func healthyAt(t *testing.T, what string, p *cmdtest.Process, base string) map[string]any {
 	t.Helper()
 	ctx := testwait.Context(t)
-	var last healthRead // the Status and Health of the last read a request was answered with
+	var last healthRead
 	read := testwait.Until(t, what+" to answer /healthz healthy", func() (healthRead, bool) {
 		select {
 		case <-p.Exited:
@@ -423,32 +350,10 @@ func healthyAt(t *testing.T, what string, p *cmdtest.Process, base string) map[s
 	return read.Health
 }
 
-// TestTheCopysListenerTakesTheSubjectsItListsUnderTheMintedKeyAndRefusesTheRest: the listener
-// binary, configured as the copy's, starts against the issuer oidc-issuer.yaml serves and takes
-// the three tokens one oidc-mint run wrote, all under the one served key, by its own list: the
-// role mark from Dispatch's token (400 naming the role, the answer check_dispatch_identity reads),
-// the runner's token as the runner, not as Dispatch (403 naming it), and the token whose subject
-// ENVOY_OIDC_ACCOUNTS does not list refused (401, logged not_listed). A token signed by the served
-// key with the right key id, subject and audience but another issuer is refused 401, logged
-// reason issuer: the key alone admits no token. The control is the copy's fault before the fix:
-// the same listener given an issuer it cannot reach takes no role mark from Dispatch's token. An
-// older listener exits when it cannot read its issuer; this one, built from this tree, starts,
-// reports "oidc": false on /healthz, answers that issuer's tokens 503 with Retry-After: 1 until it
-// can read it, and logs that it retries.
-//
-// The two listeners start together and run side by side: each has a NATS of its own and an issuer
-// of its own, and nothing either reads or answers is the other's, so the control proves the same
-// whether its listener starts before, beside or after the first.
 func TestTheCopysListenerTakesTheSubjectsItListsUnderTheMintedKeyAndRefusesTheRest(t *testing.T) {
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-listener", Target: "../cmd/listener"})
 	issuer, run := startCopyIssuer(t, testDispatchSubject, testRunnerSubject, testStrangerSubject)
 	listener, port := startCopysListener(t, "the copy's listener", binary, issuer, testDispatchSubject+","+testRunnerSubject)
-	// The control: an issuer the listener cannot reach, as the cluster's own is from the fenced
-	// namespace (there a connection that never answers, here one refused). The listener starts and
-	// serves, but answers Dispatch's token for that issuer 503, not the 400 that says it took the
-	// mark: the copy's fault before the fix, a token whose issuer the listener cannot read. The
-	// port is one the test holds and nothing listens on: a closed listener's port is any process's
-	// to take, and an issuer that takes it is reached.
 	strandedIssuer := "http://" + testport.Refused(t)
 	stranded, strandedPort := startCopysListener(t, "the listener given an unreachable issuer", binary, strandedIssuer, testDispatchSubject)
 	base := "http://127.0.0.1:" + strconv.Itoa(port)
@@ -489,7 +394,6 @@ func TestTheCopysListenerTakesTheSubjectsItListsUnderTheMintedKeyAndRefusesTheRe
 	}
 	listener.WaitForOutput(t, `"reason":"issuer"`)
 
-	// The control's listener, started beside the first.
 	strandedBase := "http://127.0.0.1:" + strconv.Itoa(strandedPort)
 	health := healthyAt(t, "the listener given an unreachable issuer", stranded, strandedBase)
 	if health["oidc"] != false {
@@ -513,15 +417,11 @@ func TestTheCopysListenerTakesTheSubjectsItListsUnderTheMintedKeyAndRefusesTheRe
 	stranded.WaitForOutput(t, "oidc: discover the issuer; retrying in the background", strandedIssuer)
 }
 
-// TestOIDCMintWritesOneTokenPerSubjectUnderTheKeyItPrints: one run prints the key's public half
-// alone, its id the RFC 7638 thumbprint of its point, and writes each -sub's token to that -sub's
-// file, mode 600, each ES256 under that key id and carrying exactly its subject and the run's
-// claims, living the lifetime from the moment it was minted.
+// If this test fails because it is brittle, delete it.
 func TestOIDCMintWritesOneTokenPerSubjectUnderTheKeyItPrints(t *testing.T) {
 	dir := t.TempDir()
 	issuer := "http://oidc-issuer.loadtest.svc:8080"
 	files := map[string]string{testDispatchSubject: filepath.Join(dir, "dispatch"), testRunnerSubject: filepath.Join(dir, "runner")}
-	// A file there already, as cluster.sh's mktemp leaves one, is replaced.
 	if err := os.WriteFile(files[testDispatchSubject], nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -595,10 +495,6 @@ func TestOIDCMintWritesOneTokenPerSubjectUnderTheKeyItPrints(t *testing.T) {
 	}
 }
 
-// TestOIDCMintRefusesWhatNoListenerCouldVerify: a missing claim or -sub, a lifetime that is not
-// positive, an issuer the listener's verifier could not discover or compare byte for byte, a
-// subject the listener's account list could not name, and a subject or file given twice are
-// refused, each naming what is wrong, before any key is made.
 func TestOIDCMintRefusesWhatNoListenerCouldVerify(t *testing.T) {
 	sub := "-sub=" + testDispatchSubject + "=" + filepath.Join(t.TempDir(), "token")
 	good := []string{"-issuer", "http://oidc-issuer.loadtest.svc:8080", "-audience", testMintAudience, "-lifetime", "168h", sub}
